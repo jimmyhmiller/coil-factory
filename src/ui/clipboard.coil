@@ -1,0 +1,90 @@
+(module factory.ui.clipboard)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.primitive" :as primitive)
+(import "coil.slice" :use *)
+(import "coil.subprocess" :as subprocess)
+(import "agent_tools.sys" :as sys)
+(import "tui.clipboard" :use [clipboard-osc52!])
+(import "factory.proc" :use [env-or search-path])
+
+;;; Copying selected text. The terminal's clipboard (OSC 52) is always asked,
+;;; since it is the only one that reaches the person's machine over SSH; on a
+;;; local desktop the native tool also runs, because not every terminal honors
+;;; OSC 52 (Terminal.app ignores it, iTerm2 has it off by default).
+
+;;; `words` as a command line owned by `a`.
+(defn command [(a (dyn Allocator)) (words (slice (slice u8)))]
+  (-> (Option (slice (slice u8))))
+  (let [(mut argv) (ArrayList::new [(slice u8)] a)]
+    (for word (iter words) (push! (mut argv) word))
+    (Some (slice argv))))
+
+;;; The native copy command for this desktop, or None (over SSH, or no tool).
+(defn native-command [(a (dyn Allocator))] (-> (Option (slice (slice u8))))
+  (block :native
+    (when (or (> (len (env-or a "SSH_CONNECTION" "")) 0)
+              (> (len (env-or a "SSH_TTY" "")) 0))
+      (return-from :native (None)))
+    (match (search-path a "pbcopy")
+      (Some [path] (return-from :native (command a [path])))
+      (None [] 0))
+    (when (> (len (env-or a "WAYLAND_DISPLAY" "")) 0)
+      (match (search-path a "wl-copy")
+        (Some [path] (return-from :native (command a [path])))
+        (None [] 0)))
+    (when (> (len (env-or a "DISPLAY" "")) 0)
+      (match (search-path a "xclip")
+        (Some [path]
+              (return-from :native (command a [path "-selection" "clipboard"])))
+        (None [] 0)))
+    (None)))
+
+;;; Run `argv` with `text` on its standard input. True when it exited 0.
+(defn pipe-to! [(a (dyn Allocator)) (argv (slice (slice u8))) (text (slice u8))]
+  (-> bool)
+  (let [child (primitive/alloc-stack subprocess/Child)]
+    (match (subprocess/Child::spawn a
+                                    child
+                                    (get argv 0)
+                                    (subslice argv 1 (len argv))
+                                    (subprocess/pipe-stdio)
+                                    (subprocess/null-stdio)
+                                    (subprocess/null-stdio))
+      (Err [_] false)
+      (Ok [_]
+          (let [(mut at) 0
+                (mut ok) true]
+            (loop (when (or (>= (load at) (len text)) (not (load ok))) (break))
+              (let [rest (subslice text (load at) (len text))
+                    wrote (sys/write-without-sigpipe (.stdin-fd child)
+                                                     (primitive/cast (ptr i8) (data rest))
+                                                     (len rest))]
+                (if (> wrote 0)
+                    (set! at (+ (load at) wrote))
+                    (set! ok false))))
+            (subprocess/Child::close-stdin child)
+            (let [status (subprocess/Child::wait child)]
+              (subprocess/Child::close child)
+              (and (load ok)
+                   (match status
+                     (Ok [s] (match s (subprocess/Exited [code] (= code 0)) (_ false)))
+                     (Err [_] false)))))))))
+
+;;; How far a copy got.
+(defsum Copied
+  ;;; The native tool took it.
+  (CopiedNative)
+  ;;; Only the terminal was asked; whether it honors OSC 52 is unknown.
+  (CopiedTerminal)
+  (CopyFailed))
+
+(defn copy! [(a (dyn Allocator)) (text (slice u8))] (-> Copied)
+  (let [terminal (match (clipboard-osc52! a text) (Ok [_] true) (Err [_] false))
+        native
+          (match (native-command a)
+            (Some [argv] (pipe-to! a argv text))
+            (None [] false))]
+    (cond native (CopiedNative)
+          terminal (CopiedTerminal)
+          :else (CopyFailed))))

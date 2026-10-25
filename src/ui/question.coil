@@ -1,0 +1,434 @@
+(module factory.ui.question)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use [trim])
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "ssh.tunnel" :as tunnel)
+(import "tui.canvas" :use *)
+(import "tui.keys" :use *)
+(import "tui.widgets" :use *)
+(import "factory.client" :use [reply-ok? reply-body reply-error])
+(import "tui.app" :use [AppFlow Continue])
+(import "factory.session" :as session)
+(import "factory.ui.model" :use *)
+(import "factory.ui.fmt" :use *)
+(import "factory.ui.store" :use *)
+(import "factory.ui.chat" :use [chat-add-local!])
+(import "factory.ui.network" :as network)
+
+;;; The agent's open question, shown over the bottom of the transcript with
+;;; its options. Arrows move, Space toggles a multiple choice, Enter confirms
+;;; a question (and sends once all are answered), Tab moves between
+;;; questions, typing writes an answer of one's own, Esc closes it unanswered.
+;;; A personal conversation reads and answers it on disk; a factory agent's
+;;; goes through its site's API.
+
+(const MAX-QUESTIONS 4)
+
+(const MAX-OPTIONS 8)
+
+(defn conversation? [(d (ptr Dash))] (-> bool)
+  (match (.view d) (ViewPersonal [] true) (ViewChat [] true) (_ false)))
+
+;;; The open question the agent is asking, or JNull.
+(defn current [(d (ptr Dash))] (-> JVal)
+  (let [w (field d workbench)
+        q (match (.view d)
+            (ViewPersonal []
+                          (if (> (len (.session-id w)) 0)
+                              (jv-get (.value (field w current)) "question")
+                              (JNull)))
+            (ViewChat [] (jv-get (.value (field w question)) "question"))
+            (_ (JNull)))]
+    (if (or (jv-null? q) (= (js q "id") (.question-closed w))) (JNull) q)))
+
+(defn questions [(d (ptr Dash))] (-> JVal)
+  (jv-get (current d) "questions"))
+
+;;; Whether the question takes the keyboard: it is showing and nothing else
+;;; (a dialog, the history or the context sidebar) has focus.
+(defn active? [(d (ptr Dash))] (-> bool)
+  (let [w (field d workbench)]
+    (and (conversation? d)
+         (not (jv-null? (current d)))
+         (not (or (.history-focus w)
+                  (.sidebar-focus w)
+                  (.models-open w)
+                  (.commands-open d)
+                  (.settings-open w)
+                  (.action-editor w)
+                  (.connections-open w)
+                  (.inspection-open d)
+                  (.launch-open d)
+                  (.help d)
+                  (.confirm-stop d))))))
+
+;;; Whether keystrokes are text for the answer of one's own.
+(defn typing? [(d (ptr Dash))] (-> bool)
+  (and (active? d) (= (.question-cursor (.workbench d)) (option-count d))))
+
+(defn question-at [(d (ptr Dash))] (-> JVal)
+  (jv-nth (questions d) (.question-index (.workbench d))))
+
+(defn option-count [(d (ptr Dash))] (-> i64)
+  (jv-count (jv-get (question-at d) "options")))
+
+(defn multi? [(d (ptr Dash))] (-> bool)
+  (jb (question-at d) "multi_select"))
+
+(defn pick-slot [(d (ptr Dash)) (q i64) (o i64)] (-> (ptr bool))
+  (index (field (field d workbench) question-picks) (+ (* q MAX-OPTIONS) o)))
+
+(defn other [(d (ptr Dash)) (q i64)] (-> (ptr TextInput))
+  (index (field (field d workbench) question-others) q))
+
+(defn answered? [(d (ptr Dash)) (q i64)] (-> bool)
+  (block :answered
+    (for o (range 0 MAX-OPTIONS)
+      (when (load (pick-slot d q o)) (return-from :answered true)))
+    (> (len (trim (input-text (other d q)))) 0)))
+
+;;; Forget the picks of a previous question.
+(defn reset! [(d (ptr Dash)) (id (slice u8))] (-> i64)
+  (let [w (field d workbench)]
+    (own! d (field w question-id) id)
+    (set! (.question-index w) 0)
+    (set! (.question-cursor w) 0)
+    (for slot (range 0 (* MAX-QUESTIONS MAX-OPTIONS))
+      (set! (index (field w question-picks) slot) false))
+    (for q (range 0 MAX-QUESTIONS) (input-clear! (other d q)))
+    0))
+
+;; ---------------------------------------------------------------------------
+;; Fetching and answering
+
+(defn job-name [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+  (concat a ["question:" (.run (.chat d)) "/" (.agent (.chat d))]))
+
+(defn endpoint [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+  (concat a
+          ["/v1/runs/" (.run (.chat d)) "/agents/" (.agent (.chat d)) "/question"]))
+
+(defn start-job! [(d (ptr Dash)) (kind i64) (body (slice u8))] (-> i64)
+  (let [w (field d workbench)
+        a (allocator (field d io))
+        owner (.active-connection w)]
+    (set! (.question-job w)
+          (network/start-request (.allocator d)
+                                 kind
+                                 (.home w)
+                                 (.hub d)
+                                 (.base-url (.hub d))
+                                 (job-name d a)
+                                 (if (= (cast i64 owner) 0)
+                                     (cast (ptr tunnel/Tunnel) 0)
+                                     (.tunnel owner))
+                                 (endpoint d a)
+                                 body
+                                 owner))
+    0))
+
+;;; Take in a finished request: a fetched question, or the outcome of
+;;; sending answers. Results for an agent the person has left are ignored.
+(defn apply! [(d (ptr Dash)) (job (ptr network/Job))] (-> i64)
+  (let [w (field d workbench)
+        a (allocator (field d io))]
+    (when (and (match (.view d) (ViewChat [] true) (_ false))
+               (= (.name job) (job-name d a)))
+      (if (= (.kind job) 7)
+          (if (reply-ok? (.reply job))
+              (set! (.question-polled w) 0)
+              (do
+                (own! d (field w question-closed) "")
+                (toast! d (reply-error a (.reply job)) (ToneError))))
+          (when (reply-ok? (.reply job))
+            (let [qa (snap-spare (field w question))]
+              (snap-commit! (field w question)
+                            (jv-clone qa (reply-body (.reply job)))
+                            (.now d))))))
+    0))
+
+(defn poll! [(d (ptr Dash))] (-> i64)
+  (let [w (field d workbench)
+        job (.question-job w)
+        a (allocator (field d io))]
+    (when (network/ready? job)
+      (set! (.question-job w) (cast (ptr network/Job) 0))
+      (apply! d job)
+      (network/close! (.allocator d) job))
+    (when (and (match (.view d) (ViewChat [] true) (_ false))
+               (= (cast i64 (.question-job w)) 0))
+      (cond (> (len (.question-outbox w)) 0)
+              (if (= (.question-outbox-scope w) (job-name d a))
+                  (do
+                    (start-job! d 7 (.question-outbox w))
+                    (own! d (field w question-outbox) ""))
+                  (own! d (field w question-outbox) ""))
+            (>= (- (.now d) (.question-polled w)) 1000)
+              (do
+                (set! (.question-polled w) (.now d))
+                (set! (.question-job w)
+                      (network/fetch (.allocator d)
+                                     (.home w)
+                                     (.hub d)
+                                     (job-name d a)
+                                     (endpoint d a)
+                                     (.active-connection w))))
+            :else 0))
+    ;; The source dropped a question answered here: stop hiding it by id.
+    (let [shown (match (.view d)
+                  (ViewPersonal [] (jv-get (.value (field w current)) "question"))
+                  (ViewChat [] (jv-get (.value (field w question)) "question"))
+                  (_ (JNull)))]
+      (when (not (= (js shown "id") (.question-closed w)))
+        (own! d (field w question-closed) "")))
+    (let [q (current d)]
+      (when (and (not (jv-null? q)) (not (= (js q "id") (.question-id w))))
+        (reset! d (js q "id"))))
+    0))
+
+;;; Forget the remote question when the chat moves to another agent.
+(defn chat-opened! [(d (ptr Dash))] (-> i64)
+  (let [w (field d workbench)]
+    (snap-reset! (field w question))
+    (set! (.question-polled w) 0)
+    (own! d (field w question-outbox) "")
+    0))
+
+(defn answers [(d (ptr Dash)) (a (dyn Allocator))] (-> JVal)
+  (let [out (jv-array a)]
+    (for q (range 0 (jv-count (questions d)))
+      (let [question (jv-nth (questions d) q)
+            options (jv-get question "options")
+            answer (jv-object a)
+            selected (jv-array a)]
+        (for o (range 0 (jv-count options))
+          (when (load (pick-slot d q o))
+            (jv-push! selected (JStr (js (jv-nth options o) "label")))
+            0))
+        (jv-put! answer "selected" selected)
+        (jv-put! answer "other" (JStr (copy-bytes a (trim (input-text (other d q))))))
+        (jv-push! out answer)))
+    out))
+
+;;; Send the answers, or close the question unanswered when `dismiss`.
+(defn send! [(d (ptr Dash)) (dismiss bool)] (-> i64)
+  (let [w (field d workbench)
+        a (allocator (field d io))
+        id (js (current d) "id")]
+    (match (.view d)
+      (ViewPersonal []
+                    (match (session/answer-question! a
+                                                     (.home w)
+                                                     (.session-id w)
+                                                     id
+                                                     (if dismiss (JNull) (answers d a)))
+                      (Err [why] (toast! d why (ToneError)))
+                      (Ok [reply]
+                          (do
+                            (own! d (field w question-closed) id)
+                            (when (> (ji reply "ref") 0)
+                              (chat-add-local! (field d personal)
+                                               (ji reply "ref")
+                                               (js reply "text")
+                                               (.now d))
+                              (scroll-to-bottom! (field (field d personal) sv)))
+                            (set! (.polled w) 0)
+                            0))))
+      (ViewChat []
+                (let [body (jv-object a)]
+                  (jv-put! body "id" (JStr id))
+                  (if dismiss
+                      (jv-put! body "dismiss" (JBool true))
+                      (jv-put! body "answers" (answers d a)))
+                  (own! d (field w question-closed) id)
+                  (own! d (field w question-outbox) (jv-encode a body))
+                  (own! d (field w question-outbox-scope) (job-name d a))
+                  (poll! d)))
+      (_ 0))
+    0))
+
+;; ---------------------------------------------------------------------------
+;; Keys and clicks
+
+;;; The first question still unanswered after the current one, else the
+;;; first one before it; -1 when every question has an answer.
+(defn next-unanswered [(d (ptr Dash))] (-> i64)
+  (block :next
+    (let [n (jv-count (questions d))
+          at (.question-index (.workbench d))]
+      (for step (range 1 (+ n 1))
+        (let [q (% (+ at step) n)]
+          (when (not (answered? d q)) (return-from :next q))))
+      -1)))
+
+(defn go-to! [(d (ptr Dash)) (q i64)] (-> i64)
+  (set! (.question-index (.workbench d)) q)
+  (set! (.question-cursor (.workbench d)) 0)
+  0)
+
+;;; Enter: settle the current question, then move on or send.
+(defn confirm! [(d (ptr Dash))] (-> i64)
+  (let [w (field d workbench)
+        q (.question-index w)
+        cursor (.question-cursor w)]
+    (when (< cursor (option-count d))
+      (if (multi? d)
+          (when (not (answered? d q)) (set! (pick-slot d q cursor) true))
+          (do
+            (for o (range 0 MAX-OPTIONS) (set! (pick-slot d q o) false))
+            (set! (pick-slot d q cursor) true)
+            (input-clear! (other d q)))))
+    (when (and (= cursor (option-count d)) (not (multi? d))
+               (> (len (trim (input-text (other d q)))) 0))
+      (for o (range 0 MAX-OPTIONS) (set! (pick-slot d q o) false)))
+    (when (answered? d q)
+      (let [next (next-unanswered d)]
+        (if (< next 0) (send! d false) (go-to! d next))))
+    0))
+
+(defn toggle! [(d (ptr Dash)) (o i64)] (-> i64)
+  (let [q (.question-index (.workbench d))]
+    (if (multi? d)
+        (set! (pick-slot d q o) (not (load (pick-slot d q o))))
+        (do
+          (for i (range 0 MAX-OPTIONS) (set! (pick-slot d q i) false))
+          (set! (pick-slot d q o) true)
+          (input-clear! (other d q))))
+    0))
+
+(defn type! [(d (ptr Dash)) (key Key)] (-> i64)
+  (let [w (field d workbench)
+        q (.question-index w)]
+    (set! (.question-cursor w) (option-count d))
+    (input-handle-key! (other d q) key)
+    ;; A single choice is either an option or one's own answer.
+    (when (and (not (multi? d)) (> (len (trim (input-text (other d q)))) 0))
+      (for o (range 0 MAX-OPTIONS) (set! (pick-slot d q o) false)))
+    0))
+
+(defn key! [(d (ptr Dash)) (key Key)] (-> AppFlow)
+  (let [w (field d workbench)
+        n (jv-count (questions d))
+        rows (+ (option-count d) 1)]
+    (match key
+      (Escape [] (send! d true))
+      (Tab [] (go-to! d (% (+ (.question-index w) 1) n)))
+      (BackTab [] (go-to! d (% (+ (.question-index w) (- n 1)) n)))
+      (Up []
+          (when (> (.question-cursor w) 0)
+            (set! (.question-cursor w) (- (.question-cursor w) 1))))
+      (Down []
+            (when (< (.question-cursor w) (- rows 1))
+              (set! (.question-cursor w) (+ (.question-cursor w) 1))))
+      (Enter [] (confirm! d))
+      (Char [ch]
+            (cond (typing? d) (type! d key)
+                  (= ch 32) (toggle! d (.question-cursor w))
+                  (and (>= ch #\1) (< (- ch #\1) (option-count d)))
+                    (do
+                      (set! (.question-cursor w) (- ch #\1))
+                      (if (multi? d) (toggle! d (- ch #\1)) (confirm! d)))
+                  :else (type! d key)))
+      (_ (if (or (typing? d) (match key (Paste [_] true) (_ false)))
+             (type! d key)
+             0)))
+    (Continue)))
+
+;;; A click on an option picks it; true when the click was on the panel.
+(defn click! [(d (ptr Dash)) (x i64) (y i64)] (-> bool)
+  (let [w (field d workbench)
+        row (- y (.question-rows-y w))]
+    (if (not (and (active? d) (rect-contains? (.question-r w) x y)))
+        false
+        (do
+          (when (and (>= row 0) (<= row (option-count d)))
+            (set! (.question-cursor w) row)
+            (when (< row (option-count d)) (toggle! d row)))
+          true))))
+
+;; ---------------------------------------------------------------------------
+;; Drawing
+
+(defn draw! [(d (ptr Dash)) (c (ptr Canvas)) (a (dyn Allocator))] (-> i64)
+  (let [w (field d workbench)
+        q (current d)]
+    (set! (.question-r w) (rect 0 0 0 0))
+    (when (and (conversation? d) (not (jv-null? q)) (not (rect-empty? (.transcript-r w))))
+      (let [theme (.theme d)
+            area (.transcript-r w)
+            n (jv-count (questions d))
+            at (.question-index w)
+            question (question-at d)
+            options (jv-get question "options")
+            inner-w (- (.w area) 4)
+            lines (wrap-text a (js question "question") (if (> inner-w 1) inner-w 1))
+            text-rows (if (> (len lines) 4) 4 (len lines))
+            want (+ (+ text-rows (jv-count options)) 4)
+            h (if (> want (.h area)) (.h area) want)
+            r (rect (.x area) (- (rect-bottom area) h) (.w area) h)
+            focused (active? d)
+            (mut opts)
+              (panel-opts theme
+                          (concat a
+                                  [(if (= (js q "mode") "wait")
+                                       "The agent is waiting · question "
+                                       "Question ")
+                                   (int-text a (+ at 1))
+                                   " of "
+                                   (int-text a n)
+                                   (if (> (len (js question "header")) 0)
+                                       (concat a [" · " (js question "header")])
+                                       "")])
+                          focused)]
+        (set! (.footer opts)
+              (if (multi? d)
+                  "↑↓ · Space toggle · Enter confirm · Tab next · Esc close"
+                  "↑↓ · Enter choose · Tab next · Esc close"))
+        (fill! c r 32 (style-default))
+        (let [inner (rect-inset-xy (draw-box! c r opts) 1 0)
+              rows-y (+ (.y inner) (+ text-rows 1))]
+          (set! (.question-r w) r)
+          (set! (.question-rows-y w) rows-y)
+          (for i (range 0 text-rows)
+            (put-text-ellipsis! c inner (.x inner) (+ (.y inner) i) (get lines i) (bold (.text theme))))
+          (for o (range 0 (jv-count options))
+            (let [option (jv-nth options o)
+                  y (+ rows-y o)
+                  here (and focused (= (.question-cursor w) o))
+                  picked (load (pick-slot d at o))
+                  mark (if (multi? d)
+                           (if picked "[x] " "[ ] ")
+                           (if picked "● " "○ "))
+                  ;; Clipped to the panel when it is shorter than its options.
+                  row (rect-intersect (rect (.x inner) y (.w inner) 1) inner)
+                  x (span! c row (.x inner) (if here "❯ " "  ") (bold (.accent theme)))
+                  x2 (span! c
+                            row
+                            x
+                            (concat a [(int-text a (+ o 1)) ". " mark (js option "label")])
+                            (if (or here picked) (bold (.text theme)) (.text theme)))]
+              (when (< y (rect-bottom inner))
+                (put-text-ellipsis! c
+                                    (rect x2 y (- (rect-right inner) x2) 1)
+                                    (+ x2 2)
+                                    y
+                                    (js option "description")
+                                    (.muted theme)))))
+          (let [y (+ rows-y (jv-count options))
+                here (and focused (= (.question-cursor w) (jv-count options)))
+                row (rect-intersect (rect (.x inner) y (.w inner) 1) inner)
+                x (span! c row (.x inner) (if here "❯ " "  ") (bold (.accent theme)))
+                x2 (span! c row x "Your own answer: " (if here (bold (.text theme)) (.muted theme)))]
+            (when (< y (rect-bottom inner))
+              (draw-input! c
+                           (rect x2 y (- (rect-right inner) x2) 1)
+                           (other d at)
+                           (.text theme)
+                           "type to answer in your own words"
+                           (.subtle theme)
+                           here)))))
+      0)
+    0))

@@ -1,0 +1,75 @@
+(module factory.selection-ui-test)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use [split])
+(import "coil.arraylist" :use *)
+(import "tui.keys" :use *)
+(import "tui.width" :use [text-width])
+(import "tui.app" :use [app-snapshot app-event KeyEvent])
+(import "factory.session" :as session)
+(import "durable.atomic" :as disk)
+(import "factory.ui.model" :use *)
+(import "factory.ui.dashboard" :use *)
+(import "factory.ui.chat" :use [chat-add-local!])
+(import "factory.ui.clipboard" :as clipboard)
+(import "factory.session-test" :use [fresh-home])
+(import "factory.workbench-test" :use [standalone])
+
+;;; The cell where `needle` first appears on a plain snapshot, as (x, y).
+(defstruct Spot [(x i64) (y i64)])
+
+(defn spot [(a (dyn Allocator)) (screen (slice u8)) (needle (slice u8))] (-> Spot)
+  (block :spot
+    (let [lines (split a screen "\n")]
+      (for y (range 0 (len lines))
+        (let [line (get lines y)]
+          (match (find line needle)
+            (Some [at]
+                  (return-from :spot
+                    (Spot :x (text-width (subslice line 0 at)) :y y)))
+            (None [] 0))))
+      (assert false)
+      (Spot :x 0 :y 0))))
+
+(deftest dragging-over-the-transcript-copies-just-that-text
+  (let [a (malloc-allocator)
+        d (standalone a "select")]
+    (chat-add-local! (field d personal) 1 "selectable words here" 0)
+    (let [at (spot a (app-snapshot d 120 30 0 a) "selectable")]
+      (dashboard-key! d (Click (.x at) (.y at)))
+      (dashboard-key! d (Drag (+ (.x at) 4) (.y at)))
+      (dashboard-key! d (Release (+ (.x at) 9) (.y at)))
+      (app-snapshot d 120 30 0 a)
+      (assert (= (.copy-text d) "selectable"))
+      ;; Running past the pane's right edge stops at the pane: the context
+      ;; sidebar on the same rows is never part of it.
+      (dashboard-key! d (Click (.x at) (.y at)))
+      (dashboard-key! d (Release 119 (.y at)))
+      (app-snapshot d 120 30 0 a)
+      (assert (= (.copy-text d) "selectable words here"))
+      ;; A click without a drag selects nothing; a key clears the highlight.
+      (dashboard-key! d (Click (.x at) (.y at)))
+      (dashboard-key! d (Release (.x at) (.y at)))
+      (assert (not (.copy-pending d)))
+      (dashboard-key! d (Click (.x at) (.y at)))
+      (dashboard-key! d (Drag (+ (.x at) 3) (.y at)))
+      (app-event d (KeyEvent (Char #\x)))
+      (assert (not (.dragging (.selection d)))))
+    ;; The context board's text is selectable too; its buttons still act.
+    (let [at (spot a (app-snapshot d 120 30 0 a) "Actions")]
+      (dashboard-key! d (Click (.x at) (.y at)))
+      (assert (.dragging (.selection d)))
+      (dashboard-key! d (Release (+ (.x at) 6) (.y at)))
+      (app-snapshot d 120 30 0 a)
+      (assert (= (.copy-text d) "Actions")))))
+
+(deftest a-native-copy-receives-the-whole-text
+  (let [a (malloc-allocator)
+        home (fresh-home a "clipboard")
+        file (session/cat a [home "/copied"])
+        text "first line\nsecond line with ünïcode"]
+    (assert (clipboard/pipe-to! a ["/bin/sh" "-c" "cat > \"$0\"" file] text))
+    (match (disk/read-file-if-exists a file)
+      (Ok [found] (match found (Some [data] (assert (= data text))) (None [] (assert false))))
+      (_ (assert false)))
+    (assert (not (clipboard/pipe-to! a ["/bin/sh" "-c" "exit 3"] text)))))

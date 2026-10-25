@@ -20,6 +20,7 @@
 (import "factory.proc" :use *)
 (import "factory.journal" :use [append-record! AppendedAt AppendFailed])
 (import "factory.sidebar" :as sidebar)
+(import "factory.questions" :as questions)
 
 ;;; Personal coding conversations are independent of factory runs. They work
 ;;; directly in the chosen directory, persist under sessions/, and need no hub.
@@ -248,6 +249,35 @@
           (AppendedAt [offset]
                       (Ok (+ offset (+ (len (jv-encode a message)) 1))))
           (AppendFailed [why] (Err why)))))))
+
+;;; Answer the assistant's open question `question`, or close it unanswered
+;;; when `answers` is JNull. An assistant that ended its turn to wait gets the
+;;; answers as the next message: the result then has its `ref` and `text`.
+(defn answer-question! [(a (dyn Allocator))
+                        (home (slice u8))
+                        (id (slice u8))
+                        (question (slice u8))
+                        (answers JVal)] (-> (Result JVal (slice u8)))
+  (if (not (valid-id? id))
+      (Err "The conversation no longer exists.")
+      (let [root (path a home id "")]
+        (match (if (jv-null? answers)
+                   (questions/dismiss! a root "assistant" question)
+                   (questions/answer! a root "assistant" question answers))
+          (Err [why] (Err why))
+          (Ok [doc]
+              (let [out (jv-object a)]
+                (jv-put! out "status" (jv-get doc "status"))
+                (if (and (= (str doc "status") "answered") (= (str doc "mode") "turn"))
+                    (let [text (questions/answer-message a doc)]
+                      (match (send! a home id text)
+                        (Err [why] (Err why))
+                        (Ok [ref]
+                            (do
+                              (jv-put! out "ref" (JInt ref))
+                              (jv-put! out "text" (JStr text))
+                              (Ok out)))))
+                    (Ok out))))))))
 
 (defn cancel! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))] (-> bool)
   (and (valid-id? id)
@@ -504,7 +534,7 @@
           :else (station-agent a config request observer control))))
 
 (const PERSONAL-INSTRUCTIONS
-       "You are the user's coding assistant. Work directly in the chosen project directory, follow its instructions, and collaborate in an ongoing conversation. This is a personal session, not a factory station: there is no finish tool, gate, or automatic commit. Use the sidebar tools to keep the latest benchmark results, todos and important working context visible beside the conversation. Create named sections and update items by stable id; the tools save automatically. Use subagents when the user asks or project instructions call for them.")
+       "You are the user's coding assistant. Work directly in the chosen project directory, follow its instructions, and collaborate in an ongoing conversation. This is a personal session, not a factory station: there is no finish tool, gate, or automatic commit. Use the sidebar tools to keep the latest benchmark results, todos and important working context visible beside the conversation. Create named sections and update items by stable id; the tools save automatically. When a decision is the user's to make, ask it with ask_user_and_wait (or ask_user, then end your turn) instead of burying the question in prose. Use subagents when the user asks or project instructions call for them.")
 
 ;;; Provider checkpoints are private to each harness. Keep previous segments as
 ;;; structured chat history and supply them as context when changing harnesses;
@@ -755,6 +785,9 @@
           (jv-put! meta
                    "sidebar"
                    (sidebar/view a (path a home id "") "assistant"))
+          (jv-put! meta
+                   "question"
+                   (questions/view a (path a home id "") "assistant"))
           0)
         meta)))
 

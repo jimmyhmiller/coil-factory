@@ -26,6 +26,10 @@
    (ready-file (slice u8))
    (stop-tool (slice u8))
    (stop-tool-as (slice u8))
+   ;;; While this file exists a tool call is waiting on a person (a question
+   ;;; the agent asked), so the silence is not a stall and the idle timeout
+   ;;; does not apply. Cleared when each invocation starts; "" for none.
+   (wait-file (slice u8))
    (idle-timeout-ms i64)])
 
 (defstruct ClaudeHarness
@@ -469,9 +473,15 @@
                    (= (.tasks self) 0)
                    (>= (- now (.last-event-ms self))
                        (.idle-timeout-ms (.options h))))
-          (set! (.idle self) true)
-          (return-from :tick false))
+          (if (waiting-on-person? (.allocator h) (.wait-file (.options h)))
+              (set! (.last-event-ms self) now)
+              (do (set! (.idle self) true) (return-from :tick false))))
         true))))
+
+;;; Whether a tool call is waiting on a person (see `wait-file`).
+(defn waiting-on-person? [(a (dyn Allocator)) (wait-file (slice u8))] (-> bool)
+  (and (> (len wait-file) 0)
+       (match (atomic/file-exists? a wait-file) (Ok [found] found) (_ false))))
 
 (defn failure [(a (dyn Allocator)) (message (slice u8))] (-> AgentStop)
   (Failed (chat/chat-error "harness" 0 (copy-bytes a message))))
@@ -527,6 +537,9 @@
         (let [prompt (take-prompt! h)]
           (when (> (len (.ready-file opts)) 0)
             (atomic/unlink-path a (.ready-file opts))
+            0)
+          (when (> (len (.wait-file opts)) 0)
+            (atomic/unlink-path a (.wait-file opts))
             0)
           (set! (.turns h) (+ (.turns h) 1))
           (observe (.observer h) (TurnStarted (.turns h)))

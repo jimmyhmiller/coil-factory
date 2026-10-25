@@ -1,0 +1,62 @@
+(module tui.selection-test)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.slice" :use *)
+(import "tui.canvas" :use *)
+(import "tui.selection" :use *)
+(import "tui.clipboard" :use [base64 osc52-sequence])
+
+(defn screen [] (-> Canvas)
+  (let [(mut c) (canvas-new (malloc-allocator) 20 4)]
+    ;; A left pane (columns 0-9) beside a right pane (10-19).
+    (put-text! (mut c) (canvas-rect (mut c)) 0 0 "alpha beta" (style-default))
+    (put-text! (mut c) (canvas-rect (mut c)) 10 0 "RIGHT" (style-default))
+    (put-text! (mut c) (canvas-rect (mut c)) 0 1 "gamma" (style-default))
+    (put-text! (mut c) (canvas-rect (mut c)) 10 1 "SIDE" (style-default))
+    (put-text! (mut c) (canvas-rect (mut c)) 0 2 "中文 ok" (style-default))
+    (load c)))
+
+(deftest selection-copies-reading-order-text-inside-its-pane
+  (let [(mut c) (screen)
+        (mut s) (selection-new)
+        pane (rect 0 0 10 4)]
+    (selection-begin! (mut s) pane 6 0)
+    (assert (not (selection-active? (mut s))))
+    (selection-extend! (mut s) 2 1)
+    (assert (selection-end! (mut s)))
+    (assert (= (selection-text (malloc-allocator) (mut c) (mut s)) "beta\ngam"))
+    ;; Dragging backwards selects the same span.
+    (selection-begin! (mut s) pane 2 1)
+    (selection-extend! (mut s) 6 0)
+    (assert (= (selection-text (malloc-allocator) (mut c) (mut s)) "beta\ngam"))))
+
+(deftest selection-clamps-to-the-pane-and-never-takes-the-neighbor
+  (let [(mut c) (screen)
+        (mut s) (selection-new)]
+    (selection-begin! (mut s) (rect 0 0 10 4) 0 0)
+    (selection-extend! (mut s) 15 1)
+    (assert (= (selection-text (malloc-allocator) (mut c) (mut s))
+               "alpha beta\ngamma"))
+    ;; Past the bottom runs to the pane's last cell.
+    (selection-extend! (mut s) 3 9)
+    (assert (= (selection-text (malloc-allocator) (mut c) (mut s))
+               "alpha beta\ngamma\n中文 ok\n"))))
+
+(deftest selection-takes-whole-wide-graphemes-and-paints-reverse
+  (let [(mut c) (screen)
+        (mut s) (selection-new)]
+    (selection-begin! (mut s) (rect 0 0 10 4) 1 2)
+    (selection-extend! (mut s) 2 2)
+    (assert (= (selection-text (malloc-allocator) (mut c) (mut s)) "中文"))
+    (selection-paint! (mut c) (mut s))
+    (assert (!= (& (.attrs (.style (canvas-cell (mut c) 2 2))) ATTR-REVERSE) 0))
+    (assert (= (& (.attrs (.style (canvas-cell (mut c) 5 2))) ATTR-REVERSE) 0))
+    (selection-clear! (mut s))
+    (assert (not (selection-active? (mut s))))))
+
+(deftest base64-pads-and-osc52-wraps-it
+  (assert (= (base64 (malloc-allocator) "") ""))
+  (assert (= (base64 (malloc-allocator) "f") "Zg=="))
+  (assert (= (base64 (malloc-allocator) "fo") "Zm8="))
+  (assert (= (base64 (malloc-allocator) "foo") "Zm9v"))
+  (assert (= (base64 (malloc-allocator) "foobar") "Zm9vYmFy"))
+  (assert (= (osc52-sequence (malloc-allocator) "hi") "\x1b;]52;c;aGk=\x1b;\\")))

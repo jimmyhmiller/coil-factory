@@ -188,6 +188,23 @@ Rendering:
   `draw-scrollbar!` draws a scrollbar. `(draw-key-hints! c r [(KeyHint :key "q"
   :label "quit")] theme)` draws a hint line.
 
+## `tui.selection` and `tui.clipboard`: copying text off the screen
+
+| Function | |
+| --- | --- |
+| `(selection-new)` | an empty `Selection` |
+| `(selection-begin! s bounds x y)` | button down at (x, y); the selection stays inside `bounds` (one pane) |
+| `(selection-extend! s x y)` | follow the pointer, clamped into the pane |
+| `(selection-end! s)` | button up; true when anything is selected |
+| `(selection-clear! s)`, `(selection-active? s)`, `(selection-contains? s x y)` | |
+| `(selection-paint! canvas s)` | flip reverse video on the selected cells; call after drawing |
+| `(selection-text a canvas s)` | the selected text in reading order, one line per row, trailing blanks dropped |
+| `(clipboard-osc52! a text)` | ask the terminal to put `text` on the clipboard (OSC 52) |
+| `(osc52-sequence a text)`, `(base64 a bytes)` | the escape sequence, and its encoding |
+
+Mouse reporting (`TermOptions.mouse`) keeps the terminal from selecting text
+itself, so an application that wants copying draws its own selection.
+
 ## `tui.app`: the event loop
 
 ```coil

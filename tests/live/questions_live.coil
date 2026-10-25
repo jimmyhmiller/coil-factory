@@ -1,0 +1,73 @@
+;;; Run after `coil build`: coil test tests/live/questions_live.coil
+;;; Exercises the real executable's MCP server, without a model account.
+(module factory.questions-live)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.thread" :as thread)
+(import "coil.scratch" :as scratch)
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "agent.tool" :use *)
+(import "agent.loop" :use [sleep-ms])
+(import "mcp.client" :use *)
+(import "durable.atomic" :as disk)
+(import "factory.questions" :as questions)
+(import "factory.session-test" :use [fresh-home])
+(import "factory.sidebar-test" :use [json ok])
+(import "factory.sidebar-live" :use [connect])
+(import "factory.questions-test" :use [ASK])
+
+(defstruct Person [(home (slice u8)) (saw-marker bool)])
+
+;;; Wait for the question to appear, note that the waiting marker is there,
+;;; and answer it.
+(defn answer-when-asked [(arg (ptr i8))] (-> (ptr i8))
+  (let [person (cast (ptr Person) arg)
+        (mut arena) (zeroed scratch/ScratchArena)]
+    (scratch/ScratchArena::init (mut arena) (malloc-allocator))
+    (let [a (allocator (mut arena))]
+      (loop (when (not (jv-null? (questions/view a (.home person) "assistant"))) (break))
+        (sleep-ms 50))
+      (sleep-ms 200)
+      (set! (.saw-marker person)
+            (match (disk/file-exists? a (questions/wait-file a (.home person) "assistant"))
+              (Ok [found] found)
+              (_ false)))
+      (let [id (questions/text (questions/view a (.home person) "assistant") "id")]
+        (ok (questions/answer! a
+                               (.home person)
+                               "assistant"
+                               id
+                               (json a "[{\"selected\":[\"SQLite\"]},{\"selected\":[],\"other\":\"none\"}]")))))
+    (close! (mut arena))
+    (cast (ptr i8) 0)))
+
+(deftest the-real-server-holds-a-waiting-question-until-it-is-answered
+  (let [a (malloc-allocator)
+        home (fresh-home a "questions-mcp")
+        client (connect a home false)
+        person (box! a Person (Person :home home :saw-marker false))
+        (mut answering) (zeroed thread/Thread)]
+    (assert-eq (thread/Thread::spawn (mut answering)
+                                     (fnptr-of answer-when-asked)
+                                     (cast (ptr i8) person))
+               (cast i32 0))
+    (match (mcp-call-tool! client
+                           a
+                           "ask_user_and_wait"
+                           (json a ASK)
+                           20000
+                           (box! a NeverCancelled (NeverCancelled :unused 0)))
+      (Ok [result]
+          (do
+            (when (.is-error result) (println "{s}" (.text result)))
+            (assert (not (.is-error result)))
+            (assert (= (.text result)
+                       "The user answered.\nQ: Which database?\nA: SQLite\nQ: Which extras?\nA: none"))))
+      (Err [why] (do (println "{s}" why) (assert false))))
+    (join (mut answering))
+    (assert (.saw-marker person))
+    (assert (match (disk/file-exists? a (questions/wait-file a home "assistant"))
+              (Ok [found] (not found))
+              (_ false)))
+    (mcp-close! client)))

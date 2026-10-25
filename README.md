@@ -25,8 +25,9 @@ OpenCode lists third-party models from connected providers and keyless
 free models; Anthropic and OpenAI models are excluded, including proxy routes.
 Configured and current choices follow the same restrictions.
 Ctrl-K deletes to the end of the input line (or deletes the newline at line end).
-Assistant messages render Markdown headings, emphasis, lists, quotes, links and
-code blocks as styled terminal text. Tool results show readable output previews
+Assistant messages render Markdown headings, emphasis, lists, quotes, links,
+code blocks and GitHub-style tables (boxed, aligned, wrapped to fit) as styled
+terminal text. Tool results show readable output previews
 with command status separately; JSON data is indented. `/inspect` retains raw results.
 Drag the vertical sidebar borders to resize them; widths save across restarts.
 `/sidebars` shows current visibility and completes flags and targets. Use
@@ -38,7 +39,11 @@ complete command. Overlapping targets are rejected before any changes. Each
 choice saves independently; drafts and panel widths are preserved.
 `/sidebars --help` shows usage and examples.
 The mouse wheel scrolls the conversation or the pane under the pointer, preserving
-your input. Escape interrupts the active assistant; an open menu closes first.
+your input. Drag over text to select it: the selection stays inside the pane it
+started in (the conversation or a sidebar), and letting go copies it. The copy
+goes to the terminal's clipboard (OSC 52, which also works over SSH and in tmux
+with `set-clipboard on`) and, on a local desktop, through `pbcopy`, `wl-copy` or
+`xclip`. A key or a click clears the highlight. Escape interrupts the active assistant; an open menu closes first.
 Type `/` to browse and filter commands. The bottom line shows the selected
 command's keyboard shortcut; shortcuts stay available without persistent hints.
 
@@ -140,9 +145,27 @@ directory, protected by a lock and atomic writes. Optional `expected_revision`
 rejects stale updates. Each board supports 32 sections, 128 items per section,
 and up to 1 MiB of context; item text is limited to 2048 bytes.
 
+Agents can also ask you multiple-choice questions. `ask_user_and_wait` shows the
+question and keeps its call open until you answer, so the agent continues where it
+was; `ask_user` shows it and the agent ends its turn, receiving your answer as the
+next message. Up to four questions come at once, each with 2–8 options, single or
+multiple choice. The question appears over the bottom of the conversation: ↑/↓
+move, Enter chooses (Space toggles a multiple choice), a digit picks an option,
+Tab moves between questions, typing writes your own answer, and Esc closes the
+question unanswered. Clicking an option picks it. Each conversation or station has
+one open question, stored in `questions/<agent>.json` beside its board; factory
+agents' questions go through the API (`GET`/`POST
+/v1/runs/{run}/agents/{station}/question`), including remote factories. While a
+waiting call is open the harness's idle timeout does not apply, and the MCP call
+limits of Claude, Codex and OpenCode are raised to 24 hours; a call that has
+waited 23 hours withdraws its question. A waiting question disappears if its
+agent stops.
+
 After building, `coil test tests/live/sidebar_live.coil` exercises real MCP
 discovery, updates, invalid requests, persistence and the station finish tool
-without requiring a model account.
+without requiring a model account; `coil test tests/live/questions_live.coil` and
+`python3 -m unittest discover -s tests/live -p test_questions_api.py` do the same
+for questions over MCP and the site API.
 
 A factory is a Markdown file of stations. Each station is one agent with tools,
 working on its own git branch, and it is not done until it calls `finish` and its

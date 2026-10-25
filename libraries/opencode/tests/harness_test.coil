@@ -230,6 +230,7 @@ env > \"$dir/env.$n\"
                                     :ready-file ""
                                     :stop-tool "factory_finish"
                                     :stop-tool-as "finish"
+                                    :wait-file ""
                                     :idle-timeout-ms 0)
                                   recorder
                                   control))]
@@ -566,3 +567,32 @@ env > \"$dir/env.$n\"
       (assert (not (= (jv-string-or (jv-get (jv-nth (.messages h) i) "content")
                                     "")
                       "PRIOR-HISTORY-MARKER"))))))
+
+;;; A silent stretch past the idle limit fails the run, unless a tool call is
+;;; waiting on a person (its server keeps the wait file meanwhile).
+(defn silent-run [(a (dyn Allocator)) (label (slice u8)) (marks bool)] (-> AgentStop)
+  (let [f (fixture a
+                   label
+                   [(cat a
+                         [(step-start a)
+                          (if marks
+                              "touch \"$dir/waiting\"; sleep 3; rm \"$dir/waiting\"\n"
+                              "sleep 3\n")
+                          (text-event a "answered")
+                          (step-finish a "stop")])]
+                   (script a))
+        h (.harness f)]
+    (set! (.idle-timeout-ms (field h options)) 1000)
+    (set! (.wait-file (field h options)) (cat a [(.dir f) "/waiting"]))
+    (harness-add-system! h "sys")
+    (harness-add-user! h "Begin.")
+    (harness-run! h)))
+
+(deftest a-call-waiting-on-a-person-is-not-idle
+  (let [a (malloc-allocator)]
+    (match (silent-run a "waiting-person" true)
+      (Replied [text] (assert (= text "answered")))
+      (_ (assert false)))
+    (match (silent-run a "waiting-silence" false)
+      (Failed [_] (assert true))
+      (_ (assert false)))))

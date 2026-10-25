@@ -1,0 +1,163 @@
+(module tui.selection)
+(import "coil.alloc" :use [Allocator])
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "tui.canvas" :use *)
+
+;;; A mouse text selection over what is on screen. It runs in reading order
+;;; from the cell where the button went down to the cell under the pointer,
+;;; confined to `bounds` (one pane), so text beside the pane is never picked
+;;; up. Coordinates are cells; both ends are inclusive.
+(defstruct Selection
+  [;;; The button is down and the selection follows the pointer.
+   (dragging bool)
+   (bounds Rect)
+   (anchor-x i64)
+   (anchor-y i64)
+   (head-x i64)
+   (head-y i64)])
+
+(defn selection-new [] (-> Selection)
+  (Selection
+    :dragging false
+    :bounds (rect 0 0 0 0)
+    :anchor-x 0
+    :anchor-y 0
+    :head-x 0
+    :head-y 0))
+
+(defn selection--clamp [(n i64) (lo i64) (hi i64)] (-> i64)
+  (cond (< n lo) lo (> n hi) hi :else n))
+
+;;; Start selecting at (x, y) inside `bounds`. Nothing is selected until the
+;;; pointer moves to another cell.
+(defn selection-begin! [(s (ptr Selection)) (bounds Rect) (x i64) (y i64)]
+  (-> i64)
+  (set! (.dragging s) (not (rect-empty? bounds)))
+  (set! (.bounds s) bounds)
+  (set! (.anchor-x s) x)
+  (set! (.anchor-y s) y)
+  (set! (.head-x s) x)
+  (set! (.head-y s) y)
+  0)
+
+;;; Follow the pointer to (x, y), clamped into the pane: above it selects from
+;;; its first cell, below it to its last.
+(defn selection-extend! [(s (ptr Selection)) (x i64) (y i64)] (-> i64)
+  (let [b (.bounds s)
+        right (- (rect-right b) 1)
+        bottom (- (rect-bottom b) 1)]
+    (cond (< y (.y b))
+            (do (set! (.head-x s) (.x b)) (set! (.head-y s) (.y b)))
+          (> y bottom)
+            (do (set! (.head-x s) right) (set! (.head-y s) bottom))
+          :else
+            (do
+              (set! (.head-x s) (selection--clamp x (.x b) right))
+              (set! (.head-y s) y)))
+    0))
+
+;;; Let go of the button. True when something is selected.
+(defn selection-end! [(s (ptr Selection))] (-> bool)
+  (set! (.dragging s) false)
+  (selection-active? s))
+
+(defn selection-clear! [(s (ptr Selection))] (-> i64)
+  (set! (.dragging s) false)
+  (set! (.bounds s) (rect 0 0 0 0))
+  0)
+
+;;; Whether any cell is selected (the pointer left the cell it started on).
+(defn selection-active? [(s (ptr Selection))] (-> bool)
+  (and (not (rect-empty? (.bounds s)))
+       (or (!= (.anchor-x s) (.head-x s)) (!= (.anchor-y s) (.head-y s)))))
+
+;;; The ends in reading order: the anchor first unless the head is before it.
+(defn selection--head-first? [(s (ptr Selection))] (-> bool)
+  (or (< (.head-y s) (.anchor-y s))
+      (and (= (.head-y s) (.anchor-y s)) (< (.head-x s) (.anchor-x s)))))
+
+(defn selection-start-x [(s (ptr Selection))] (-> i64)
+  (if (selection--head-first? s) (.head-x s) (.anchor-x s)))
+
+(defn selection-start-y [(s (ptr Selection))] (-> i64)
+  (if (selection--head-first? s) (.head-y s) (.anchor-y s)))
+
+(defn selection-end-x [(s (ptr Selection))] (-> i64)
+  (if (selection--head-first? s) (.anchor-x s) (.head-x s)))
+
+(defn selection-end-y [(s (ptr Selection))] (-> i64)
+  (if (selection--head-first? s) (.anchor-y s) (.head-y s)))
+
+;;; The selected columns of row `y` as [first, last], or first > last when the
+;;; row has none.
+(defn selection--row-first [(s (ptr Selection)) (y i64)] (-> i64)
+  (if (= y (selection-start-y s)) (selection-start-x s) (.x (.bounds s))))
+
+(defn selection--row-last [(s (ptr Selection)) (y i64)] (-> i64)
+  (if (= y (selection-end-y s))
+      (selection-end-x s)
+      (- (rect-right (.bounds s)) 1)))
+
+(defn selection-contains? [(s (ptr Selection)) (x i64) (y i64)] (-> bool)
+  (and (selection-active? s)
+       (>= y (selection-start-y s))
+       (<= y (selection-end-y s))
+       (>= x (selection--row-first s y))
+       (<= x (selection--row-last s y))))
+
+;;; Show the selection by flipping reverse video on its cells, so it stays
+;;; visible on any colors and in monochrome. Call after everything is drawn.
+(defn selection-paint! [(c (ptr Canvas)) (s (ptr Selection))] (-> i64)
+  (when (selection-active? s)
+    (let [area (rect-intersect (.bounds s) (canvas-rect c))]
+      (for y (range (.y area) (rect-bottom area))
+        (for x (range (.x area) (rect-right area))
+          (when (selection-contains? s x y)
+            (let [cell (canvas-cell c x y)
+                  style (.style cell)]
+              (set! (.style cell)
+                    (Style
+                      :fg (.fg style)
+                      :bg (.bg style)
+                      :attrs (^ (.attrs style) ATTR-REVERSE)))))))))
+  0)
+
+;;; The selected text as the screen shows it: one line per row, trailing
+;;; blanks dropped, rows joined with newlines. A wide grapheme counts once
+;;; when either of its cells is selected.
+(defn selection-text [(a (dyn Allocator)) (c (ptr Canvas)) (s (ptr Selection))]
+  (-> (slice u8))
+  (let [(mut out) (ArrayList::new [u8] a)
+        (mut scratch) (zeroed (array u8 4))]
+    (when (selection-active? s)
+      (let [area (rect-intersect (.bounds s) (canvas-rect c))
+            top (selection--clamp (selection-start-y s) (.y area) (rect-bottom area))
+            bottom (selection--clamp (+ (selection-end-y s) 1)
+                                     (.y area)
+                                     (rect-bottom area))]
+        (for y (range top bottom)
+          (when (> y top) (push! (mut out) (: 10 u8)))
+          (let [line-start (len out)
+                (mut keep) (len out)
+                (mut x) (selection--clamp (selection--row-first s y)
+                                          (.x area)
+                                          (rect-right area))
+                last (selection--clamp (selection--row-last s y)
+                                       (- (.x area) 1)
+                                       (- (rect-right area) 1))]
+            ;; Starting on the right half of a wide grapheme takes the whole one.
+            (when (and (> (load x) (.x area))
+                       (< (load x) (rect-right area))
+                       (= (.width (canvas-cell c (load x) y)) 0))
+              (set! x (- (load x) 1)))
+            (loop (when (> (load x) last) (break))
+              (let [cell (canvas-cell c (load x) y)]
+                (when (!= (.width cell) 0)
+                  (for b (iter (cell-bytes c cell (index scratch 0)))
+                    (push! (mut out) b))
+                  (when (not (and (= (.rune cell) 32) (= (.ext-len cell) 0)))
+                    (set! keep (len out)))))
+              (set! x (+ (load x) 1)))
+            (set! (.len out) (if (> (load keep) line-start) (load keep) line-start))))))
+    (slice out)))

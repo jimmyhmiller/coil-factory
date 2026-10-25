@@ -11,6 +11,7 @@
 (import "agent.harness" :use *)
 (import "claude.harness" :use *)
 (import "agent_tools.stream" :as stream)
+(import "durable.atomic" :as atomic)
 
 (defstruct Recorder
   [(said i64) (started i64) (ended i64) (input i64) (output i64)])
@@ -56,6 +57,7 @@
                   :ready-file ""
                   :stop-tool "mcp__factory__finish"
                   :stop-tool-as "finish"
+                  :wait-file ""
                   :idle-timeout-ms 5000)
                 r
                 control)))
@@ -337,3 +339,41 @@
                     (assert false)))
           (_ (assert false))))
       0)))
+
+;;; A stand-in Claude CLI that answers after three silent seconds, keeping
+;;; the wait file through them when `marks`.
+(defn silent-claude [(a (dyn Allocator)) (dir (slice u8)) (marks bool)] (-> (slice u8))
+  (let [program (join a [dir "/claude"])
+        script
+          (join a
+                ["#!/bin/sh\n"
+                 "echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}'\n"
+                 (if marks
+                     (join a ["touch '" dir "/waiting'; sleep 3; rm '" dir "/waiting'\n"])
+                     "sleep 3\n")
+                 "echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answered\"}]}}'\n"
+                 "echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"answered\",\"session_id\":\"s1\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n"])]
+    (atomic/write-file-atomic! a program script 493)
+    program))
+
+(defn silent-run [(a (dyn Allocator)) (marks bool)] (-> AgentStop)
+  (let [dir (join a ["/private/tmp/claude-harness-test-" (if marks "waiting" "silent")])
+        (mut r) (zeroed Recorder)
+        (mut control) (zeroed ControlScript)
+        (mut h) (fixture a (mut r) (mut control))]
+    (atomic/ensure-dir! a dir 448)
+    (set! (.program (field (mut h) options)) (silent-claude a dir marks))
+    (set! (.idle-timeout-ms (field (mut h) options)) 1000)
+    (set! (.wait-file (field (mut h) options)) (join a [dir "/waiting"]))
+    (harness-add-user! (mut h) "Begin.")
+    (harness-run! (mut h))))
+
+(deftest a-call-waiting-on-a-person-is-not-idle
+  (let [a (malloc-allocator)]
+    (match (silent-run a true)
+      (Replied [text] (assert (= text "answered")))
+      (Failed [error] (do (println "{s}" (.message error)) (assert false)))
+      (_ (assert false)))
+    (match (silent-run a false)
+      (Failed [error] (assert (= (.message error) "Claude stopped after its idle timeout.")))
+      (_ (assert false)))))

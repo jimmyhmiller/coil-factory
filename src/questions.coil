@@ -1,0 +1,443 @@
+(module factory.questions)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.process" :as process)
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "agent.tool" :use *)
+(import "agent.loop" :use [sleep-ms])
+(import "durable.atomic" :as disk)
+(import "durable.lock" :as lock)
+(import "durable.ids" :as ids)
+(import "factory.events" :use [wall-ms])
+(import "factory.proc" :use [pid process-alive?])
+(import "factory.sidebar" :use [scope?])
+
+;;; Questions an agent asks the person, with options to pick from. Each
+;;; conversation or station has at most one open question, kept beside its
+;;; context board in `<root>/questions/<agent>.json`.
+;;;
+;;; Two tools ask. `ask_user` shows the question and returns at once: the
+;;; agent ends its turn and the answer arrives as the person's next message.
+;;; `ask_user_and_wait` keeps its call open until the person answers, so the
+;;; agent continues exactly where it was; while it waits it keeps
+;;; `<agent>.waiting` in the same directory, which tells the harness the
+;;; silence is a person thinking, not a stalled model.
+;;;
+;;; Statuses: pending (shown), answered, dismissed (closed without an
+;;; answer), cancelled (the waiting call ended first).
+
+(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+  (let [(mut s) (StrBuf::new a)]
+    (for part (iter parts) (push-str! (mut s) part))
+    (finish! (mut s))))
+
+(defn text [(v JVal) (key (slice u8))] (-> (slice u8))
+  (jv-string-or (jv-get v key) ""))
+
+(defn dir [(a (dyn Allocator)) (root (slice u8))] (-> (slice u8))
+  (cat a [root "/questions"]))
+
+(defn file [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (suffix (slice u8))]
+  (-> (slice u8))
+  (cat a [root "/questions/" agent suffix]))
+
+;;; The file a waiting call keeps while it waits.
+(defn wait-file [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (slice u8))
+  (file a root agent ".waiting"))
+
+;;; How long a waiting call waits before it gives the agent its turn back.
+;;; The harnesses' MCP call limits are set above it (`CALL-LIMIT-MS`).
+(const WAIT-LIMIT-MS 82800000)
+
+(const CALL-LIMIT-MS 86400000)
+
+;; ---------------------------------------------------------------------------
+;; Validation
+
+(defn string? [(v JVal)] (-> bool)
+  (match v (JStr [_] true) (_ false)))
+
+(defn optional-string? [(v JVal) (limit i64)] (-> bool)
+  (match v (JNull [] true) (JStr [s] (<= (len s) limit)) (_ false)))
+
+(defn bool-or [(v JVal) (fallback bool)] (-> bool)
+  (match v (JBool [b] b) (_ fallback)))
+
+(defn option-valid? [(o JVal)] (-> bool)
+  (let [label (text o "label")]
+    (and (match o (JObj [_] true) (_ false))
+         (string? (jv-get o "label"))
+         (> (len (trim label)) 0)
+         (<= (len label) 120)
+         (optional-string? (jv-get o "description") 500))))
+
+(defn question-problem [(q JVal)] (-> (slice u8))
+  (block :check
+    (let [options (jv-get q "options")]
+      (when (not (match q (JObj [_] true) (_ false)))
+        (return-from :check "Each question must be an object."))
+      (when (or (not (string? (jv-get q "question")))
+                (= (len (trim (text q "question"))) 0)
+                (> (len (text q "question")) 2000))
+        (return-from :check "Each question needs question text of at most 2000 bytes."))
+      (when (not (optional-string? (jv-get q "header") 40))
+        (return-from :check "A header is a short label of at most 40 bytes."))
+      (when (not (match (jv-get q "multi_select") (JNull [] true) (JBool [_] true) (_ false)))
+        (return-from :check "multi_select must be a boolean."))
+      (when (or (not (match options (JArr [_] true) (_ false)))
+                (< (jv-count options) 2)
+                (> (jv-count options) 8))
+        (return-from :check "Each question needs 2 to 8 options."))
+      (for i (range 0 (jv-count options))
+        (let [o (jv-nth options i)]
+          (when (not (option-valid? o))
+            (return-from :check "Each option needs a label of at most 120 bytes and an optional description of at most 500."))
+          (for j (range 0 i)
+            (when (= (trim (text o "label")) (trim (text (jv-nth options j) "label")))
+              (return-from :check "Option labels within a question must differ.")))))
+      "")))
+
+;;; The questions of an `ask` call, or why they cannot be shown.
+(defn questions-problem [(args JVal)] (-> (slice u8))
+  (block :check
+    (let [questions (jv-get args "questions")]
+      (when (or (not (match questions (JArr [_] true) (_ false)))
+                (< (jv-count questions) 1)
+                (> (jv-count questions) 4))
+        (return-from :check "Ask 1 to 4 questions at once."))
+      (for i (range 0 (jv-count questions))
+        (let [problem (question-problem (jv-nth questions i))]
+          (when (> (len problem) 0) (return-from :check problem))))
+      "")))
+
+;;; A question as stored: the fields the person sees, normalized.
+(defn normalized [(a (dyn Allocator)) (q JVal)] (-> JVal)
+  (let [out (jv-object a)
+        options (jv-array a)]
+    (jv-put! out "question" (JStr (trim (text q "question"))))
+    (jv-put! out "header" (JStr (trim (text q "header"))))
+    (jv-put! out "multi_select" (JBool (bool-or (jv-get q "multi_select") false)))
+    (for i (range 0 (jv-count (jv-get q "options")))
+      (let [o (jv-nth (jv-get q "options") i)
+            option (jv-object a)]
+        (jv-put! option "label" (JStr (trim (text o "label"))))
+        (jv-put! option "description" (JStr (trim (text o "description"))))
+        (jv-push! options option)))
+    (jv-put! out "options" options)
+    out))
+
+(defn label-of? [(q JVal) (label (slice u8))] (-> bool)
+  (block :found
+    (for i (range 0 (jv-count (jv-get q "options")))
+      (when (= (text (jv-nth (jv-get q "options") i) "label") label)
+        (return-from :found true)))
+    false))
+
+;;; The answers a person gave, or why they do not fit the question. Each
+;;; answer picks option labels (one at most for a single choice) and/or
+;;; writes its own text; it needs at least one of the two.
+(defn answers-problem [(doc JVal) (answers JVal)] (-> (slice u8))
+  (block :check
+    (let [questions (jv-get doc "questions")]
+      (when (or (not (match answers (JArr [_] true) (_ false)))
+                (!= (jv-count answers) (jv-count questions)))
+        (return-from :check "Answer every question, in order."))
+      (for i (range 0 (jv-count answers))
+        (let [answer (jv-nth answers i)
+              q (jv-nth questions i)
+              selected (jv-get answer "selected")
+              other (jv-get answer "other")]
+          (when (not (match selected (JArr [_] true) (JNull [] true) (_ false)))
+            (return-from :check "selected must be a list of option labels."))
+          (when (not (optional-string? other 8000))
+            (return-from :check "other must be text of at most 8000 bytes."))
+          (when (and (not (bool-or (jv-get q "multi_select") false))
+                     (> (jv-count selected) 1))
+            (return-from :check "A single-choice question takes one option."))
+          (for j (range 0 (jv-count selected))
+            (let [label (jv-nth selected j)]
+              (when (not (and (string? label) (label-of? q (jv-string-or label ""))))
+                (return-from :check "Pick options by their exact labels."))
+              (for k (range 0 j)
+                (when (= (jv-string-or label "") (jv-string-or (jv-nth selected k) ""))
+                  (return-from :check "Pick each option once.")))))
+          (when (and (= (jv-count selected) 0)
+                     (= (len (trim (jv-string-or other ""))) 0))
+            (return-from :check "Each question needs an option or an answer of your own."))))
+      "")))
+
+;; ---------------------------------------------------------------------------
+;; Storage
+
+(defn read [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (if (or (= (len root) 0) (not (scope? agent)))
+      (Err "Invalid question scope.")
+      (match (disk/read-file-if-exists a (file a root agent ".json"))
+        (Ok [found]
+            (match found
+              (None [] (Ok (JNull)))
+              (Some [data]
+                    (match (jv-parse a data)
+                      (Some [v] (Ok v))
+                      (_ (Err "The saved question is not valid JSON."))))))
+        (_ (Err "Cannot read the saved question.")))))
+
+;;; Whether a stored question is still waiting for the person. A waiting call
+;;; that died without closing its question no longer counts.
+(defn open? [(doc JVal)] (-> bool)
+  (and (= (text doc "status") "pending")
+       (or (not (= (text doc "mode") "wait"))
+           (process-alive? (jv-int (jv-get doc "waiter"))))))
+
+;;; The open question to show, or JNull.
+(defn view [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))] (-> JVal)
+  (match (read a root agent)
+    (Ok [doc] (if (open? doc) doc (JNull)))
+    (Err [_] (JNull))))
+
+;;; Read, change and save the question under its lock. `change` sees the
+;;; current document (JNull for none) and returns the one to save.
+(deftrait QuestionChange [Self]
+  (question-change [(self (ptr Self)) (a (dyn Allocator)) (doc JVal)]
+    (-> (Result JVal (slice u8)))))
+
+(defn update! [(a (dyn Allocator))
+               (root (slice u8))
+               (agent (slice u8))
+               (change (dyn QuestionChange))] (-> (Result JVal (slice u8)))
+  (block :update
+    (when (or (= (len root) 0) (not (scope? agent)))
+      (return-from :update (Err "Invalid question scope.")))
+    (match (disk/ensure-dir! a (dir a root) 448)
+      (Ok [_] 0)
+      (_ (return-from :update (Err "Cannot create question storage."))))
+    (let [(mut gate)
+            (match (lock/lock-open! a (file a root agent ".lock"))
+              (Ok [g] g)
+              (_ (return-from :update (Err "Cannot open the question lock."))))]
+      (match (lock/lock-wait! (mut gate))
+        (Ok [_] 0)
+        (_ (do
+             (lock/lock-close! (mut gate))
+             (return-from :update (Err "Cannot lock the question.")))))
+      (let [result
+              (match (read a root agent)
+                (Err [why] (Err why))
+                (Ok [doc]
+                    (match (question-change change a doc)
+                      (Err [why] (Err why))
+                      (Ok [v]
+                          (match (disk/write-file-atomic! a
+                                                          (file a root agent ".json")
+                                                          (jv-encode a v)
+                                                          384)
+                            (Ok [_] (Ok v))
+                            (_ (Err "Could not save the question.")))))))]
+        (lock/lock-close! (mut gate))
+        result))))
+
+(defstruct Ask [(args JVal) (mode (slice u8)) (waiter i64)])
+
+(impl QuestionChange Ask
+  (question-change [(self (ptr Ask)) (a (dyn Allocator)) (old JVal)]
+    (-> (Result JVal (slice u8)))
+    (block :ask
+      (when (and (open? old) (= (text old "mode") "wait"))
+        (return-from
+          :ask (Err "Another question is still waiting for the user's answer.")))
+      (let [doc (jv-object a)
+            questions (jv-array a)
+            now (wall-ms)
+            nonce (match (ids/random-hex a 8)
+                    (Ok [hex] hex)
+                    (Err [_] (return-from :ask (Err "Cannot make a question id."))))]
+        (for i (range 0 (jv-count (jv-get (.args self) "questions")))
+          (jv-push! questions (normalized a (jv-nth (jv-get (.args self) "questions") i))))
+        (jv-put! doc "version" (JInt 1))
+        (jv-put! doc "id" (JStr (cat a ["q-" nonce])))
+        (jv-put! doc "mode" (JStr (.mode self)))
+        (jv-put! doc "status" (JStr "pending"))
+        (jv-put! doc "asked" (JInt now))
+        (jv-put! doc "waiter" (JInt (.waiter self)))
+        (jv-put! doc "questions" questions)
+        (Ok doc)))))
+
+;;; Show a question. `mode` is "turn" (the answer comes as the next message)
+;;; or "wait" (the asking call waits for it); `waiter` is the asking process.
+;;; A new question replaces an open "turn" question; a waiting one must be
+;;; answered first.
+(defn ask! [(a (dyn Allocator))
+            (root (slice u8))
+            (agent (slice u8))
+            (args JVal)
+            (mode (slice u8))
+            (waiter i64)] (-> (Result JVal (slice u8)))
+  (let [problem (questions-problem args)]
+    (if (> (len problem) 0)
+        (Err problem)
+        (update! a root agent (box! a Ask (Ask :args args :mode mode :waiter waiter))))))
+
+(defstruct Close [(id (slice u8)) (status (slice u8)) (answers JVal)])
+
+(impl QuestionChange Close
+  (question-change [(self (ptr Close)) (a (dyn Allocator)) (old JVal)]
+    (-> (Result JVal (slice u8)))
+    (block :close
+      (when (or (jv-null? old) (not (= (text old "id") (.id self))))
+        (return-from :close (Err "That question is no longer open.")))
+      (when (not (open? old))
+        (return-from :close (Err "That question is no longer open.")))
+      (when (= (.status self) "answered")
+        (let [problem (answers-problem old (.answers self))]
+          (when (> (len problem) 0) (return-from :close (Err problem)))))
+      (let [doc (jv-clone a old)]
+        (jv-put! doc "status" (JStr (.status self)))
+        (jv-put! doc "closed" (JInt (wall-ms)))
+        (when (= (.status self) "answered")
+          (let [answers (jv-array a)]
+            (for i (range 0 (jv-count (.answers self)))
+              (let [given (jv-nth (.answers self) i)
+                    answer (jv-object a)
+                    selected (jv-array a)]
+                (for j (range 0 (jv-count (jv-get given "selected")))
+                  (jv-push! selected (jv-nth (jv-get given "selected") j)))
+                (jv-put! answer "selected" selected)
+                (jv-put! answer "other" (JStr (trim (text given "other"))))
+                (jv-push! answers answer)))
+            (jv-put! doc "answers" answers))
+          0)
+        (Ok doc)))))
+
+;;; Record the person's answers to the open question `id`.
+(defn answer! [(a (dyn Allocator))
+               (root (slice u8))
+               (agent (slice u8))
+               (id (slice u8))
+               (answers JVal)] (-> (Result JVal (slice u8)))
+  (update! a root agent (box! a Close (Close :id id :status "answered" :answers answers))))
+
+;;; Close the open question `id` without an answer.
+(defn dismiss! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (id (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (update! a root agent (box! a Close (Close :id id :status "dismissed" :answers (JNull)))))
+
+(defn cancel! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (id (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (update! a root agent (box! a Close (Close :id id :status "cancelled" :answers (JNull)))))
+
+;;; The person's answers in words, question by question.
+(defn answer-text [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+  (let [(mut out) (StrBuf::new a)
+        questions (jv-get doc "questions")
+        answers (jv-get doc "answers")]
+    (for i (range 0 (jv-count questions))
+      (let [q (jv-nth questions i)
+            answer (jv-nth answers i)
+            selected (jv-get answer "selected")
+            other (text answer "other")]
+        (when (> i 0) (push-str! (mut out) "\n"))
+        (push-str! (mut out) "Q: ")
+        (push-str! (mut out) (text q "question"))
+        (push-str! (mut out) "\nA: ")
+        (for j (range 0 (jv-count selected))
+          (when (> j 0) (push-str! (mut out) "; "))
+          (push-str! (mut out) (jv-string-or (jv-nth selected j) "")))
+        (when (> (len other) 0)
+          (when (> (jv-count selected) 0) (push-str! (mut out) "; "))
+          (push-str! (mut out) other))))
+    (finish! (mut out))))
+
+;;; The message that carries the answers to an agent that ended its turn.
+(defn answer-message [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+  (cat a ["Answers to your question:\n" (answer-text a doc)]))
+
+;; ---------------------------------------------------------------------------
+;; Tools
+
+(const QUESTIONS-SCHEMA
+       "{\"type\":\"object\",\"properties\":{\"questions\":{\"type\":\"array\",\"description\":\"1 to 4 questions.\",\"items\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"description\":\"The full question, ending with a question mark.\"},\"header\":{\"type\":\"string\",\"description\":\"A short label for the question, at most 40 bytes.\"},\"multi_select\":{\"type\":\"boolean\",\"description\":\"True when the user may pick several options.\"},\"options\":{\"type\":\"array\",\"description\":\"2 to 8 choices.\",\"items\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"description\":\"A concise choice, 1-5 words.\"},\"description\":{\"type\":\"string\",\"description\":\"What the choice means and its trade-offs.\"}},\"required\":[\"label\"],\"additionalProperties\":false}}},\"required\":[\"question\",\"options\"],\"additionalProperties\":false}}},\"required\":[\"questions\"],\"additionalProperties\":false}")
+
+(defstruct QuestionTool [(root (slice u8)) (agent (slice u8)) (wait bool)])
+
+(defn waited [(a (dyn Allocator))
+              (root (slice u8))
+              (agent (slice u8))
+              (id (slice u8))
+              (context (dyn ToolContext))] (-> ToolOutcome)
+  (let [parent (process/parent-id)
+        started (wall-ms)
+        marker (wait-file a root agent)]
+    (disk/write-file-atomic! a marker id 384)
+    (let [outcome
+            (block :wait
+              (loop
+                (match (read a root agent)
+                  (Err [why] (return-from :wait (ToolFailed why)))
+                  (Ok [doc]
+                      (cond (not (= (text doc "id") id))
+                              (return-from :wait (ToolFailed "The question was replaced before it was answered."))
+                            (= (text doc "status") "answered")
+                              (return-from :wait
+                                (ToolOk (cat a ["The user answered.\n" (answer-text a doc)])))
+                            (= (text doc "status") "dismissed")
+                              (return-from :wait
+                                (ToolOk "The user closed the question without answering. Continue with your best judgment, or ask again in plain text."))
+                            (not (= (text doc "status") "pending"))
+                              (return-from :wait (ToolFailed "The question was cancelled."))
+                            :else 0)))
+                (when (or (tool-cancelled? context) (!= (process/parent-id) parent))
+                  (cancel! a root agent id)
+                  (return-from :wait (ToolFailed "The conversation stopped while the question was open.")))
+                (when (>= (- (wall-ms) started) WAIT-LIMIT-MS)
+                  (cancel! a root agent id)
+                  (return-from :wait
+                    (ToolFailed "The user did not answer within 23 hours; the question was withdrawn.")))
+                (sleep-ms 250)))]
+      (disk/unlink-path a marker)
+      outcome)))
+
+(impl Tool QuestionTool
+  (tool-spec [(self (ptr QuestionTool))] (-> ToolSpec)
+    (ToolSpec
+      :name (if (.wait self) "ask_user_and_wait" "ask_user")
+      :description
+        (if (.wait self)
+            "Ask the user 1-4 multiple-choice questions and wait for the answer, then continue your work with it. Use this when you cannot proceed sensibly without the decision. The user may always write their own answer instead of picking an option, so do not add an \"Other\" option. The call stays open until they answer or close the question."
+            "Ask the user 1-4 multiple-choice questions shown beside the conversation. The user may always write their own answer instead of picking an option, so do not add an \"Other\" option. After calling this, end your turn without further work: the answers arrive as the user's next message. Prefer ask_user_and_wait when you want to continue right after the answer.")
+      :parameters QUESTIONS-SCHEMA
+      :self-checked false))
+  (tool-summary [(self (ptr QuestionTool)) (a (dyn Allocator)) (call ToolCall)]
+    (-> (slice u8))
+    (cat a ["ask " (text (jv-nth (jv-get (.arguments call) "questions") 0) "question")]))
+  (tool-run [(self (ptr QuestionTool))
+             (a (dyn Allocator))
+             (call ToolCall)
+             (context (dyn ToolContext))] (-> ToolOutcome)
+    (match (ask! a
+                 (.root self)
+                 (.agent self)
+                 (.arguments call)
+                 (if (.wait self) "wait" "turn")
+                 (pid))
+      (Err [why] (ToolFailed why))
+      (Ok [doc]
+          (if (.wait self)
+              (waited a (.root self) (.agent self) (text doc "id") context)
+              (ToolOk "The question is shown to the user. End your turn now without further work; their answers arrive as the next user message."))))))
+
+(defn register! [(a (dyn Allocator))
+                 (registry (ptr ToolRegistry))
+                 (root (slice u8))
+                 (agent (slice u8))] (-> i64)
+  (when (> (len root) 0)
+    (for wait (iter [false true])
+      (registry-add! registry
+                     (box! a
+                           QuestionTool
+                           (QuestionTool :root root :agent agent :wait wait)))
+      0))
+  0)

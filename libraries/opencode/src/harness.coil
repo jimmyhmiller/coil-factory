@@ -90,6 +90,10 @@
    ;;; runs end with `Replied`.
    (stop-tool (slice u8))
    (stop-tool-as (slice u8))
+   ;;; While this file exists a tool call is waiting on a person (a question
+   ;;; the agent asked), so the silence is not a stall and the idle timeout
+   ;;; does not apply. Cleared when each invocation starts; "" for none.
+   (wait-file (slice u8))
    ;;; A run that reports nothing for this long is stopped and fails.
    (idle-timeout-ms i64)])
 
@@ -131,6 +135,11 @@
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
+
+;;; Whether a tool call is waiting on a person (see `wait-file`).
+(defn waiting-on-person? [(a (dyn Allocator)) (wait-file (slice u8))] (-> bool)
+  (and (> (len wait-file) 0)
+       (match (atomic/file-exists? a wait-file) (Ok [found] found) (_ false))))
 
 (defn now-ms [] (-> i64)
   (match (time/monotonic-now-ms)
@@ -589,8 +598,9 @@ export const FactoryStreaming = async () => ({
         (let [idle-limit (.idle-timeout-ms (field h options))]
           (when (and (> idle-limit 0)
                      (>= (- now (.last-event-ms self)) idle-limit))
-            (set! (.idle self) true)
-            (return-from :tick false)))
+            (if (waiting-on-person? (.allocator h) (.wait-file (field h options)))
+                (set! (.last-event-ms self) now)
+                (do (set! (.idle self) true) (return-from :tick false)))))
         true))))
 
 ;; ---------------------------------------------------------------------------
@@ -701,6 +711,9 @@ export const FactoryStreaming = async () => ({
             (Ok [written] 0))
           (when (> (len (.ready-file options)) 0)
             (atomic/unlink-path a (.ready-file options))
+            0)
+          (when (> (len (.wait-file options)) 0)
+            (atomic/unlink-path a (.wait-file options))
             0)
           (let [(mut argv) (opencode-argv a h)
                 all (slice argv)

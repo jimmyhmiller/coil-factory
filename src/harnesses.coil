@@ -22,6 +22,7 @@
 (import "factory.proc" :use *)
 (import "factory.toolkit" :use *)
 (import "factory.sidebar" :as sidebar)
+(import "factory.questions" :as questions)
 
 ;;; A station's agent in the harness the station asks for (see `HARNESSES` in
 ;;; factory.spec). The worker drives the result only through `Harness`.
@@ -106,7 +107,7 @@
       tools
       (cat a
            [tools
-            ". Persistent context: use sidebar_read, sidebar_section and sidebar_item (with the harness's MCP prefix when present) to keep the latest results, todos and important working context visible beside the conversation. Use stable section/item ids and update them in place. The tools save automatically; this board is separate from the transcript. Project actions: use project_actions_list and project_action_set to add command buttons shared across conversations in the workspace. Adding a button does not run it. Use project_action_start/status/logs/stop to manage supervised applications, which survive a turn ending. Read the token before editing or starting an action."])))
+            ". Persistent context: use sidebar_read, sidebar_section and sidebar_item (with the harness's MCP prefix when present) to keep the latest results, todos and important working context visible beside the conversation. Use stable section/item ids and update them in place. The tools save automatically; this board is separate from the transcript. Project actions: use project_actions_list and project_action_set to add command buttons shared across conversations in the workspace. Adding a button does not run it. Use project_action_start/status/logs/stop to manage supervised applications, which survive a turn ending. Read the token before editing or starting an action. Questions: when a decision is the user's to make, ask it with ask_user_and_wait, which waits for their pick and returns it, or ask_user, after which you end your turn and their answer arrives as the next message. Offer 2-8 concrete options; the user can always write their own answer."])))
 
 ;;; Persistent harnesses expose the context board and, for stations, finish.
 ;;; A standalone agent's custom server also receives its context scope.
@@ -271,6 +272,10 @@
                                             registry
                                             (.run-dir request)
                                             (.station request))
+                         (questions/register! a
+                                              registry
+                                              (.run-dir request)
+                                              (.station request))
                          (for tool (iter (.extra-tools request))
                            (when (not (registry-add! registry tool))
                              (return-from
@@ -507,7 +512,8 @@
                              site-root
                              config-home
                              cache-dir
-                             (path-join a (.run-dir request) "sidebar")])]
+                             (path-join a (.run-dir request) "sidebar")
+                             (path-join a (.run-dir request) "questions")])]
         (when (> (len problem) 0)
           (return-from :setup (AgentUnavailable problem)))
         (let [launcher
@@ -519,7 +525,8 @@
                                            site-root
                                            (path-join a
                                                       (.run-dir request)
-                                                      "sidebar")])
+                                                      "sidebar")
+                                           (path-join a (.run-dir request) "questions")])
                   (Ok [argv] argv)
                   (Err [message]
                        (return-from :setup (AgentUnavailable message))))
@@ -555,6 +562,8 @@
             (jv-put! finish-server "type" (JStr "local"))
             (jv-put! finish-server "command" command)
             (jv-put! finish-server "enabled" (JBool true))
+            ;; ask_user_and_wait holds its call open while the person decides.
+            (jv-put! finish-server "timeout" (JInt questions/CALL-LIMIT-MS))
             (jv-put! mcp "factory" finish-server)
             0)
           (let [harness
@@ -608,6 +617,8 @@
                                                                              "")
                                                                          :stop-tool-as
                                                                          stop
+                                                                         :wait-file
+                                                                         (wait-file a request)
                                                                          :idle-timeout-ms
                                                                          1800000)
                                                observer
@@ -715,6 +726,27 @@
       (push! (mut out) (cat a ["service_tier=" (codex/toml-string a tier)])))
     (slice out)))
 
+;;; Codex ends MCP calls after a minute by default; ask_user_and_wait holds
+;;; its call open while the person decides.
+(defn codex-call-settings [(a (dyn Allocator))
+                           (settings (slice (slice u8)))
+                           (server bool)] (-> (slice (slice u8)))
+  (let [(mut out) (ArrayList::new [(slice u8)] a)
+        (mut seconds) (StrBuf::new a)]
+    (for setting (iter settings) (push! (mut out) setting))
+    (when server
+      (push-i64! (mut seconds) (/ questions/CALL-LIMIT-MS 1000))
+      (push! (mut out)
+             (cat a ["mcp_servers.factory.tool_timeout_sec=" (finish! (mut seconds))])))
+    (slice out)))
+
+;;; The file a waiting question call keeps, which exempts the agent from its
+;;; idle timeout; "" without persistent state.
+(defn wait-file [(a (dyn Allocator)) (request AgentRequest)] (-> (slice u8))
+  (if (= (len (.run-dir request)) 0)
+      ""
+      (questions/wait-file a (.run-dir request) (.station request))))
+
 (defn codex-agent [(a (dyn Allocator))
                    (config (ptr SiteConfig))
                    (request AgentRequest)
@@ -761,10 +793,13 @@
                                                  ready-file
                                                  "")
                                            :settings
-                                             (codex-tier-settings a
-                                                                  config
-                                                                  sandbox
-                                                                  (.service-tier request))
+                                             (codex-call-settings a
+                                                                  (codex-tier-settings a
+                                                                                       config
+                                                                                       sandbox
+                                                                                       (.service-tier request))
+                                                                  (> (len command) 0))
+                                           :wait-file (wait-file a request)
                                            :idle-timeout-ms 1800000)
                                          observer
                                          control))]
@@ -815,7 +850,8 @@
               (ensure-dirs! a
                             [root
                              action-root
-                             (path-join a (.run-dir request) "sidebar")])]
+                             (path-join a (.run-dir request) "sidebar")
+                             (path-join a (.run-dir request) "questions")])]
         (when (> (len problem) 0)
           (return-from :setup (AgentUnavailable problem)))
         (let [launcher
@@ -827,6 +863,7 @@
                                            (path-join a
                                                       (.run-dir request)
                                                       "sidebar")
+                                           (path-join a (.run-dir request) "questions")
                                            (path-join a
                                                       (env-or a "HOME" "/")
                                                       ".claude")])
@@ -845,6 +882,8 @@
             (for i (range 1 (len command))
               (jv-push! args (JStr (get command i))))
             (jv-put! server "args" args)
+            ;; ask_user_and_wait holds its call open while the person decides.
+            (jv-put! server "timeout" (JInt questions/CALL-LIMIT-MS))
             (jv-put! servers "factory" server)
             0)
           (jv-put! mcp "mcpServers" servers)
@@ -869,6 +908,7 @@
                                                         ["mcp__factory__" stop])
                                                    "")
                                              :stop-tool-as stop
+                                             :wait-file (wait-file a request)
                                              :idle-timeout-ms 1800000)
                                            observer
                                            control))]

@@ -1,0 +1,145 @@
+(module factory.question-ui-test)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.serde.value" :use *)
+(import "tui.keys" :use *)
+(import "tui.widgets" :use [input-text])
+(import "tui.app" :use [app-snapshot])
+(import "agent.json" :use *)
+(import "factory.proc" :as proc)
+(import "factory.session" :as session)
+(import "factory.questions" :as questions)
+(import "factory.ui.model" :use *)
+(import "factory.ui.dashboard" :use *)
+(import "factory.ui.question" :as question)
+(import "factory.ui.network" :as network)
+(import "factory.ui.store" :use [snap-reset!])
+(import "factory.ui.chat" :use [chat-open!])
+(import "factory.ui.fmt" :use [js concat])
+(import "factory.client" :as client)
+(import "agent.loop" :use [sleep-ms])
+(import "factory.ui-views-test" :use [str-contains?])
+(import "factory.workbench-test" :use [standalone])
+(import "factory.sidebar-test" :use [json ok])
+(import "factory.questions-test" :use [ASK])
+
+(defn conversation [(a (dyn Allocator)) (d (ptr Dash))] (-> (slice u8))
+  (let [w (field d workbench)
+        id (match (session/create! a (.home w) "claude" "haiku" (.home w) "Questions")
+             (Ok [id] id)
+             (_ (do (assert false) "")))]
+    (set! (.now d) 1000)
+    (open-personal! d id)
+    id))
+
+;;; Ask as a waiting agent (this process stands in for its call), then let
+;;; the dashboard notice.
+(defn ask! [(a (dyn Allocator)) (d (ptr Dash)) (root (slice u8))] (-> JVal)
+  (let [doc (ok (questions/ask! a root "assistant" (json a ASK) "wait" (proc/pid)))]
+    (set! (.now d) (+ (.now d) 1000))
+    (poll-personal! d)
+    (question/poll! d)
+    doc))
+
+(deftest the-panel-shows-options-and-sends-picks-and-own-words
+  (let [a (malloc-allocator)
+        d (standalone a "question-panel")
+        id (conversation a d)
+        root (session/path a (.home (.workbench d)) id "")
+        doc (ask! a d root)]
+    (let [screen (app-snapshot d 120 34 0 a)]
+      (assert (str-contains? screen "The agent is waiting · question 1 of 2 · Storage"))
+      (assert (str-contains? screen "Which database?"))
+      (assert (str-contains? screen "1. ○ SQLite"))
+      (assert (str-contains? screen "One file"))
+      (assert (str-contains? screen "Your own answer:")))
+    (assert (question/active? d))
+    ;; Down and Enter choose Postgres and move to the next question.
+    (dashboard-key! d (Down))
+    (dashboard-key! d (Enter))
+    (assert-eq (.question-index (.workbench d)) 1)
+    (assert (str-contains? (app-snapshot d 120 34 0 a) "[ ] Metrics"))
+    ;; Space and a digit toggle choices; typing writes one's own words and
+    ;; never reaches the message composer.
+    (dashboard-key! d (Char 32))
+    (dashboard-key! d (Char #\3))
+    (dashboard-key! d (Paste "and alerts"))
+    (assert (= (input-text (field (field d personal) input)) ""))
+    (assert (str-contains? (app-snapshot d 120 34 0 a) "[x] Metrics"))
+    (dashboard-key! d (Enter))
+    (let [saved (ok (questions/read a root "assistant"))]
+      (assert (= (questions/text saved "status") "answered"))
+      (assert (= (questions/answer-text a saved)
+                 "Q: Which database?\nA: Postgres\nQ: Which extras?\nA: Metrics; Logs; and alerts")))
+    (assert (jv-null? (question/current d)))
+    (assert (not (str-contains? (app-snapshot d 120 34 0 a) "Which database?")))))
+
+(deftest escape-closes-the-question-and-a-new-one-starts-fresh
+  (let [a (malloc-allocator)
+        d (standalone a "question-close")
+        id (conversation a d)
+        root (session/path a (.home (.workbench d)) id "")]
+    (ask! a d root)
+    (dashboard-key! d (Char #\2))
+    (assert-eq (.question-index (.workbench d)) 1)
+    (dashboard-key! d (Escape))
+    (assert (= (questions/text (ok (questions/read a root "assistant")) "status") "dismissed"))
+    (assert (not (question/active? d)))
+    ;; Escape goes back to the conversation once nothing is asked.
+    (ask! a d root)
+    (assert-eq (.question-index (.workbench d)) 0)
+    (assert-eq (.question-cursor (.workbench d)) 0)
+    ;; Clicking an option picks it.
+    (app-snapshot d 120 34 0 a)
+    (let [w (field d workbench)]
+      (dashboard-key! d (Click (+ (.x (.question-r w)) 4) (+ (.question-rows-y w) 1)))
+      (assert-eq (.question-cursor w) 1)
+      (assert (load (question/pick-slot d 0 1))))))
+
+(deftest a-factory-agents-question-is-fetched-and-answered-through-its-site
+  (let [a (malloc-allocator)
+        d (standalone a "question-remote")
+        w (field d workbench)
+        asked (json a (concat a ["{\"id\":\"q-remote\",\"mode\":\"turn\",\"status\":\"pending\",\"questions\":"
+                                 (jv-encode a (jv-get (json a ASK) "questions"))
+                                 "}"]))
+        fetched (box! a network/Job (zeroed network/Job))
+        reply (jv-object a)]
+    (chat-open! (field d chat) "run-123" "build")
+    (set! (.view d) (ViewChat))
+    (jv-put! reply "question" asked)
+    (set! (.kind fetched) 5)
+    (set! (.name fetched) "question:run-123/build")
+    (set! (.reply fetched) (client/ReplyOk :status 200 :body reply :text ""))
+    (question/apply! d fetched)
+    (question/poll! d)
+    (assert (question/active? d))
+    (assert (str-contains? (app-snapshot d 120 34 0 a) "Question 1 of 2 · Storage"))
+    ;; The same reply for another agent is not this chat's question.
+    (set! (.name fetched) "question:run-123/other")
+    (snap-reset! (field w question))
+    (question/apply! d fetched)
+    (assert (not (question/active? d)))
+    (set! (.name fetched) "question:run-123/build")
+    (question/apply! d fetched)
+    ;; Answering posts to the agent's question route and hides it meanwhile.
+    (dashboard-key! d (Char #\1))
+    (dashboard-key! d (Paste "custom"))
+    (dashboard-key! d (Enter))
+    (assert (not (question/active? d)))
+    (let [job (.question-job w)
+          body (json a (.body job))]
+      (assert-eq (.kind job) 7)
+      (assert (= (.endpoint job) "/v1/runs/run-123/agents/build/question"))
+      (assert (= (js body "id") "q-remote"))
+      (let [answers (jv-get body "answers")]
+        (assert-eq (jv-count answers) 2)
+        (assert (= (jv-encode a (jv-get (jv-nth answers 0) "selected")) "[\"SQLite\"]"))
+        (assert (= (js (jv-nth answers 0) "other") ""))
+        (assert-eq (jv-count (jv-get (jv-nth answers 1) "selected")) 0)
+        (assert (= (js (jv-nth answers 1) "other") "custom")))
+      ;; This test has no site: the failure brings the question back.
+      (loop (when (network/ready? job) (break)) (sleep-ms 10))
+      (question/poll! d)
+      (assert (question/active? d))
+      (assert (> (len (.toast d)) 0)))))

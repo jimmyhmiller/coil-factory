@@ -1,0 +1,157 @@
+(module factory.questions-test)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.thread" :as thread)
+(import "coil.scratch" :as scratch)
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "agent.tool" :use *)
+(import "agent.loop" :use [sleep-ms arguments-problem])
+(import "durable.atomic" :as disk)
+(import "factory.proc" :as proc)
+(import "factory.questions" :as questions)
+(import "factory.session-test" :use [fresh-home])
+(import "factory.sidebar-test" :use [json ok])
+
+(const ASK
+       "{\"questions\":[{\"question\":\"Which database?\",\"header\":\"Storage\",\"options\":[{\"label\":\"SQLite\",\"description\":\"One file\"},{\"label\":\"Postgres\"}]},{\"question\":\"Which extras?\",\"multi_select\":true,\"options\":[{\"label\":\"Metrics\"},{\"label\":\"Tracing\"},{\"label\":\"Logs\"}]}]}")
+
+(defn failed [(r (Result JVal (slice u8)))] (-> (slice u8))
+  (match r (Ok [_] (do (assert false) "")) (Err [why] why)))
+
+(defn starts? [(text (slice u8)) (prefix (slice u8))] (-> bool)
+  (starts-with text prefix))
+
+(deftest asking-validates-and-shows-one-open-question
+  (let [a (malloc-allocator)
+        home (fresh-home a "questions-ask")]
+    (assert (jv-null? (questions/view a home "assistant")))
+    (for bad (iter ["{\"questions\":[]}"
+                    "{\"questions\":[{\"question\":\"Pick\",\"options\":[{\"label\":\"only\"}]}]}"
+                    "{\"questions\":[{\"question\":\" \",\"options\":[{\"label\":\"a\"},{\"label\":\"b\"}]}]}"
+                    "{\"questions\":[{\"question\":\"Pick\",\"options\":[{\"label\":\"a\"},{\"label\":\" a \"}]}]}"
+                    "{\"questions\":[{\"question\":\"Pick\",\"multi_select\":\"yes\",\"options\":[{\"label\":\"a\"},{\"label\":\"b\"}]}]}"])
+      (assert (> (len (failed (questions/ask! a home "assistant" (json a bad) "turn" (proc/pid)))) 0)))
+    (let [doc (ok (questions/ask! a home "assistant" (json a ASK) "turn" (proc/pid)))
+          shown (questions/view a home "assistant")]
+      (assert (= (questions/text shown "id") (questions/text doc "id")))
+      (assert (= (questions/text shown "status") "pending"))
+      (assert-eq (jv-count (jv-get shown "questions")) 2)
+      ;; Another turn question replaces it.
+      (let [next (ok (questions/ask! a home "assistant" (json a ASK) "turn" (proc/pid)))]
+        (assert (= (questions/text (questions/view a home "assistant") "id")
+                   (questions/text next "id")))))
+    ;; A question waits only while its asker lives, and blocks new ones.
+    (let [waiting (ok (questions/ask! a home "assistant" (json a ASK) "wait" (proc/pid)))]
+      (assert (starts? (failed (questions/ask! a home "assistant" (json a ASK) "turn" (proc/pid)))
+                       "Another question"))
+      (assert (= (questions/text (questions/view a home "assistant") "id")
+                 (questions/text waiting "id")))
+      (ok (questions/dismiss! a home "assistant" (questions/text waiting "id"))))
+    (ok (questions/ask! a home "assistant" (json a ASK) "wait" 999999999))
+    (assert (jv-null? (questions/view a home "assistant")))
+    (ok (questions/ask! a home "assistant" (json a ASK) "turn" (proc/pid)))
+    ;; Other scopes are separate.
+    (assert (jv-null? (questions/view a home "build")))))
+
+(deftest answers-must-fit-the-question
+  (let [a (malloc-allocator)
+        home (fresh-home a "questions-answer")
+        doc (ok (questions/ask! a home "assistant" (json a ASK) "turn" (proc/pid)))
+        id (questions/text doc "id")]
+    (for bad (iter ["[{\"selected\":[\"SQLite\"]}]"
+                    "[{\"selected\":[\"SQLite\",\"Postgres\"]},{\"selected\":[\"Logs\"]}]"
+                    "[{\"selected\":[\"MySQL\"]},{\"selected\":[\"Logs\"]}]"
+                    "[{\"selected\":[]},{\"selected\":[\"Logs\"]}]"
+                    "[{\"selected\":[\"SQLite\"]},{\"selected\":[\"Logs\",\"Logs\"]}]"])
+      (assert (> (len (failed (questions/answer! a home "assistant" id (json a bad)))) 0)))
+    (assert (starts? (failed (questions/answer! a home "assistant" "q-old" (json a "[]")))
+                     "That question is no longer open"))
+    (let [done (ok (questions/answer! a
+                                      home
+                                      "assistant"
+                                      id
+                                      (json a
+                                            "[{\"selected\":[],\"other\":\"  DuckDB  \"},{\"selected\":[\"Metrics\",\"Logs\"],\"other\":\"and alerts\"}]")))]
+      (assert (= (questions/text done "status") "answered"))
+      (assert (= (questions/answer-message a done)
+                 "Answers to your question:\nQ: Which database?\nA: DuckDB\nQ: Which extras?\nA: Metrics; Logs; and alerts"))
+      (assert (jv-null? (questions/view a home "assistant")))
+      (assert (> (len (failed (questions/dismiss! a home "assistant" id))) 0)))))
+
+(defstruct Answerer [(home (slice u8)) (answers (slice u8)) (dismiss bool)])
+
+;;; Answer the open question after a moment, as the person would.
+(defn answer-later [(arg (ptr i8))] (-> (ptr i8))
+  (let [job (cast (ptr Answerer) arg)
+        (mut arena) (zeroed scratch/ScratchArena)]
+    (scratch/ScratchArena::init (mut arena) (malloc-allocator))
+    (let [a (allocator (mut arena))]
+      (sleep-ms 300)
+      (let [id (questions/text (questions/view a (.home job) "assistant") "id")]
+        (if (.dismiss job)
+            (ok (questions/dismiss! a (.home job) "assistant" id))
+            (ok (questions/answer! a (.home job) "assistant" id (json a (.answers job)))))))
+    (close! (mut arena))
+    (cast (ptr i8) 0)))
+
+(defn wait-tool [(a (dyn Allocator)) (home (slice u8))] (-> (dyn Tool))
+  (let [(mut registry) (registry-new a)]
+    (questions/register! a (mut registry) home "assistant")
+    (assert-eq (registry-count (mut registry)) 2)
+    (match (registry-find (mut registry) "ask_user_and_wait")
+      (Some [tool] tool)
+      (None [] (do (assert false) (box! a questions/QuestionTool (zeroed questions/QuestionTool)))))))
+
+;;; Call the tool as the agent loop and the MCP server do: its arguments are
+;;; checked against its schema first.
+(defn run-tool [(a (dyn Allocator)) (tool (dyn Tool))] (-> ToolOutcome)
+  (let [args (json a ASK)]
+    (assert (= (arguments-problem a (tool-spec tool) (jv-encode a args)) ""))
+    (assert (> (len (arguments-problem a (tool-spec tool) "{\"questions\":[],\"extra\":1}")) 0))
+    (tool-run tool
+              a
+              (tool-call "ask" (.name (tool-spec tool)) args (jv-encode a args))
+              (box! a NeverCancelled (NeverCancelled :unused 0)))))
+
+(deftest the-waiting-tool-returns-the-answer-and-the-plain-one-returns-at-once
+  (let [a (malloc-allocator)
+        home (fresh-home a "questions-wait")
+        tool (wait-tool a home)
+        (mut answerer) (zeroed thread/Thread)
+        job (box! a
+                  Answerer
+                  (Answerer
+                    :home home
+                    :answers "[{\"selected\":[\"Postgres\"]},{\"selected\":[\"Tracing\"]}]"
+                    :dismiss false))]
+    (assert-eq (thread/Thread::spawn (mut answerer) (fnptr-of answer-later) (cast (ptr i8) job))
+               (cast i32 0))
+    (match (run-tool a tool)
+      (ToolOk [text]
+              (assert (= text
+                         "The user answered.\nQ: Which database?\nA: Postgres\nQ: Which extras?\nA: Tracing")))
+      (ToolFailed [why] (do (println "{s}" why) (assert false))))
+    (join (mut answerer))
+    ;; The marker that keeps the harness from timing out is gone again.
+    (assert (match (disk/file-exists? a (questions/wait-file a home "assistant"))
+              (Ok [found] (not found))
+              (_ false)))
+    ;; Closing it unanswered also ends the wait.
+    (let [(mut closer) (zeroed thread/Thread)
+          closing (box! a Answerer (Answerer :home home :answers "" :dismiss true))]
+      (thread/Thread::spawn (mut closer) (fnptr-of answer-later) (cast (ptr i8) closing))
+      (match (run-tool a tool)
+        (ToolOk [text] (assert (starts? text "The user closed the question")))
+        (ToolFailed [why] (assert false)))
+      (join (mut closer)))
+    (let [(mut registry) (registry-new a)]
+      (questions/register! a (mut registry) home "assistant")
+      (match (registry-find (mut registry) "ask_user")
+        (Some [plain]
+              (match (run-tool a plain)
+                (ToolOk [text] (assert (starts? text "The question is shown to the user. End your turn")))
+                (ToolFailed [_] (assert false))))
+        (None [] (assert false))))
+    (assert (= (questions/text (questions/view a home "assistant") "mode") "turn"))))

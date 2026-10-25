@@ -244,6 +244,7 @@ pwd > \"$dir/pwd.$n\"
                                :settings
                                  (kept a
                                        ["sandbox_workspace_write.network_access=false"])
+                               :wait-file ""
                                :idle-timeout-ms 0)
                              recorder
                              control))]
@@ -761,3 +762,33 @@ pwd > \"$dir/pwd.$n\"
     (set! (.program (field h options)) "/no-such-factory-codex")
     (match (harness-run! h) (Failed [_] 0) (_ (assert false)))
     (assert (= (.instructions-file h) ""))))
+
+;;; A silent stretch past the idle limit fails the run, unless a tool call is
+;;; waiting on a person (its server keeps the wait file meanwhile).
+(defn silent-run [(a (dyn Allocator)) (label (slice u8)) (marks bool)] (-> AgentStop)
+  (let [f (fixture a
+                   label
+                   [(cat a
+                         [(thread-started a)
+                          (turn-started a)
+                          (if marks
+                              "touch \"$dir/waiting\"; sleep 3; rm \"$dir/waiting\"\n"
+                              "sleep 3\n")
+                          (message-event a "answered")
+                          (turn-completed a)])]
+                   (script a))
+        h (.harness f)]
+    (set! (.idle-timeout-ms (field h options)) 1000)
+    (set! (.wait-file (field h options)) (cat a [(.dir f) "/waiting"]))
+    (harness-add-system! h "sys")
+    (harness-add-user! h "Begin.")
+    (harness-run! h)))
+
+(deftest a-call-waiting-on-a-person-is-not-idle
+  (let [a (malloc-allocator)]
+    (match (silent-run a "waiting-person" true)
+      (Replied [text] (assert (= text "answered")))
+      (_ (assert false)))
+    (match (silent-run a "waiting-silence" false)
+      (Failed [_] (assert true))
+      (_ (assert false)))))

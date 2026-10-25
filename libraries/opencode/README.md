@@ -21,6 +21,7 @@ OpenCode 1.18.
                                  :stop-tool "factory_finish"
                                  :stop-tool-as "finish"
                                  :ready-file …
+                                 :wait-file …            ; a tool waiting on a person
                                  :idle-timeout-ms 1800000)
               observer control)
 ```

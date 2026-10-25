@@ -26,7 +26,10 @@
 (import "tui.app" :use *)
 (import "tui.palette" :use *)
 (import "tui.tree" :use *)
+(import "tui.selection" :use *)
 (import "tui.term" :use [TermError NotATerminal])
+(import "factory.ui.clipboard" :as clipboard)
+(import "factory.ui.question" :as question)
 (import "factory.client"
         :use
         [Hub Reply ReplyOk ReplyFailed hub-call reply-ok? reply-body reply-error])
@@ -221,6 +224,7 @@
   (project-actions/poll! d)
   (poll-personal! d)
   (poll-sidebar! d)
+  (question/poll! d)
   (let [now (.now d)]
     (match (.view d)
       (ViewPersonal [] (refresh-factory-background! d))
@@ -269,6 +273,7 @@
                     (not (= (.agent chat) agent)))
             (chat-open! chat (.run-id d) agent)
             (snap-reset! (field (field d workbench) sidebar))
+            (question/chat-opened! d)
             (set! (.sidebar-polled (.workbench d)) 0)
             (set! (.sidebar-sv (.workbench d)) (scroll-view-new))
             (tree-free! (field d inspection))
@@ -860,7 +865,8 @@
                   (complain! d a reply)))))))
 
 (defn slash-available? [(d (ptr Dash))] (-> bool)
-  (and (not (or (.models-open (.workbench d))
+  (and (not (question/typing? d))
+       (not (or (.models-open (.workbench d))
                 (.settings-open (.workbench d))
                 (.action-editor (.workbench d))
                 (.connections-open (.workbench d))
@@ -968,6 +974,8 @@
         (_ (Continue))))))
 
 (defn wheel! [(d (ptr Dash)) (rows i64) (x i64) (y i64)] (-> AppFlow)
+  ;; The content moves under a finished selection, so it no longer applies.
+  (when (not (.dragging (.selection d))) (selection-clear! (field d selection)))
   (let [w (field d workbench)
         amount (* rows 3)
         r (.context-r w)]
@@ -1080,8 +1088,11 @@
   (set! (.history-focus (.workbench d)) false)
   (dashboard-key! d key))
 
-(defn click! [(d (ptr Dash)) (x i64) (y i64)] (-> AppFlow)
+;;; Act on a click aimed at a button, row or divider. False when the click
+;;; landed on plain content, where it starts a text selection instead.
+(defn clicked! [(d (ptr Dash)) (x i64) (y i64)] (-> bool)
   (block :click
+    (when (question/click! d x y) (return-from :click true))
     (when (and (match (.view d)
                  (ViewPersonal [] true)
                  (ViewChat [] true)
@@ -1096,8 +1107,8 @@
                         (.help d)
                         (.confirm-stop d)))
                (project-actions/click! d x y))
-      (return-from :click (Continue)))
-    (when (divider! d x y) (return-from :click (Continue)))
+      (return-from :click true))
+    (when (divider! d x y) (return-from :click true))
     (let [w (field d workbench)]
       (when (and (match (.view d)
                    (ViewPersonal [] true)
@@ -1119,7 +1130,7 @@
                            (rect-contains? (.history-r w) x y))))
         (set! (.sidebar-focus w) false)
         (set! (.history-focus w) false)
-        (return-from :click (Continue)))
+        (return-from :click false))
       (when (and (match (.view d) (ViewPersonal [] true) (_ false))
                  (not (or (.models-open w)
                           (.commands-open d)
@@ -1135,25 +1146,76 @@
                       sessions (.value (field w sessions))]
                   (when (and (>= i 0) (< i (jv-len sessions)))
                     (list-select! (field w history) i)
-                    (open-personal! d (js (jv-nth sessions i) "id"))))
+                    (open-personal! d (js (jv-nth sessions i) "id"))
+                    (return-from :click true)))
               (and (not (.history-focus w))
                    (rect-contains? (.workspace-r w) x y))
                 (let [row (- y (.y (.workspace-r w)))]
-                  (cond (= row 0) (new-personal! d)
-                        (= row 2) (set! (.view d) (ViewOverview))
-                        (= row 5) (set! (.connections-open w) true)
+                  (cond (= row 0) (do (new-personal! d) (return-from :click true))
+                        (= row 2)
+                          (do
+                            (set! (.view d) (ViewOverview))
+                            (return-from :click true))
+                        (= row 5)
+                          (do
+                            (set! (.connections-open w) true)
+                            (return-from :click true))
                         :else 0))
               :else 0))
-      (Continue))))
+      false)))
+
+(defn overlay-open? [(d (ptr Dash))] (-> bool)
+  (let [w (field d workbench)]
+    (or (.models-open w)
+        (.commands-open d)
+        (.settings-open w)
+        (.action-editor w)
+        (.connections-open w)
+        (.inspection-open d)
+        (.launch-open d)
+        (.help d)
+        (.confirm-stop d))))
+
+;;; The pane a selection starting at (x, y) stays inside: the transcript or a
+;;; sidebar in a conversation, the whole screen elsewhere. An empty rect when
+;;; there is nothing to select there.
+(defn selection-pane [(d (ptr Dash)) (x i64) (y i64)] (-> Rect)
+  (let [w (field d workbench)
+        context (rect-inset-xy (.context-r w) 1 1)]
+    (cond (overlay-open? d) (rect 0 0 0 0)
+          (match (.view d) (ViewPersonal [] true) (ViewChat [] true) (_ false))
+            (cond (rect-contains? (.transcript-r w) x y) (.transcript-r w)
+                  (rect-contains? context x y) context
+                  (and (match (.view d) (ViewPersonal [] true) (_ false))
+                       (rect-contains? (.workspace-r w) x y))
+                    (.workspace-r w)
+                  :else (rect 0 0 0 0))
+          :else (.screen d))))
+
+(defn click! [(d (ptr Dash)) (x i64) (y i64)] (-> AppFlow)
+  (selection-clear! (field d selection))
+  (when (not (clicked! d x y))
+    (selection-begin! (field d selection) (selection-pane d x y) x y))
+  (Continue))
+
+(defn pointer-moved! [(d (ptr Dash)) (x i64) (y i64) (release bool)] (-> AppFlow)
+  (let [s (field d selection)]
+    (if (.dragging s)
+        (do
+          (selection-extend! s x y)
+          (when (and release (selection-end! s))
+            (set! (.copy-pending d) true))
+          (Continue))
+        (drag! d x release))))
 
 (defn dashboard-key! [(d (ptr Dash)) (key Key)] (-> AppFlow)
   (cond (match key (Ctrl [l] (= l #\c)) (_ false)) (Quit)
         (match key (Scroll [_ _ _] true) (_ false))
           (match key (Scroll [rows x y] (wheel! d rows x y)) (_ (Continue)))
         (match key (Drag [_ _] true) (_ false))
-          (match key (Drag [x y] (drag! d x false)) (_ (Continue)))
+          (match key (Drag [x y] (pointer-moved! d x y false)) (_ (Continue)))
         (match key (Release [_ _] true) (_ false))
-          (match key (Release [x y] (drag! d x true)) (_ (Continue)))
+          (match key (Release [x y] (pointer-moved! d x y true)) (_ (Continue)))
         (match key (Click [_ _] true) (_ false))
           (match key (Click [x y] (click! d x y)) (_ (Continue)))
         (.models-open (.workbench d)) (models-key! d key)
@@ -1239,6 +1301,7 @@
                              (.home (.workbench d))
                              (.session-id (.workbench d)))
             (Continue))
+        (question/active? d) (question/key! d key)
         (and (.sidebar-focus (.workbench d))
              (match (.view d)
                (ViewPersonal [] true)
@@ -1294,6 +1357,7 @@
       (ViewOverview [] (draw-overview! self frame))
       (ViewRun [] (draw-run-view! self frame))
       (ViewChat [] (draw-chat-view! self frame)))
+    (question/draw! self (.canvas frame) (.scratch frame))
     (when (.sidebar-focus (.workbench self))
       (canvas-hide-cursor! (.canvas frame)))
     (when (and (.history-focus (.workbench self))
@@ -1315,14 +1379,44 @@
     (when (.commands-open self) (draw-slash! self frame))
     (when (.models-open (.workbench self))
       (personal/draw-models! self (.canvas frame) (.scratch frame)))
+    (set! (.screen self) (canvas-rect (.canvas frame)))
+    (when (.copy-pending self)
+      (set! (.copy-pending self) false)
+      (own! self
+            (field self copy-text)
+            (selection-text (.scratch frame) (.canvas frame) (field self selection))))
+    (selection-paint! (.canvas frame) (field self selection))
     0)
   (app-event [(self (ptr Dash)) (event Event)]
     (-> AppFlow)
     (set! (.now self) (wall-now))
     (match event
-      (TickEvent [n] (do (poll! self) (Continue)))
-      (ResizeEvent [w h] (Continue))
-      (KeyEvent [key] (dashboard-key! self key)))))
+      (TickEvent [n] (do (copy-selection! self) (poll! self) (Continue)))
+      (ResizeEvent [w h] (do (selection-clear! (field self selection)) (Continue)))
+      (KeyEvent [key]
+                (do
+                  (when (not (mouse-key? key)) (selection-clear! (field self selection)))
+                  (dashboard-key! self key))))))
+
+(defn mouse-key? [(key Key)] (-> bool)
+  (match key
+    (Scroll [_ _ _] true)
+    (Click [_ _] true)
+    (Drag [_ _] true)
+    (Release [_ _] true)
+    (_ false)))
+
+;;; Copy the text the last frame captured for a finished selection.
+(defn copy-selection! [(d (ptr Dash))] (-> i64)
+  (when (> (len (.copy-text d)) 0)
+    (let [result (clipboard/copy! (io-allocator d) (.copy-text d))]
+      (own! d (field d copy-text) "")
+      (match result
+        (clipboard/CopiedNative [] (toast! d "Copied the selection." (ToneMuted)))
+        (clipboard/CopiedTerminal []
+          (toast! d "Sent the selection to the terminal clipboard (OSC 52)." (ToneMuted)))
+        (clipboard/CopyFailed [] (toast! d "Could not copy the selection." (ToneError))))))
+  0)
 
 ;;; The dashboard, full screen, until the person quits. With `initial-agent`
 ;;; (and `initial-run`) it opens that agent's chat; with only `initial-run`

@@ -1,6 +1,7 @@
 (module factory.api)
 (import "factory.actions" :as actions)
 (import "factory.sidebar" :as sidebar)
+(import "factory.questions" :as questions)
 (import "coil.alloc" :use *)
 (import "coil.arraylist" :use *)
 (import "coil.serde.value" :use *)
@@ -49,6 +50,8 @@
   (CancelRun)
   (GetAgent)
   (GetSidebar)
+  (GetQuestion)
+  (AnswerQuestion)
   (ProjectActions)
   (PostMessage)
   (GetDiff)
@@ -842,24 +845,11 @@
           (= (len (trim text)) 0)
             (problem-reply a 400 "missing_text" "send {\"text\": \"...\"}")
           :else
-            (match (append-run-event! a
-                                      (.home site)
-                                      (.id entry)
-                                      (ev-text! a
-                                                (ev-str! (ev-agent a
-                                                                   "message.sent"
-                                                                   name)
-                                                         "from"
-                                                         from)
-                                                "text"
-                                                text
-                                                16000))
+            (match (send-to-agent! site a entry name from text)
               (AppendFailed [message]
                             (problem-reply a 500 "journal_unwritable" message))
               (AppendedAt [offset]
                           (let [out (jv-object a)]
-                            (entry-refresh! site entry)
-                            (supervise! site)
                             (jv-put! out "ref" (JInt offset))
                             (jv-put! out "run" (JStr (.id entry)))
                             (jv-put! out "agent" (JStr name))
@@ -867,6 +857,68 @@
                                      "status"
                                      (JStr (.status (field entry state))))
                             (json-reply a 202 out)))))))
+
+;;; Journal a message for agent `name` and let the supervisor deliver it.
+(defn send-to-agent! [(site (ptr Site))
+                      (a (dyn Allocator))
+                      (entry (ptr RunEntry))
+                      (name (slice u8))
+                      (from (slice u8))
+                      (text (slice u8))] (-> Appended)
+  (let [appended
+          (append-run-event! a
+                             (.home site)
+                             (.id entry)
+                             (ev-text! a
+                                       (ev-str! (ev-agent a "message.sent" name)
+                                                "from"
+                                                from)
+                                       "text"
+                                       text
+                                       16000))]
+    (match appended
+      (AppendedAt [_] (do (entry-refresh! site entry) (supervise! site) 0))
+      (AppendFailed [_] 0))
+    appended))
+
+;;; `{id, answers}` answers the agent's open question; `{id, dismiss: true}`
+;;; closes it unanswered. An agent that ended its turn to wait receives the
+;;; answers as a message.
+(defn answer-question-body [(self (ptr Api))
+                            (a (dyn Allocator))
+                            (ctx app/RequestContext)
+                            (entry (ptr RunEntry))] (-> app/Response)
+  (let [name (app/param ctx "agent")
+        site (.site self)
+        body (json-body a ctx)
+        id (jv-string-or (jv-get body "id") "")
+        root (run-dir a (.home site) (.id entry))]
+    (if (not (station-known? entry name))
+        (problem-reply a 404 "agent_not_found" "This run has no such agent.")
+        (match (if (match (jv-get body "dismiss") (JBool [b] b) (_ false))
+                   (questions/dismiss! a root name id)
+                   (questions/answer! a root name id (jv-get body "answers")))
+          (Err [why] (problem-reply a 409 "question_closed" why))
+          (Ok [doc]
+              (let [out (jv-object a)
+                    deliver
+                      (and (= (jv-string-or (jv-get doc "status") "") "answered")
+                           (= (jv-string-or (jv-get doc "mode") "") "turn"))]
+                (jv-put! out "status" (jv-get doc "status"))
+                (if deliver
+                    (match (send-to-agent! site
+                                           a
+                                           entry
+                                           name
+                                           "operator"
+                                           (questions/answer-message a doc))
+                      (AppendFailed [message]
+                                    (problem-reply a 500 "journal_unwritable" message))
+                      (AppendedAt [offset]
+                                  (do
+                                    (jv-put! out "ref" (JInt offset))
+                                    (json-reply a 200 out))))
+                    (json-reply a 200 out))))))))
 
 (defn get-diff-body [(self (ptr Api))
                      (a (dyn Allocator))
@@ -897,7 +949,7 @@
                 "text/plain; charset=utf-8"
                 (join a
                       [(guide-text)
-                       "\nGET  /v1/runs/{run}/agents/{station}/sidebar  saved context sections and item lists (version, revision, updated, sections)\nPOST /v1/runs/{run}/agents/{station}/actions  {kind: 1..7, args, output_run?} project command buttons and supervised runs; kinds: list, set, remove, start, status, logs, stop\n"])))
+                       "\nGET  /v1/runs/{run}/agents/{station}/sidebar  saved context sections and item lists (version, revision, updated, sections)\nPOST /v1/runs/{run}/agents/{station}/actions  {kind: 1..7, args, output_run?} project command buttons and supervised runs; kinds: list, set, remove, start, status, logs, stop\nGET  /v1/runs/{run}/agents/{station}/question  the agent's open question for the person ({question: null} when none)\nPOST /v1/runs/{run}/agents/{station}/question  {id, answers: [{selected: [labels], other}]} or {id, dismiss: true}\n"])))
 
 (defn guide-text [] (-> (slice u8))
   "FACTORY SITE API\n\nThis is a factory site: it runs software factories (Markdown recipes of agent stations) in isolated git worktrees and records everything they do in a journal per run.\n\nAuthenticate every /v1 request with `Authorization: Bearer <token>`; the token is in ~/.factory/token on this machine. Bodies are JSON. Errors are {\"error\": {\"code\", \"message\"}}. Run ids accept a unique prefix.\n\nGET  /v1/site                              this site: name, capacity, isolation, default model\nGET  /v1/overview                          every run's folded state, newest first\nGET  /v1/factories                         the factory library\nGET  /v1/factories/{name}                  one factory, with its Markdown\nGET  /v1/reviewers                         reviewers a run can name, and what each runs on\nPOST /v1/factories/check  {text}           validate a factory's Markdown\nGET  /v1/runs                              runs, newest first\nPOST /v1/runs  {factory | factory_text, brief, project, base, model, harness, reviewers}\n                                           start a run; project is a repository path on this site;\n                                           reviewers: comma-separated names, or \"none\"\nGET  /v1/runs/{run}                        stations, agents (what each is doing now), findings, pending messages\nGET  /v1/runs/{run}/events?after=&limit=   journal page; ?tail=N for the last N records\nGET  /v1/runs/{run}/events/stream          Server-Sent Events; id is the cursor; Last-Event-ID resumes; ?follow=1 never ends\nPOST /v1/runs/{run}/pause | resume | cancel\nGET  /v1/runs/{run}/agents/{station}       one agent's state and full transcript\nPOST /v1/runs/{run}/agents/{station}/messages  {text}\n                                           talk to an agent: running agents read it at their next turn, blocked\n                                           ones resume with it as the answer, finished ones reply in their workspace\nGET  /v1/runs/{run}/diff                   the run branch's changes\n\nRun status: queued, running, paused, blocked (waiting for a person), succeeded, failed, cancelled, lost.\nJournal records: {t, kind, agent?, ...}; kinds include run.*, station.*, gate.*, agent.turn, agent.streaming, agent.text, agent.thought, agent.usage, tool.started, tool.finished, message.sent, message.received, control, finding, oversight.\n")
@@ -923,6 +975,8 @@
     (CancelRun [] (with-run self a ctx))
     (GetAgent [] (with-run self a ctx))
     (GetSidebar [] (with-run self a ctx))
+    (GetQuestion [] (with-run self a ctx))
+    (AnswerQuestion [] (with-run self a ctx))
     (ProjectActions [] (with-run self a ctx))
     (PostMessage [] (with-run self a ctx))
     (GetDiff [] (with-run self a ctx))
@@ -1005,6 +1059,20 @@
             router
             site
             hub
+            "GET"
+            "/v1/runs/{run}/agents/{agent}/question"
+            (GetQuestion))
+    (route! a
+            router
+            site
+            hub
+            "POST"
+            "/v1/runs/{run}/agents/{agent}/question"
+            (AnswerQuestion))
+    (route! a
+            router
+            site
+            hub
             "POST"
             "/v1/runs/{run}/agents/{agent}/messages"
             (PostMessage))
@@ -1047,6 +1115,17 @@
                                    404
                                    "agent_not_found"
                                    "This run has no such agent.")))
+    (GetQuestion []
+                 (if (station-known? entry (app/param ctx "agent"))
+                     (let [out (jv-object a)]
+                       (jv-put! out
+                                "question"
+                                (questions/view a
+                                                (run-dir a (.home (.site self)) (.id entry))
+                                                (app/param ctx "agent")))
+                       (json-reply a 200 out))
+                     (problem-reply a 404 "agent_not_found" "This run has no such agent.")))
+    (AnswerQuestion [] (answer-question-body self a ctx entry))
     (PostMessage [] (post-message-body self a ctx entry))
     (GetDiff [] (get-diff-body self a ctx entry))
     (_ (problem-reply a 500 "internal" "not a run operation"))))
