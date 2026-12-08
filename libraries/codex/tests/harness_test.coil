@@ -22,9 +22,9 @@
 ;; Test doubles
 
 ;;; Records the kind of every event, and the text of the interesting ones.
-(defstruct Recorder [(allocator (dyn Allocator)) (seen (ArrayList (slice u8)))])
+(defstruct Recorder [(allocator (dyn Allocator)) (seen (ArrayList String))])
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -46,7 +46,7 @@
                                (push-str! (mut b) "/")
                                (push-i64! (mut b) output)
                                (finish! (mut b))))
-              (ToolStarted [call summary] (cat a ["tool " summary]))
+              (ToolStarted [call summary] (cat a ["tool " (cast String summary)]))
               (ToolEnded [call summary ok output elapsed]
                          (cat a [(if ok "ok " "failed ") output]))
               (ModelRetrying [attempt error delay action] "retry")
@@ -57,7 +57,7 @@
       (push! (mut (.seen self)) line)
       0)))
 
-(defn saw? [(r (ptr Recorder)) (line (slice u8))] (-> bool)
+(defn saw? [(r (ptr Recorder)) (line String)] (-> bool)
   (let [(mut found) false]
     (for seen (iter (.seen r)) (when (= seen line) (set! found true) 0))
     (load found)))
@@ -91,8 +91,8 @@
     (sys/sleep-ms 50)))
 
 (defn run-status [(a (dyn Allocator))
-                  (program (slice u8))
-                  (args (slice (slice u8)))] (-> i64)
+                  (program String)
+                  (args (slice String))] (-> i64)
   (let [child (primitive/alloc-stack subprocess/Child)]
     (match (subprocess/Child::spawn a
                                     child
@@ -113,7 +113,7 @@
 ;; `reply.N` (the Nth call), which is sourced as shell. The events are the
 ;; shapes codex-cli 0.160 prints.
 
-(defn fresh-dir [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn fresh-dir [(a (dyn Allocator)) (label String)] (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) "/tmp/codex-test-")
     (push-i64! (mut b) (process/id))
@@ -125,15 +125,15 @@
         (Ok [_] dir)
         (Err [code] (do (assert false) dir))))))
 
-(defn write! [(a (dyn Allocator)) (path (slice u8)) (text (slice u8))] (-> i64)
+(defn write! [(a (dyn Allocator)) (path String) (text String)] (-> i64)
   (match (fs/write-file a path text)
     (Ok [_] 0)
     (Err [_] (do (println "cannot write {}" path) (assert false) 0))))
 
-(defn read [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
-  (try (let [bytes (try-or! (fs/read-file a path) "")] bytes)))
+(defn read [(a (dyn Allocator)) (path String)] (-> String)
+  (try (let [bytes (try-or! (fs/read-file a path) "")] (cast String bytes))))
 
-(defn contains? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [_] true) (None [] false)))
 
 (const FAKE
@@ -146,41 +146,41 @@ pwd > \"$dir/pwd.$n\"
 . \"$dir/reply.$n\"
 ")
 
-(defn ev [(a (dyn Allocator)) (body (slice u8))] (-> (slice u8))
+(defn ev [(a (dyn Allocator)) (body String)] (-> String)
   (cat a ["echo '{" body "}'\n"]))
 
-(defn thread-started [(a (dyn Allocator))] (-> (slice u8))
+(defn thread-started [(a (dyn Allocator))] (-> String)
   (ev a "\"type\":\"thread.started\",\"thread_id\":\"th-1\""))
 
-(defn turn-started [(a (dyn Allocator))] (-> (slice u8))
+(defn turn-started [(a (dyn Allocator))] (-> String)
   (ev a "\"type\":\"turn.started\""))
 
-(defn turn-completed [(a (dyn Allocator))] (-> (slice u8))
+(defn turn-completed [(a (dyn Allocator))] (-> String)
   (ev a
       "\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":150,\"cached_input_tokens\":100,\"cache_write_input_tokens\":0,\"output_tokens\":25,\"reasoning_output_tokens\":0}"))
 
-(defn message-event [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn message-event [(a (dyn Allocator)) (text String)] (-> String)
   (ev a
       (cat a
            ["\"type\":\"item.completed\",\"item\":{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\""
             text
             "\"}"])))
 
-(defn command-events [(a (dyn Allocator))] (-> (slice u8))
+(defn command-events [(a (dyn Allocator))] (-> String)
   (cat a
        [(ev a
             "\"type\":\"item.started\",\"item\":{\"id\":\"c1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc \\\"ls\\\"\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}")
         (ev a
             "\"type\":\"item.completed\",\"item\":{\"id\":\"c1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc \\\"ls\\\"\",\"aggregated_output\":\"a.txt\",\"exit_code\":0,\"status\":\"completed\"}")]))
 
-(defn edit-event [(a (dyn Allocator)) (dir (slice u8))] (-> (slice u8))
+(defn edit-event [(a (dyn Allocator)) (dir String)] (-> String)
   (ev a
       (cat a
            ["\"type\":\"item.completed\",\"item\":{\"id\":\"e1\",\"type\":\"file_change\",\"changes\":[{\"path\":\""
             dir
             "/poem.md\",\"kind\":\"add\"}],\"status\":\"completed\"}"])))
 
-(defn finish-events [(a (dyn Allocator))] (-> (slice u8))
+(defn finish-events [(a (dyn Allocator))] (-> String)
   (cat a
        [(ev a
             "\"type\":\"item.started\",\"item\":{\"id\":\"f1\",\"type\":\"mcp_tool_call\",\"server\":\"factory\",\"tool\":\"finish\",\"arguments\":{\"outcome\":\"done\",\"summary\":\"did it\"},\"result\":null,\"error\":null,\"status\":\"in_progress\"}")
@@ -189,28 +189,28 @@ pwd > \"$dir/pwd.$n\"
 
 ;;; `items` copied to the heap: an array literal lives in its caller's frame,
 ;;; and the harness keeps these past it.
-(defn kept [(a (dyn Allocator)) (items (slice (slice u8)))]
-  (-> (slice (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn kept [(a (dyn Allocator)) (items (slice String))]
+  (-> (slice String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for item (iter items) (push! (mut out) item))
     (slice out)))
 
 (defstruct Fixture
-  [(dir (slice u8))
+  [(dir String)
    (harness (ptr CodexHarness))
    (recorder (ptr Recorder))
    (control (ptr Script))])
 
 (defn fixture [(a (dyn Allocator))
-               (label (slice u8))
-               (replies (slice (slice u8)))
+               (label String)
+               (replies (slice String))
                (control (ptr Script))] (-> Fixture)
   (let [dir (fresh-dir a label)
         program (cat a [dir "/codex"])
         recorder
           (box! a
                 Recorder
-                (Recorder :allocator a :seen (ArrayList::new [(slice u8)] a)))
+                (Recorder :allocator a :seen (ArrayList::new [String] a)))
         (mut i) 0]
     (write! a program FAKE)
     (run-status a "/bin/chmod" ["+x" program])
@@ -262,14 +262,14 @@ pwd > \"$dir/pwd.$n\"
         f
           (fixture a
                    "default-model"
-                   (slice::new [(slice u8)] (cast (ptr (slice u8)) 0) 0)
+                   (slice::new [String] (cast (ptr String) 0) 0)
                    (mut control))
         h (.harness f)]
     (set! (.model (field h options)) "")
     (let [argv (codex-argv a h)]
       (for arg (iter argv) (assert (not (= arg "-m")))))))
 
-(defn session-log! [(a (dyn Allocator)) (f Fixture) (after (slice u8))] (-> i64)
+(defn session-log! [(a (dyn Allocator)) (f Fixture) (after String)] (-> i64)
   (let [day (cat a [(.dir f) "/home/sessions/2026/10/12"])]
     (run-status a "/bin/mkdir" ["-p" day])
     (write! a
@@ -765,7 +765,7 @@ pwd > \"$dir/pwd.$n\"
 
 ;;; A silent stretch past the idle limit fails the run, unless a tool call is
 ;;; waiting on a person (its server keeps the wait file meanwhile).
-(defn silent-run [(a (dyn Allocator)) (label (slice u8)) (marks bool)] (-> AgentStop)
+(defn silent-run [(a (dyn Allocator)) (label String) (marks bool)] (-> AgentStop)
   (let [f (fixture a
                    label
                    [(cat a

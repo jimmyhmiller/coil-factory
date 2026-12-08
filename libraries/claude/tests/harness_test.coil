@@ -49,7 +49,7 @@
                 (ClaudeOptions
                   :program "claude"
                   :launcher
-                    (slice::new [(slice u8)] (cast (ptr (slice u8)) 0) 0)
+                    (slice::new [String] (cast (ptr String) 0) 0)
                   :workdir "/tmp"
                   :model "haiku"
                   :tools ""
@@ -62,9 +62,9 @@
                 r
                 control)))
 
-(defn event! [(turn (ptr Turn)) (text (slice u8))] (-> bool)
+(defn event! [(turn (ptr Turn)) (text String)] (-> bool)
   (let [(mut out) (StrBuf::new (.allocator turn))]
-    (for byte (iter text) (push! (mut out) (if (= byte 39) (cast u8 34) byte)))
+    (for byte (iter (cast (slice u8) text)) (push! (mut out) (if (= byte 39) (cast u8 34) byte)))
     (apply-event! turn (finish! (mut out)))))
 
 (deftest parallel-tools-correlate-and-child-finish-does-not-finish-parent
@@ -180,7 +180,7 @@
   (let [a (malloc-allocator)]
     (when (match (os/get-env a "CLAUDE_LIVE_TEST")
             (Ok [value]
-                (match value (Some [s] (= (.bytes s) "1")) (None [] false)))
+                (match value (Some [s] (= (cast String (.bytes s)) "1")) (None [] false)))
             (Err [_] false))
       (let [(mut r) (zeroed Recorder)
             (mut control) (zeroed ControlScript)
@@ -342,7 +342,7 @@
 
 ;;; A stand-in Claude CLI that answers after three silent seconds, keeping
 ;;; the wait file through them when `marks`.
-(defn silent-claude [(a (dyn Allocator)) (dir (slice u8)) (marks bool)] (-> (slice u8))
+(defn silent-claude [(a (dyn Allocator)) (dir String) (marks bool)] (-> String)
   (let [program (join a [dir "/claude"])
         script
           (join a

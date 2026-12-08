@@ -14,8 +14,8 @@
 
 ;;; Looking at runs and talking to their agents.
 
-(defn run-path [(a (dyn Allocator)) (run (slice u8)) (rest (slice u8))]
-  (-> (slice u8))
+(defn run-path [(a (dyn Allocator)) (run String) (rest String)]
+  (-> String)
   (join a ["/v1/runs/" run rest]))
 
 ;; ---------------------------------------------------------------------------
@@ -120,20 +120,20 @@
                            0)
                          0)))))))
 
-(defn io-write [(text (slice u8))] (-> i64)
+(defn io-write [(text String)] (-> i64)
   (do (print "{s}" text) 0))
 
 ;; ---------------------------------------------------------------------------
 ;; factory show
 
-(defn duration-text [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn duration-text [(a (dyn Allocator)) (ms i64)] (-> String)
   (let [s (/ ms 1000)]
     (cond (< s 60) (join a [(int-text a s) "s"])
           (< s 3600) (join a [(int-text a (/ s 60)) "m" (two a (% s 60)) "s"])
           :else
             (join a [(int-text a (/ s 3600)) "h" (two a (% (/ s 60) 60)) "m"]))))
 
-(defn cmd-show [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-show [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]
     (match (get-json ctx (run-path a reference ""))
@@ -437,7 +437,7 @@
 ;;; Print journal records as they arrive. Ends when the run has finished and
 ;;; nothing is working on it, unless `follow`.
 (defn cmd-watch [(ctx (ptr Ctx))
-                 (reference (slice u8))
+                 (reference String)
                  (verbose bool)
                  (follow bool)] (-> i64)
   (let [(mut arena) (zeroed scratch/ScratchArena)
@@ -562,7 +562,7 @@
 ;; ---------------------------------------------------------------------------
 ;; factory transcript / diff
 
-(defn cmd-transcript [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-transcript [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)
         ref (agent-ref reference)]
@@ -650,7 +650,7 @@
                                    (set! i (+ (load i) 1)))))
                        0))))))
 
-(defn cmd-diff [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-diff [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]
     (match (get-json ctx (run-path a reference "/diff"))
@@ -683,7 +683,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Talking: say and ask
 
-(defn post-message [(ctx (ptr Ctx)) (ref AgentRef) (text (slice u8))]
+(defn post-message [(ctx (ptr Ctx)) (ref AgentRef) (text String)]
   (-> Fetched)
   (let [a (.allocator ctx)
         body (jv-object a)]
@@ -694,7 +694,7 @@
                          (join a ["/agents/" (.agent ref) "/messages"]))
                body)))
 
-(defn cmd-say [(ctx (ptr Ctx)) (reference (slice u8)) (text (slice u8))]
+(defn cmd-say [(ctx (ptr Ctx)) (reference String) (text String)]
   (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)
@@ -737,8 +737,8 @@
 ;;; Send a message and print the agent's reply: the first thing it says after
 ;;; reading the message, or the reply that ends a conversation.
 (defn cmd-ask [(ctx (ptr Ctx))
-               (reference (slice u8))
-               (text (slice u8))
+               (reference String)
+               (text String)
                (timeout-s i64)] (-> i64)
   (let [ref (agent-ref reference)]
     (cond (= (len (.agent ref)) 0)
@@ -759,8 +759,8 @@
                                       timeout-s))))))
 
 (defn await-reply [(ctx (ptr Ctx))
-                   (run (slice u8))
-                   (agent (slice u8))
+                   (run String)
+                   (agent String)
                    (ref i64)
                    (timeout-s i64)] (-> i64)
   (let [(mut arena) (zeroed scratch/ScratchArena)
@@ -829,7 +829,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Control
 
-(defn cmd-control [(ctx (ptr Ctx)) (reference (slice u8)) (action (slice u8))]
+(defn cmd-control [(ctx (ptr Ctx)) (reference String) (action String)]
   (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]

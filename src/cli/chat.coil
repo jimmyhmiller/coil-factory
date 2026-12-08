@@ -13,7 +13,7 @@
 
 ;;; Without a terminal (a script, an agent), each line read from stdin is
 ;;; sent, and the agent's reply is printed when it comes.
-(defn cmd-chat-lines [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-chat-lines [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)
         (mut p) (prompt/prompter-new a)
@@ -21,9 +21,9 @@
     (loop (match (prompt/ask (mut p) "you" "")
             (Err [e] (break))
             (Ok [line]
-                (if (= (len (trim line)) 0)
+                (if (= (len (trim (cast String line))) 0)
                     (break)
-                    (let [code (runs/cmd-ask ctx reference line 900)]
+                    (let [code (runs/cmd-ask ctx reference (cast String line) 900)]
                       (when (!= code 0) (set! result code) (break))
                       0)))))
     (load result)))
@@ -32,13 +32,13 @@
   (and (style/tty? 0) (style/tty? 1)))
 
 ;;; `factory` with no command.
-(defn cmd-dashboard [(ctx (ptr Ctx)) (run (slice u8)) (agent (slice u8))]
+(defn cmd-dashboard [(ctx (ptr Ctx)) (run String) (agent String)]
   (-> i64)
   (if (not (interactive?))
       (runs/cmd-ps ctx false)
       (dashboard/run-dashboard (.allocator ctx) (.hub ctx) run agent)))
 
-(defn cmd-chat [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-chat [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [ref (agent-ref reference)]
     (cond (and (= (len reference) 0) (interactive?)) (cmd-dashboard ctx "" "")
           (= (len (.agent ref)) 0)

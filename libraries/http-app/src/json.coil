@@ -4,17 +4,17 @@
 (import "coil.str" :use *)
 (import "http_app.router" :use *)
 
-(defn json-content-type [] (-> (slice u8))
+(defn json-content-type [] (-> String)
   "application/json")
 
 ;;; A buffered JSON response. `body` is already-encoded JSON text and is borrowed.
-(defn json-response [(status i64) (body (slice u8))] (-> Response)
+(defn json-response [(status i64) (body String)] (-> Response)
   (response status (json-content-type) body))
 
 (defn continuation? [(b i64)] (-> bool)
   (and (>= b 128) (<= b 191)))
 
-(defn byte-at [(s (slice u8)) (i i64)] (-> i64)
+(defn byte-at [(s String) (i i64)] (-> i64)
   (if (< i (len s)) (cast i64 (get s i)) -1))
 
 (defn in-range? [(b i64) (lo i64) (hi i64)] (-> bool)
@@ -22,7 +22,7 @@
 
 ;;; Length of the well-formed UTF-8 scalar starting at `at`, or 0 when the bytes
 ;;; there are not well-formed (overlong, surrogate, out of range, or truncated).
-(defn utf8-sequence-length [(s (slice u8)) (at i64)] (-> i64)
+(defn utf8-sequence-length [(s String) (at i64)] (-> i64)
   (let [b0 (byte-at s at)
         b1 (byte-at s (+ at 1))
         b2 (byte-at s (+ at 2))
@@ -57,7 +57,7 @@
 ;;; Append `value` as a JSON string literal (with quotes). `"`, `\`, and control
 ;;; characters are escaped. Bytes that are not well-formed UTF-8 are replaced by
 ;;; U+FFFD, one replacement per invalid byte, so the output is always valid JSON.
-(defn json-string-into! [(out (mut StrBuf)) (value (slice u8))] (-> i64)
+(defn json-string-into! [(out (mut StrBuf)) (value String)] (-> i64)
   (let [(mut at) 0
         n (len value)]
     (push! (mut out) (cast u8 34))
@@ -80,23 +80,23 @@
                       (= width 0) (push-str! (mut out) "\\ufffd")
                       :else
                         (push-str! (mut out)
-                                   (subslice [u8]
-                                             value
+                                   (cast String (subslice [u8]
+                                             (cast (slice u8) value)
                                              (load at)
-                                             (+ (load at) width))))
+                                             (+ (load at) width)))))
                 (set! at (+ (load at) (if (= width 0) 1 width))))))
     (push! (mut out) (cast u8 34))))
 
 ;;; `value` as an allocator-owned JSON string literal, including quotes.
-(defn json-quote [(a (dyn Allocator)) (value (slice u8))] (-> (slice u8))
+(defn json-quote [(a (dyn Allocator)) (value String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (json-string-into! (mut out) value)
     (finish! (mut out))))
 
 ;;; The body `{"error":{"code":CODE,"message":MESSAGE}}`, allocated from `a`.
 (defn json-error-body [(a (dyn Allocator))
-                       (code (slice u8))
-                       (message (slice u8))] (-> (slice u8))
+                       (code String)
+                       (message String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "{\"error\":{\"code\":")
     (json-string-into! (mut out) code)
@@ -108,8 +108,8 @@
 ;;; A JSON error response with body `{"error":{"code":..,"message":..}}`.
 (defn json-error [(a (dyn Allocator))
                   (status i64)
-                  (code (slice u8))
-                  (message (slice u8))] (-> Response)
+                  (code String)
+                  (message String)] (-> Response)
   (json-response status (json-error-body a code message)))
 
 ;;; An `ErrorResponder` that renders router and server errors as `json-error`.
@@ -121,7 +121,7 @@
   (error-response [(self (ptr JsonErrors))
                    (allocator (dyn Allocator))
                    (status i64)
-                   (code (slice u8))
-                   (message (slice u8))]
+                   (code String)
+                   (message String)]
     (-> Response)
     (json-error allocator status code message)))

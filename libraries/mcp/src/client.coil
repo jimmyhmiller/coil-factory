@@ -69,7 +69,7 @@
   [(allocator (dyn Allocator))
    (child (ptr subprocess/Child))
    ;;; How errors name the server, such as its command.
-   (name (slice u8))
+   (name String)
    (next-id i64)
    ;;; Standard output not yet split into messages.
    (inbox (ArrayList u8))
@@ -85,17 +85,17 @@
 
 ;;; One tool the server offers. `schema` is its input schema as JSON text.
 (defstruct McpToolInfo
-  [(name (slice u8)) (description (slice u8)) (schema (slice u8))])
+  [(name String) (description String) (schema String)])
 
 ;;; A tool's result: its content as text, and whether it is an error.
-(defstruct McpCallResult [(text (slice u8)) (is-error bool)])
+(defstruct McpCallResult [(text String) (is-error bool)])
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
@@ -103,23 +103,23 @@
 (defn transient? [(code i64)] (-> bool)
   (or (= code sys/EINTR) (= code EAGAIN-DARWIN) (= code EAGAIN-LINUX)))
 
-(defn push-bytes! [(list (ptr (ArrayList u8))) (bytes (slice u8))] (-> i64)
-  (do (for byte (iter bytes) (push! list byte)) 0))
+(defn push-bytes! [(list (ptr (ArrayList u8))) (bytes String)] (-> i64)
+  (do (for byte (iter (cast (slice u8) bytes)) (push! list byte)) 0))
 
 ;;; Keep only the last ERRORS-KEPT-BYTES of standard error.
-(defn keep-errors! [(client (ptr McpClient)) (bytes (slice u8))] (-> i64)
+(defn keep-errors! [(client (ptr McpClient)) (bytes String)] (-> i64)
   (let [list (field client errors)]
     (push-bytes! list bytes)
     (when (> (len (load list)) ERRORS-KEPT-BYTES)
       (let [items (slice (load list))
             tail
               (copy-bytes (.allocator client)
-                          (subslice items
+                          (cast String (subslice items
                                     (- (len items) ERRORS-KEPT-BYTES)
-                                    (len items)))]
+                                    (len items))))]
         (clear! list)
         (push-bytes! list tail)
-        (free-bytes (.allocator client) tail 1)
+        (free-bytes (.allocator client) (cast (slice u8) tail) 1)
         0)
       0)
     0))
@@ -226,14 +226,14 @@
                       (let [n (read-fd (.stdout-fd child) (.buffer client))]
                         (cond (> n 0)
                                 (push-bytes! (field client inbox)
-                                             (subslice (.buffer client) 0 n))
+                                             (cast String (subslice (.buffer client) 0 n)))
                               (and (< n 0) (transient? (os/errno))) 0
                               :else (do (set! (.stdout-open client) false) 0)))
                     :else
                       (let [n (read-fd (.stderr-fd child) (.buffer client))]
                         (cond (> n 0)
                                 (keep-errors! client
-                                              (subslice (.buffer client) 0 n))
+                                              (cast String (subslice (.buffer client) 0 n)))
                               (and (< n 0) (transient? (os/errno))) 0
                               :else (do (set! (.stderr-open client) false) 0)))))))))
 
@@ -252,14 +252,14 @@
                 (set! i (+ (load i) 1)))))
     (if (< (load at) 0)
         (None)
-        (let [line (copy-bytes a (subslice items 0 (load at)))
+        (let [line (copy-bytes a (cast String (subslice items 0 (load at))))
               rest
                 (copy-bytes (.allocator client)
-                            (subslice items (+ (load at) 1) (len items)))]
+                            (cast String (subslice items (+ (load at) 1) (len items))))]
           (clear! (mut (.inbox client)))
           (push-bytes! (field client inbox) rest)
-          (free-bytes (.allocator client) rest 1)
-          (Some line)))))
+          (free-bytes (.allocator client) (cast (slice u8) rest) 1)
+          (Some (cast (slice u8) line))))))
 
 (defn now-ms [] (-> i64)
   (sys/monotonic-ms))
@@ -281,7 +281,7 @@
 ;;; Why the server can no longer answer, with what it last said on standard
 ;;; error.
 (defn gone-message [(client (ptr McpClient)) (a (dyn Allocator))]
-  (-> (slice u8))
+  (-> String)
   (let [exited (await-exit! client TERM-GRACE-MS)
         deadline (+ (now-ms) TERM-GRACE-MS)]
     ;; It may exit before everything it wrote to standard error is read.
@@ -291,8 +291,8 @@
     (gone-text client a exited)))
 
 (defn gone-text [(client (ptr McpClient)) (a (dyn Allocator)) (exited bool)]
-  (-> (slice u8))
-  (let [said (trim (slice (.errors client)))]
+  (-> String)
+  (let [said (trim (cast String (slice (.errors client))))]
     (cat a
          ["the MCP server `"
           (.name client)
@@ -309,7 +309,7 @@
 
 (defn notify! [(client (ptr McpClient))
                (a (dyn Allocator))
-               (method (slice u8))
+               (method String)
                (params JVal)] (-> i64)
   (let [message (jv-object a)]
     (jv-put! message "jsonrpc" (JStr "2.0"))
@@ -346,14 +346,14 @@
 ;;; is passed on to the server). `a` owns what is returned.
 (defn mcp-request! [(client (ptr McpClient))
                     (a (dyn Allocator))
-                    (method (slice u8))
+                    (method String)
                     (params JVal)
                     (timeout-ms i64)
                     (context (dyn ToolContext))] (-> (Result JVal (slice u8)))
   (block :request
     (when (.closed client)
       (return-from
-        :request (Err (cat a ["the MCP server `" (.name client) "` is closed"])))
+        :request (Err (cast (slice u8) (cat a ["the MCP server `" (.name client) "` is closed"]))))
       0)
     (let [id (.next-id client)
           message (jv-object a)
@@ -366,7 +366,7 @@
       (queue! client a message)
       (loop (match (take-line! client a)
               (Some [line]
-                    (match (jv-parse a line)
+                    (match (jv-parse a (cast String line))
                       (None [] 0)
                       (Some [incoming]
                             (cond (and (not (jv-null? (jv-get incoming "method")))
@@ -378,7 +378,7 @@
                                         :request
                                           (if (jv-null? error)
                                               (Ok (jv-get incoming "result"))
-                                              (Err (cat a
+                                              (Err (cast (slice u8) (cat a
                                                         ["the MCP server `"
                                                          (.name client)
                                                          "` refused "
@@ -387,11 +387,11 @@
                                                          (jv-string-or (jv-get error
                                                                                "message")
                                                                        (jv-encode a
-                                                                                  error))])))))
+                                                                                  error))]))))))
                                   :else 0))))
               (None []
                     (cond (not (.stdout-open client))
-                            (return-from :request (Err (gone-message client a)))
+                            (return-from :request (Err (cast (slice u8) (gone-message client a))))
                           (tool-cancelled? context)
                             (let [params (jv-object a)]
                               (jv-put! params "requestId" (JInt id))
@@ -401,18 +401,18 @@
                                        "notifications/cancelled"
                                        params)
                               (pump! client 0)
-                              (return-from :request (Err "cancelled")))
+                              (return-from :request (Err (cast (slice u8) "cancelled"))))
                           (>= (now-ms) deadline)
                             (return-from
                               :request
-                                (Err (cat a
+                                (Err (cast (slice u8) (cat a
                                           ["the MCP server `"
                                            (.name client)
                                            "` did not answer "
                                            method
                                            " within "
                                            (int-text a (/ timeout-ms 1000))
-                                           "s"])))
+                                           "s"]))))
                           :else
                             (pump! client
                                    (let [left (- deadline (now-ms))]
@@ -421,9 +421,9 @@
 ;;; Start the server `argv` (program first) in `cwd` and complete the MCP
 ;;; handshake within `timeout-ms`.
 (defn mcp-connect [(a (dyn Allocator))
-                   (argv (slice (slice u8)))
-                   (cwd (slice u8))
-                   (name (slice u8))
+                   (argv (slice String))
+                   (cwd String)
+                   (name String)
                    (timeout-ms i64)
                    (context (dyn ToolContext))]
   (-> (Result (ptr McpClient) (slice u8)))
@@ -443,14 +443,14 @@
                                                   :pass-fds (slice::new [i32] (primitive/cast (ptr i32) 0) 0)))]
     (sys/c-string-free a cwd cwd-c)
     (match spawned
-      (Err [error] (Err (cat a ["could not start the MCP server `" name "`"])))
+      (Err [error] (Err (cast (slice u8) (cat a ["could not start the MCP server `" name "`"]))))
       (Ok [_]
           (match (alloc [u8] a READ-CHUNK-BYTES)
             (None []
                   (do
                     (kill-and-wait child)
                     (close child)
-                    (Err "out of memory starting the MCP server")))
+                    (Err (cast (slice u8) "out of memory starting the MCP server"))))
             (Some [buffer]
                   (let [client
                           (box! a
@@ -544,7 +544,7 @@
 
 ;;; A tool result's content as text: text items as they are, and a note for
 ;;; what is not text.
-(defn content-text [(a (dyn Allocator)) (result JVal)] (-> (slice u8))
+(defn content-text [(a (dyn Allocator)) (result JVal)] (-> String)
   (let [content (jv-get result "content")
         (mut out) (StrBuf::new a)
         (mut i) 0]
@@ -593,7 +593,7 @@
 ;;; Call `name` with `arguments` (an object).
 (defn mcp-call-tool! [(client (ptr McpClient))
                       (a (dyn Allocator))
-                      (name (slice u8))
+                      (name String)
                       (arguments JVal)
                       (timeout-ms i64)
                       (context (dyn ToolContext))]

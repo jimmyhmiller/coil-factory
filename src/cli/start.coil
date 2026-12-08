@@ -24,22 +24,23 @@
 ;;; Starting a run anywhere, and bringing its branch home.
 
 (defstruct StartOptions
-  [(factory (slice u8))
-   (on (slice u8))
-   (project (slice u8))
-   (brief (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
-   (reviewers (slice u8))
+  [(factory String)
+   (on String)
+   (project String)
+   (brief String)
+   (model String)
+   (harness String)
+   (reviewers String)
    (watch bool)])
 
-(defn base-name [(path (slice u8))] (-> (slice u8))
+(defn base-name [(path String)] (-> String)
   (let [(mut start) 0
         (mut i) 0
         trimmed
           (if (and (> (len path) 1)
                    (= (cast i64 (get path (- (len path) 1))) 47))
-              (subslice [u8] path 0 (- (len path) 1))
+              (cast String
+                    (subslice [u8] (cast (slice u8) path) 0 (- (len path) 1)))
               path)]
     (loop (if (>= (load i) (len trimmed))
               (break)
@@ -48,10 +49,11 @@
                   (set! start (+ (load i) 1))
                   0)
                 (set! i (+ (load i) 1)))))
-    (subslice [u8] trimmed (load start) (len trimmed))))
+    (cast String
+          (subslice [u8] (cast (slice u8) trimmed) (load start) (len trimmed)))))
 
 ;;; The site entry named `name` from the hub, or JNull.
-(defn site-named [(ctx (ptr Ctx)) (name (slice u8))] (-> JVal)
+(defn site-named [(ctx (ptr Ctx)) (name String)] (-> JVal)
   (match (get-json ctx "/v1/sites")
     (FetchedFailed [code] (JNull))
     (FetchedOk [list]
@@ -67,8 +69,8 @@
                              (set! i (+ (load i) 1)))))
                  (load found)))))
 
-(defn ssh-url [(a (dyn Allocator)) (t target/Target) (remote-path (slice u8))]
-  (-> (slice u8))
+(defn ssh-url [(a (dyn Allocator)) (t target/Target) (remote-path String)]
+  (-> String)
   (join a
         ["ssh://"
          (if (> (len (.user t)) 0) (join a [(.user t) "@"]) "")
@@ -77,11 +79,11 @@
          "/~/"
          remote-path]))
 
-(defstruct Shipped [(ok bool) (project (slice u8)) (base (slice u8))])
+(defstruct Shipped [(ok bool) (project String) (base String)])
 
 ;;; Push the repository's HEAD to a bare mirror on the remote site, so the run
 ;;; there can make a worktree from it.
-(defn ship-project [(ctx (ptr Ctx)) (ssh (slice u8)) (root (slice u8))]
+(defn ship-project [(ctx (ptr Ctx)) (ssh String) (root String)]
   (-> Shipped)
   (let [a (.allocator ctx)
         failed
@@ -94,7 +96,10 @@
         (let [t
                 (match (target/parse-target ssh)
                   (Ok [t] t)
-                  (Err [m] (do (fail-with ctx m) (return-from :ship failed))))
+                  (Err [m]
+                       (do
+                         (fail-with ctx (cast String m))
+                         (return-from :ship failed))))
               name (base-name root)
               mirror (join a [".factory/mirrors/" name ".git"])
               head
@@ -139,7 +144,7 @@
             (Shipped
               :ok true
               :project (join a ["~/" mirror])
-              :base head))))))
+              :base (cast String head)))))))
 
 (defn cmd-start [(ctx (ptr Ctx)) (options StartOptions)] (-> i64)
   (let [a (.allocator ctx)
@@ -166,9 +171,10 @@
                        (> (len (.input spec)) 0)
                        (sites-interactive?))
                   (let [(mut p) (prompt/prompter-new a)]
-                    (match (prompt/ask (mut p) (.input spec) "")
-                      (Ok [answer] answer)
-                      (Err [e] "")))
+                    (cast String
+                          (match (prompt/ask (mut p) (.input spec) "")
+                            (Ok [answer] answer)
+                            (Err [e] (cast (slice u8) "")))))
                   (.brief options))
             on (.on options)
             remote-site
@@ -198,19 +204,21 @@
                                          (join a
                                                [(.project options)
                                                 " is not inside a git repository"])))))]
-            (when (git-dirty? a root)
+            (when (git-dirty? a (cast String root))
               (hint ctx
                     (join a
                           ["note: the run starts from HEAD ("
-                           (git-short a root "HEAD")
+                           (git-short a (cast String root) "HEAD")
                            "); uncommitted changes in "
-                           root
+                           (cast String root)
                            " are not included"]))
               0)
             (if (jv-null? remote-site)
-                (set! project root)
+                (set! project (cast String root))
                 (let [shipped
-                        (ship-project ctx (str-field remote-site "ssh") root)]
+                        (ship-project ctx
+                                      (str-field remote-site "ssh")
+                                      (cast String root))]
                   (when (not (.ok shipped)) (return-from :start 1))
                   (set! project (.project shipped))
                   (set! base (.base shipped))))
@@ -296,7 +304,7 @@
   (style/tty? 0))
 
 ;;; `factory pull RUN`: fetch the run's branch into the repository you are in.
-(defn cmd-pull [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-pull [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]
     (block
@@ -332,7 +340,8 @@
                                             (join a
                                                   ["cannot reach site "
                                                    (str-field run "site")])))))))]
-          (when (and local-site (= (str-field run "project") here))
+          (when (and local-site
+                     (= (str-field run "project") (cast String here)))
             (say (join a
                        [(style/ok a term "✓ ")
                         (style/strong a term branch)
@@ -340,7 +349,7 @@
             (return-from :pull 0))
           (let [fetched
                   (git a
-                       here
+                       (cast String here)
                        ["fetch" "-q" source (join a ["+" branch ":" branch])])]
             (when (not (git-ok? fetched))
               (return-from
@@ -353,7 +362,7 @@
                                     (git-message fetched)]))))
             (let [log
                     (git a
-                         here
+                         (cast String here)
                          ["log"
                           "--oneline"
                           (join a [(str-field run "base") ".." branch])])]
@@ -373,5 +382,7 @@
                                        branch])))
               0))))))
 
-(defn preview-sha [(a (dyn Allocator)) (sha (slice u8))] (-> (slice u8))
-  (if (> (len sha) 10) (subslice [u8] sha 0 10) sha))
+(defn preview-sha [(a (dyn Allocator)) (sha String)] (-> String)
+  (if (> (len sha) 10)
+      (cast String (subslice [u8] (cast (slice u8) sha) 0 10))
+      sha))

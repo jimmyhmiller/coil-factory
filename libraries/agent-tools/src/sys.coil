@@ -69,7 +69,7 @@
 (const SIGINFO_BYTES 128)
 
 ;;; Report an unrecoverable condition on stderr and abort the process.
-(defn fatal [(message (slice u8))] (-> i64)
+(defn fatal [(message String)] (-> i64)
   (let [prefix "agent-tools: fatal: "]
     (io/write (primitive/cast i32 2)
               (primitive/cast (ptr i8) (data prefix))
@@ -107,30 +107,30 @@
 
 ;;; The system's description of an errno value, such as "No such file or
 ;;; directory". Borrowed from libc; copy it before the next call.
-(defn errno-text [(code i64)] (-> (slice u8))
+(defn errno-text [(code i64)] (-> String)
   (from-cstr (strerror (primitive/cast i32 code))))
 
 ;;; A NUL-terminated copy of `s`, or null when allocation fails.
-(defn c-string [(a (dyn Allocator)) (s (slice u8))] (-> (ptr i8))
+(defn c-string [(a (dyn Allocator)) (s String)] (-> (ptr i8))
   (to-cstr a s))
 
-(defn c-string-free [(a (dyn Allocator)) (s (slice u8)) (c (ptr i8))] (-> i64)
+(defn c-string-free [(a (dyn Allocator)) (s String) (c (ptr i8))] (-> i64)
   (if (= (primitive/cast i64 c) 0)
       0
       (free-bytes a (slice::new (primitive/cast (ptr u8) c) (+ (len s) 1)) 1)))
 
-(defn copy-bytes [(a (dyn Allocator)) (s (slice u8))] (-> (slice u8))
+(defn copy-bytes [(a (dyn Allocator)) (s String)] (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) s)
     (finish! (mut b))))
 
 ;;; The outcome of a path query that can fail with an errno.
 (defsum PathQuery
-  (PathOk [(value (slice u8))])
+  (PathOk [(value String)])
   (PathErrno [(code i64)]))
 
 ;;; `realpath(3)` into allocator-owned storage.
-(defn real-path [(a (dyn Allocator)) (path (slice u8))] (-> PathQuery)
+(defn real-path [(a (dyn Allocator)) (path String)] (-> PathQuery)
   (let [c (c-string a path)]
     (if (= (primitive/cast i64 c) 0)
         (PathErrno 12)
@@ -147,7 +147,7 @@
                         (PathOk result)))))))))
 
 ;;; Whether `path` itself (not what it points to) is a symbolic link.
-(defn symlink? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn symlink? [(a (dyn Allocator)) (path String)] (-> bool)
   (let [c (c-string a path)
         (mut buffer) (zeroed (array i8 8))]
     (if (= (primitive/cast i64 c) 0)
@@ -157,7 +157,7 @@
           (>= n 0)))))
 
 ;;; Whether `path` names a directory (following symbolic links).
-(defn directory? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn directory? [(a (dyn Allocator)) (path String)] (-> bool)
   (let [c (c-string a path)]
     (if (= (primitive/cast i64 c) 0)
         false
@@ -168,7 +168,7 @@
               (do (fs/closedir d) true))))))
 
 ;;; Whether `path` names an executable file.
-(defn executable? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn executable? [(a (dyn Allocator)) (path String)] (-> bool)
   (let [c (c-string a path)]
     (if (= (primitive/cast i64 c) 0)
         false
@@ -177,7 +177,7 @@
           (and (= r (primitive/cast i32 0)) (not (directory? a path)))))))
 
 ;;; Create one directory. Ok when it was created or already exists as a directory.
-(defn make-directory [(a (dyn Allocator)) (path (slice u8))]
+(defn make-directory [(a (dyn Allocator)) (path String)]
   (-> (Result i64 i64))
   (let [c (c-string a path)]
     (if (= (primitive/cast i64 c) 0)
@@ -190,29 +190,29 @@
                 :else (Err code))))))
 
 ;;; Whether `path` exists and is not a directory (following symbolic links).
-(defn existing-file? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn existing-file? [(a (dyn Allocator)) (path String)] (-> bool)
   (match (real-path a path)
     (PathErrno [_] false)
     (PathOk [real]
             (let [result (not (directory? a real))]
-              (free-bytes a real 1)
+              (free-bytes a (cast (slice u8) real) 1)
               result))))
 
 ;;; Read a whole file that must be at most `limit` bytes.
-(defn read-small-file [(a (dyn Allocator)) (path (slice u8)) (limit i64)]
+(defn read-small-file [(a (dyn Allocator)) (path String) (limit i64)]
   (-> (Result (slice u8) (slice u8)))
   (match (fs/read-file a path)
     (Err [error]
          (Err (match error
-                (io/Errno [code] (copy-bytes a (errno-text code)))
-                (_ "read failed"))))
+                (io/Errno [code] (cast (slice u8) (copy-bytes a (errno-text code))))
+                (_ (cast (slice u8) "read failed")))))
     (Ok [bytes]
         (if (> (len bytes) limit)
-            (do (free-bytes a bytes 1) (Err "file is larger than expected"))
+            (do (free-bytes a bytes 1) (Err (cast (slice u8) "file is larger than expected")))
             (Ok bytes)))))
 
 ;;; The first executable named `name` on PATH, allocated in `a`.
-(defn find-on-path [(a (dyn Allocator)) (name (slice u8))]
+(defn find-on-path [(a (dyn Allocator)) (name String)]
   (-> (Option (slice u8)))
   (try (let [maybe
                (try-or! (os/get-env a "PATH")
@@ -236,7 +236,7 @@
                                (when (or (= (load i) n)
                                          (= (get path (load i))
                                             (primitive/cast u8 #\:)))
-                                 (let [dir (subslice path (load start) (load i))]
+                                 (let [dir (String::sub path (load start) (load i))]
                                    (when (> (len dir) 0)
                                      (let [(mut b) (StrBuf::new a)]
                                        (push-str! (mut b) dir)
@@ -244,8 +244,8 @@
                                        (push-str! (mut b) name)
                                        (let [candidate (finish! (mut b))]
                                          (if (executable? a candidate)
-                                             (set! found (Some candidate))
-                                             (free-bytes a candidate 1))))
+                                             (set! found (Some (cast (slice u8) candidate)))
+                                             (free-bytes a (cast (slice u8) candidate) 1))))
                                      0)
                                    (set! start (+ (load i) 1))
                                    0)
@@ -256,7 +256,7 @@
                    (load found)))))))
 
 ;;; The target of the symbolic link at `path`, or None when it is not a link.
-(defn read-link [(a (dyn Allocator)) (path (slice u8))] (-> (Option (slice u8)))
+(defn read-link [(a (dyn Allocator)) (path String)] (-> (Option (slice u8)))
   (let [c (c-string a path)]
     (if (= (primitive/cast i64 c) 0)
         (None)
@@ -269,11 +269,11 @@
                       (do (free [i8] a buffer) (None))
                       (let [target
                               (copy-bytes a
-                                          (slice::new (primitive/cast (ptr u8)
+                                          (cast String (slice::new (primitive/cast (ptr u8)
                                                                       (data buffer))
-                                                      n))]
+                                                      n)))]
                         (free [i8] a buffer)
-                        (Some target)))))))))
+                        (Some (cast (slice u8) target))))))))))
 
 (defn sig-block-code [] (-> Code)
   (if (= (primitive/target-os) `linux) `0 `1))

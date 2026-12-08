@@ -12,13 +12,13 @@
 ;;; reaches `stop-after-ticks` (when positive).
 (defstruct Recorder
   [(allocator (dyn Allocator))
-   (lines (ArrayList (slice u8)))
-   (stop-at (slice u8))
+   (lines (ArrayList String))
+   (stop-at String)
    (ticks i64)
    (stop-after-ticks i64)])
 
 (impl LineSink Recorder
-  (on-line [(self (ptr Recorder)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr Recorder)) (line String)] (-> bool)
     (do
       (push! (mut (.lines self)) (sys/copy-bytes (.allocator self) line))
       (not (= line (.stop-at self)))))
@@ -28,26 +28,26 @@
       (or (<= (.stop-after-ticks self) 0)
           (< (.ticks self) (.stop-after-ticks self))))))
 
-(defn recorder [(a (dyn Allocator)) (stop-at (slice u8)) (stop-after-ticks i64)]
+(defn recorder [(a (dyn Allocator)) (stop-at String) (stop-after-ticks i64)]
   (-> (ptr Recorder))
   (box! a
         Recorder
         (Recorder
           :allocator a
-          :lines (ArrayList::new [(slice u8)] a)
+          :lines (ArrayList::new [String] a)
           :stop-at stop-at
           :ticks 0
           :stop-after-ticks stop-after-ticks)))
 
 (defn sh [(a (dyn Allocator))
-          (script (slice u8))
+          (script String)
           (timeout-ms i64)
           (sink (ptr Recorder))] (-> StreamEnd)
   (sh-with-input a script "" timeout-ms 64 sink))
 
 (defn sh-with-input [(a (dyn Allocator))
-                     (script (slice u8))
-                     (input (slice u8))
+                     (script String)
+                     (input String)
                      (timeout-ms i64)
                      (max-line i64)
                      (sink (ptr Recorder))] (-> StreamEnd)
@@ -164,14 +164,14 @@
 ;;; the next one, and the input is released after the last.
 (defstruct Echo [(allocator (dyn Allocator))
                  (feed (ptr InputFeed))
-                 (lines (ArrayList (slice u8)))])
+                 (lines (ArrayList String))])
 
 (impl LineSink Echo
-  (on-line [(self (ptr Echo)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr Echo)) (line String)] (-> bool)
     (do
       (push! (mut (.lines self)) (sys/copy-bytes (.allocator self) line))
       (if (= line "first")
-          (for byte (iter "second\n") (push! (mut (.more (.feed self))) byte))
+          (for byte (iter (cast (slice u8) "second\n")) (push! (mut (.more (.feed self))) byte))
           (set! (.release (.feed self)) true))
       true))
   (on-tick [(self (ptr Echo))] (-> bool) true))
@@ -179,7 +179,7 @@
 (deftest a-held-input-takes-more-and-closes-when-released
   (let [a (malloc-allocator)
         feed (box! a InputFeed (input-feed-new a))
-        sink (box! a Echo (Echo :allocator a :feed feed :lines (ArrayList::new [(slice u8)] a)))
+        sink (box! a Echo (Echo :allocator a :feed feed :lines (ArrayList::new [String] a)))
         started (sys/monotonic-ms)]
     (match (stream-lines-fed a
                              (StreamSpec

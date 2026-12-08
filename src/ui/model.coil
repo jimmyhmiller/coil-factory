@@ -38,9 +38,9 @@
    ;; overview
    (overview Snap)
    (runs-lv ListView)
-   (selected-id (slice u8))
+   (selected-id String)
    ;; run view
-   (run-id (slice u8))
+   (run-id String)
    (run Snap)
    (agents-lv ListView)
    (feed Feed)
@@ -60,11 +60,11 @@
    (inspection TreeView)
    (inspection-width i64)
    (confirm-stop bool)
-   (confirm-run (slice u8))
-   (toast (slice u8))
+   (confirm-run String)
+   (toast String)
    (toast-tone Tone)
    (toast-until i64)
-   (hub-error (slice u8))
+   (hub-error String)
    (hub-ok-t i64)
    (polled-overview-t i64)
    (polled-run-t i64)
@@ -74,7 +74,7 @@
    (screen Rect)
    (selection Selection)
    (copy-pending bool)
-   (copy-text (slice u8))
+   (copy-text String)
    (io scratch/ScratchArena)])
 
 (defn dash-init! [(d (ptr Dash)) (a (dyn Allocator)) (hub Hub)] (-> i64)
@@ -126,13 +126,13 @@
   0)
 
 ;;; Replace an owned string field's value (the old one is freed).
-(defn own! [(d (ptr Dash)) (slot (ptr (slice u8))) (text (slice u8))] (-> i64)
+(defn own! [(d (ptr Dash)) (slot (ptr String)) (text String)] (-> i64)
   (let [old (load slot)]
     (set! slot (copy-bytes (.allocator d) text))
-    (when (> (len old) 0) (free [u8] (.allocator d) old))
+    (when (> (len old) 0) (free [u8] (.allocator d) (cast (slice u8) old)))
     0))
 
-(defn toast! [(d (ptr Dash)) (text (slice u8)) (tone Tone)] (-> i64)
+(defn toast! [(d (ptr Dash)) (text String) (tone Tone)] (-> i64)
   (own! d (field d toast) text)
   (set! (.toast-tone d) tone)
   (set! (.toast-until d) (+ (.now d) 5000))
@@ -167,7 +167,7 @@
     (own! d (field d selected-id) (js (selected-run d) "id"))))
 
 ;;; The agent (from a run state's `agents`) named `name`, or JNull.
-(defn agent-named [(run JVal) (name (slice u8))] (-> JVal)
+(defn agent-named [(run JVal) (name String)] (-> JVal)
   (let [agents (jv-get run "agents")
         (mut found) (JNull)
         (mut i) 0]
@@ -181,7 +181,7 @@
 
 ;;; The agent a person most likely wants to talk to: the current station's,
 ;;; else the last one that ran, else the first station.
-(defn default-agent [(run JVal)] (-> (slice u8))
+(defn default-agent [(run JVal)] (-> String)
   (let [current (js run "current")
         agents (jv-get run "agents")]
     (cond (> (len current) 0) current
@@ -190,7 +190,7 @@
           :else (js (jv-nth (jv-get run "stations") 0) "name"))))
 
 ;;; "build 2/3": the current station and its position.
-(defn station-progress [(a (dyn Allocator)) (run JVal)] (-> (slice u8))
+(defn station-progress [(a (dyn Allocator)) (run JVal)] (-> String)
   (let [stations (jv-get run "stations")
         n (jv-len stations)
         current (js run "current")
@@ -216,7 +216,7 @@
             (concat a [(int-text a (load passed)) "/" (int-text a n) " passed"]))))
 
 ;;; One human line for what a run is doing now.
-(defn run-activity [(a (dyn Allocator)) (run JVal)] (-> (slice u8))
+(defn run-activity [(a (dyn Allocator)) (run JVal)] (-> String)
   (let [status (js run "status")
         agent (agent-named run (js run "current"))
         reason (first-line (js run "reason"))]
@@ -263,7 +263,7 @@
 ;; Chrome shared by every view
 
 ;;; Draw spans left to right from `x`, returning the x after the last one.
-(defn span! [(c (ptr Canvas)) (r Rect) (x i64) (text (slice u8)) (style Style)]
+(defn span! [(c (ptr Canvas)) (r Rect) (x i64) (text String) (style Style)]
   (-> i64)
   (+ x (put-text! c r x (.y r) text style)))
 
@@ -272,7 +272,7 @@
                     (c (ptr Canvas))
                     (a (dyn Allocator))
                     (r Rect)
-                    (crumbs (slice (slice u8)))] (-> i64)
+                    (crumbs (slice String))] (-> i64)
   (let [theme (.theme d)
         (mut x) (span! c r (+ (.x r) 1) "◆" (.accent-alt theme))
         (mut i) 0]
@@ -348,7 +348,7 @@
 (defn draw--overlay-box! [(d (ptr Dash))
                           (c (ptr Canvas))
                           (r Rect)
-                          (title (slice u8))
+                          (title String)
                           (tone Tone)] (-> Rect)
   (canvas-hide-cursor! c)
   (fill! c r 32 (style-default))
@@ -362,7 +362,7 @@
                :footer ""
                :footer-style (.subtle (.theme d)))))
 
-(defstruct HelpRow [(key (slice u8)) (what (slice u8))])
+(defstruct HelpRow [(key String) (what String)])
 
 (const HELP-ROWS
        [(HelpRow :key "ctrl-p" :what "search commands from any view")
@@ -440,8 +440,8 @@
     0))
 
 ;;; No breadcrumbs (the overview's top line).
-(defn no-crumbs [] (-> (slice (slice u8)))
-  (slice::new [(slice u8)] (cast (ptr (slice u8)) 0) 0))
+(defn no-crumbs [] (-> (slice String))
+  (slice::new [String] (cast (ptr String) 0) 0))
 
 ;;; After a run document arrives: keep the agent list in range and, the first
 ;;; time, put the cursor on the current station's agent.

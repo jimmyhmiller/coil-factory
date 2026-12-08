@@ -77,7 +77,7 @@
     :badge-fg (hex COLOR-INK)))
 
 ;;; A rounded panel border in the theme's focused or unfocused colors, titled.
-(defn panel-opts [(theme Theme) (title (slice u8)) (focused bool)] (-> BoxOpts)
+(defn panel-opts [(theme Theme) (title String) (focused bool)] (-> BoxOpts)
   (BoxOpts
     :border (Rounded)
     :style (if focused (.border-focus theme) (.border theme))
@@ -88,13 +88,13 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Small pieces: spinner, badge, progress bar, key hints, sparkline, scrollbar
-(const SPINNER-FRAMES "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+(const SPINNER-FRAMES (cast (slice u8) "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"))
 
 ;;; The braille spinner glyph for animation tick `tick` (any integer).
-(defn spinner-frame [(tick i64)] (-> (slice u8))
+(defn spinner-frame [(tick i64)] (-> String)
   (let [count (/ (len SPINNER-FRAMES) 3)
         i (% (+ (% tick count) count) count)]
-    (subslice SPINNER-FRAMES (* i 3) (+ (* i 3) 3))))
+    (cast String (subslice SPINNER-FRAMES (* i 3) (+ (* i 3) 3)))))
 
 ;;; A badge style: bold dark text on `color`.
 (defn badge-style [(theme Theme) (color Color)] (-> Style)
@@ -109,7 +109,7 @@
                    (clip Rect)
                    (x i64)
                    (y i64)
-                   (label (slice u8))
+                   (label String)
                    (style Style)] (-> i64)
   (let [a (put-text! c clip x y " " style)
         b (put-text! c clip (+ x a) y label style)]
@@ -137,7 +137,7 @@
     0))
 
 ;;; One entry of a key-hint bar: the key and what it does.
-(defstruct KeyHint [(key (slice u8)) (label (slice u8))])
+(defstruct KeyHint [(key String) (label String)])
 
 ;;; Draw hints like `q quit · ↑↓ move` on row `r.y`, keys in the accent style and
 ;;; labels muted, stopping before a hint would be cut. Returns columns used.
@@ -247,8 +247,8 @@
   (or (= rune 32) (= rune 9)))
 
 ;;; Wrap one paragraph (no newlines) into `out`.
-(defn wrap--paragraph! [(out (mut (ArrayList (slice u8))))
-                        (text (slice u8))
+(defn wrap--paragraph! [(out (mut (ArrayList String)))
+                        (text String)
                         (width i64)] (-> i64)
   (let [(mut it) (clusters text)
         (mut line-start) 0
@@ -279,7 +279,7 @@
                                         (> (load brk-end) (load line-start))
                                           (do
                                             (push! (mut out)
-                                                   (subslice text
+                                                   (String::sub text
                                                              (load line-start)
                                                              (load brk-end)))
                                             (set! line-start (load brk-resume))
@@ -300,7 +300,7 @@
                                         (> start (load line-start))
                                           (do
                                             (push! (mut out)
-                                                   (subslice text
+                                                   (String::sub text
                                                              (load line-start)
                                                              start))
                                             (set! line-start start)
@@ -316,7 +316,7 @@
                      (>= (load brk-end) (load line-start)))
                 (load brk-end)
                 (len text))]
-      (push! (mut out) (subslice text (load line-start) end)))
+      (push! (mut out) (String::sub text (load line-start) end)))
     0))
 
 ;;; Word-wrap `text` to `width` cells. Explicit newlines ("\n" or "\r\n") always
@@ -324,9 +324,9 @@
 ;;; longer than `width` is broken hard. The returned lines borrow `text`; the
 ;;; list itself is allocated from `a`. A `width` below 1 yields no lines, since
 ;;; nothing can be shown.
-(defn wrap-text [(a (dyn Allocator)) (text (slice u8)) (width i64)]
-  (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn wrap-text [(a (dyn Allocator)) (text String) (width i64)]
+  (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (when (>= width 1)
       (let [(mut start) 0
             (mut i) 0
@@ -341,7 +341,7 @@
                                   (- (load i) 1)
                                   (load i))]
                         (wrap--paragraph! (mut out)
-                                          (subslice text (load start) end)
+                                          (String::sub text (load start) end)
                                           width)
                         (set! start (+ (load i) 1))
                         (set! i (+ (load i) 1)))
@@ -427,7 +427,7 @@
 (defn draw-list! [(c (ptr Canvas))
                   (r Rect)
                   (lv (ptr ListView))
-                  (items (slice (slice u8)))
+                  (items (slice String))
                   (theme Theme)
                   (focused bool)] (-> i64)
   (list-set-count! lv (len items))
@@ -471,18 +471,18 @@
 (defsum Align (AlignLeft) (AlignRight) (AlignCenter))
 
 ;;; A table column: header text, width request (see `Constraint`) and alignment.
-(defstruct Column [(title (slice u8)) (width Constraint) (align Align)])
+(defstruct Column [(title String) (width Constraint) (align Align)])
 
 ;;; One table cell: text and style.
-(defstruct TableCell [(text (slice u8)) (style Style)])
+(defstruct TableCell [(text String) (style Style)])
 
-(defn table-cell [(text (slice u8)) (style Style)] (-> TableCell)
+(defn table-cell [(text String) (style Style)] (-> TableCell)
   (TableCell :text text :style style))
 
 ;;; Draw `text` aligned within `r` (one row), truncating with "…".
 (defn draw-aligned! [(c (ptr Canvas))
                      (r Rect)
-                     (text (slice u8))
+                     (text String)
                      (style Style)
                      (align Align)] (-> i64)
   (let [w (text-width text)]
@@ -601,7 +601,7 @@
 ;;; A display line: a gutter (drawn at the left edge in `gutter-style`) followed
 ;;; by `text` in `style`. Text is borrowed.
 (defstruct StyledLine
-  [(gutter (slice u8)) (gutter-style Style) (text (slice u8)) (style Style)])
+  [(gutter String) (gutter-style Style) (text String) (style Style)])
 
 ;;; Scroll state. With `stick-bottom` the view follows new content (a chat
 ;;; transcript); scrolling up releases it and scrolling back to the end re-arms it.
@@ -655,10 +655,10 @@
 ;;; lines. Every line carries the gutter, so a colored "│ " marks a whole message.
 (defn push-wrapped! [(lines (mut (ArrayList StyledLine)))
                      (a (dyn Allocator))
-                     (text (slice u8))
+                     (text String)
                      (width i64)
                      (style Style)
-                     (gutter (slice u8))
+                     (gutter String)
                      (gutter-style Style)] (-> i64)
   (let [(mut wrapped) (wrap-text a text (- width (text-width gutter)))
         (mut i) 0]
@@ -715,7 +715,7 @@
    (text (ArrayList u8))
    (cursor i64)
    (multiline bool)
-   (history (ArrayList (slice u8)))
+   (history (ArrayList String))
    (history-pos i64)
    (draft (ArrayList u8))
    (scroll i64)])
@@ -726,7 +726,7 @@
     :text (ArrayList::new [u8] a)
     :cursor 0
     :multiline multiline
-    :history (ArrayList::new [(slice u8)] a)
+    :history (ArrayList::new [String] a)
     :history-pos -1
     :draft (ArrayList::new [u8] a)
     :scroll 0))
@@ -736,7 +736,7 @@
     (loop (if (>= (load i) (len (.history input)))
               (break)
               (let [entry (get (.history input) (load i))]
-                (free [u8] (.allocator input) entry)
+                (free [u8] (.allocator input) (cast (slice u8) entry))
                 (set! i (+ (load i) 1))))))
   (free! (mut (.history input)))
   (free! (mut (.text input)))
@@ -744,14 +744,14 @@
   0)
 
 ;;; The current contents (borrowed; invalidated by the next edit).
-(defn input-text [(input (ptr TextInput))] (-> (slice u8))
-  (slice (.text input)))
+(defn input-text [(input (ptr TextInput))] (-> String)
+  (cast String (slice (.text input))))
 
 (defn input-empty? [(input (ptr TextInput))] (-> bool)
   (= (len (.text input)) 0))
 
 ;;; Replace the contents and put the cursor at the end.
-(defn input-set-text! [(input (ptr TextInput)) (text (slice u8))] (-> i64)
+(defn input-set-text! [(input (ptr TextInput)) (text String)] (-> i64)
   (clear! (mut (.text input)))
   (extend! (mut (.text input)) (data text) (len text))
   (set! (.cursor input) (len text))
@@ -770,7 +770,7 @@
 (defn input--next-boundary [(input (ptr TextInput)) (pos i64)] (-> i64)
   (let [(mut it)
           (ClusterIter
-            :text (slice (.text input))
+            :text (cast String (slice (.text input)))
             :offset pos
             :valid-end 0)]
     (match (cluster-next! (mut it))
@@ -778,7 +778,7 @@
       (Some [(Cluster :end end)] end))))
 
 (defn input--prev-boundary [(input (ptr TextInput)) (pos i64)] (-> i64)
-  (let [(mut it) (clusters (slice (.text input)))
+  (let [(mut it) (clusters (cast String (slice (.text input))))
         (mut prev) 0]
     (loop (match (cluster-next! (mut it))
             (None [] (break))
@@ -843,7 +843,7 @@
 ;;; Insert pasted text at the cursor. CR LF and CR become newlines (spaces in a
 ;;; single-line input), tabs become four spaces, other controls are dropped,
 ;;; and malformed UTF-8 becomes U+FFFD.
-(defn input-insert-text! [(input (ptr TextInput)) (text (slice u8))] (-> i64)
+(defn input-insert-text! [(input (ptr TextInput)) (text String)] (-> i64)
   (let [(mut clean) (ArrayList::new [u8] (.allocator input))
         (mut i) 0
         n (len text)]
@@ -988,14 +988,14 @@
             (do (input--delete-range! input end (+ end 1)) true)
           :else false)))
 
-(defn input--copy [(a (dyn Allocator)) (bytes (slice u8))] (-> (slice u8))
+(defn input--copy [(a (dyn Allocator)) (bytes String)] (-> String)
   (let [(mut copy) (ArrayList::new [u8] a)]
     (extend! (mut copy) (data bytes) (len bytes))
-    (into-slice (mut copy))))
+    (cast String (into-slice (mut copy)))))
 
 ;;; Record `text` as the newest history entry (skipping empty text and repeats
 ;;; of the newest entry). The entry is copied.
-(defn input-history-push! [(input (ptr TextInput)) (text (slice u8))] (-> i64)
+(defn input-history-push! [(input (ptr TextInput)) (text String)] (-> i64)
   (let [n (len (.history input))]
     (when (and (> (len text) 0)
                (or (= n 0) (not (= (get (.history input) (- n 1)) text))))
@@ -1032,14 +1032,14 @@
           :else
             (do
               (set! (.history-pos input) -1)
-              (input-set-text! input (slice (.draft input)))
+              (input-set-text! input (cast String (slice (.draft input))))
               true))))
 
 ;;; Take the text for sending: push it to history, clear the input, and return
 ;;; a copy allocated from `a`.
 (defn input-submit! [(input (ptr TextInput)) (a (dyn Allocator))]
-  (-> (slice u8))
-  (let [text (input--copy a (slice (.text input)))]
+  (-> String)
+  (let [text (input--copy a (cast String (slice (.text input))))]
     (input-history-push! input text)
     (input-clear! input)
     text))
@@ -1060,7 +1060,7 @@
 (defn input--vertical! [(input (ptr TextInput)) (down bool)] (-> i64)
   (let [text (slice (.text input))
         start (input--line-start input (.cursor input))
-        column (text-width (subslice text start (.cursor input)))
+        column (text-width (cast String (subslice text start (.cursor input))))
         target-start
           (if down
               (+ (input--line-end input (.cursor input)) 1)
@@ -1074,7 +1074,7 @@
   (-> i64)
   (let [(mut it)
           (ClusterIter
-            :text (slice (.text input))
+            :text (cast String (slice (.text input)))
             :offset start
             :valid-end 0)
         (mut pos) start
@@ -1152,7 +1152,7 @@
 ;;; starts (past a newline, or equal to `end` for a soft wrap).
 (defstruct InputRow [(start i64) (end i64) (next i64)])
 
-(defn input--row [(text (slice u8)) (start i64) (width i64)] (-> InputRow)
+(defn input--row [(text String) (start i64) (width i64)] (-> InputRow)
   (let [(mut it)
           (ClusterIter
             :text text
@@ -1185,7 +1185,7 @@
         w (if (< width 2) 2 width)
         (mut start) 0
         (mut rows) 0]
-    (loop (let [row (input--row text (load start) (- w 1))]
+    (loop (let [row (input--row (cast String text) (load start) (- w 1))]
             (set! rows (+ (load rows) 1))
             (if (or (>= (.next row) (len text)) (= (.next row) (load start)))
                 (do
@@ -1206,7 +1206,7 @@
                    (r Rect)
                    (input (ptr TextInput))
                    (style Style)
-                   (placeholder (slice u8))
+                   (placeholder String)
                    (placeholder-style Style)
                    (focused bool)] (-> i64)
   (if (rect-empty? r)
@@ -1224,7 +1224,7 @@
                 (mut row-index) 0
                 (mut cursor-row) 0
                 (mut cursor-col) 0]
-            (loop (let [row (input--row text (load start) width)]
+            (loop (let [row (input--row (cast String text) (load start) width)]
                     (when (and (>= cursor (.start row))
                                (or (< cursor (.end row))
                                    (and (= cursor (.end row))
@@ -1233,7 +1233,7 @@
                                         (>= (.end row) (len text)))))
                       (set! cursor-row (load row-index))
                       (set! cursor-col
-                            (text-width (subslice text (.start row) cursor))))
+                            (text-width (cast String (subslice text (.start row) cursor)))))
                     (if (or (>= (.next row) (len text))
                             (= (.next row) (load start)))
                         (do
@@ -1253,14 +1253,14 @@
             ;; Second pass: draw the visible rows.
             (let [(mut s) 0
                   (mut i) 0]
-              (loop (let [row (input--row text (load s) width)
+              (loop (let [row (input--row (cast String text) (load s) width)
                           visible (- (load i) (.scroll input))]
                       (when (and (>= visible 0) (< visible (.h r)))
                         (put-text! c
                                    r
                                    (.x r)
                                    (+ (.y r) visible)
-                                   (subslice text (.start row) (.end row))
+                                   (cast String (subslice text (.start row) (.end row)))
                                    style))
                       (if (or (>= (.next row) (len text))
                               (= (.next row) (load s)))

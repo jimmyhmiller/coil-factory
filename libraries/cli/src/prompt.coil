@@ -39,7 +39,7 @@
 (defsum PromptError
   (PromptEof)
   (PromptIo [(code i64)])
-  (InvalidAnswer [(message (slice u8))]))
+  (InvalidAnswer [(message String)]))
 
 (defstruct Prompter
   [(allocator (dyn Allocator))
@@ -74,7 +74,7 @@
 (defn prompter-free! [(p (mut Prompter))] (-> i64)
   (free! (mut (.pending p))))
 
-(defn write-fd! [(fd i32) (bytes (slice u8))] (-> (Result i64 PromptError))
+(defn write-fd! [(fd i32) (bytes String)] (-> (Result i64 PromptError))
   (let [(mut done) 0
         (mut failure) 0]
     (loop (if (>= (load done) (len bytes))
@@ -93,7 +93,7 @@
     (if (= (load failure) 0) (Ok (len bytes)) (Err (PromptIo (load failure))))))
 
 ;; Show `text` when interactive; non-interactive prompters stay silent.
-(defn show! [(p (mut Prompter)) (text (slice u8))] (-> (Result i64 PromptError))
+(defn show! [(p (mut Prompter)) (text String)] (-> (Result i64 PromptError))
   (if (.interactive p) (write-fd! (.out-fd p) text) (Ok 0)))
 
 ;; Read more input into the pending buffer. Returns false at end of input.
@@ -116,13 +116,13 @@
                   :else (do (set! outcome (Err (PromptIo (os/errno)))) (break)))))
     (load outcome)))
 
-(defn take-pending! [(p (mut Prompter)) (count i64) (skip i64)] (-> (slice u8))
+(defn take-pending! [(p (mut Prompter)) (count i64) (skip i64)] (-> String)
   (let [all (slice (.pending p))
         line (subslice all 0 count)
         (mut copy) (StrBuf::new (.allocator p))
         rest (- (len all) (+ count skip))
         (mut k) 0]
-    (push-str! (mut copy) line)
+    (push-str! (mut copy) (cast String line))
     (loop (if (>= (load k) rest)
               (break)
               (do
@@ -140,7 +140,7 @@
   (-> (Result (Option (slice u8)) PromptError))
   (let [(mut outcome) (Ok [(Option (slice u8)) PromptError] (None))]
     (loop (let [all (slice (.pending p))]
-            (match (find all "\n")
+            (match (find all (cast (slice u8) "\n"))
               (Some [at]
                     (let [end
                             (if (and (> at 0)
@@ -148,14 +148,14 @@
                                 (- at 1)
                                 at)
                           line (take-pending! (mut p) at 1)]
-                      (set! outcome (Ok (Some (subslice line 0 end))))
+                      (set! outcome (Ok (Some (cast (slice u8) (String::sub line 0 end)))))
                       (break)))
               (None []
                     (if (.eof p)
                         (do
                           (when (> (len all) 0)
                             (set! outcome
-                                  (Ok (Some (take-pending! (mut p) (len all) 0))))
+                                  (Ok (Some (cast (slice u8) (take-pending! (mut p) (len all) 0)))))
                             0)
                           (break))
                         (match (fill! (mut p))
@@ -177,14 +177,14 @@
                   (Err (PromptEof))))))
     (Err [failure] (Err failure))))
 
-(defn question! [(out (mut StrBuf)) (p (mut Prompter)) (question (slice u8))]
+(defn question! [(out (mut StrBuf)) (p (mut Prompter)) (question String)]
   (-> i64)
   (style/paint-into! (mut out) (.term p) (style/accent-style) "?")
   (push! (mut out) 32)
   (style/paint-into! (mut out) (.term p) (style/strong-style) question))
 
 ;; Tell an interactive user why an answer was rejected.
-(defn complain! [(p (mut Prompter)) (message (slice u8))]
+(defn complain! [(p (mut Prompter)) (message String)]
   (-> (Result i64 PromptError))
   (let [(mut out) (StrBuf::new (.allocator p))]
     (push-str! (mut out) "  ")
@@ -201,7 +201,7 @@
 
 ;;; Ask for a line of text. The default, when non-empty, is shown and returned
 ;;; for an empty answer: `? Project name (demo): `.
-(defn ask [(p (mut Prompter)) (question (slice u8)) (default (slice u8))]
+(defn ask [(p (mut Prompter)) (question String) (default String)]
   (-> (Result (slice u8) PromptError))
   (let [(mut out) (StrBuf::new (.allocator p))]
     (question! (mut out) (mut p) question)
@@ -217,12 +217,12 @@
         (Err [failure] (Err failure))
         (Ok [_]
             (match (answer! (mut p))
-              (Ok [text] (Ok (if (= (len (trim text)) 0) default text)))
+              (Ok [text] (Ok (if (= (len (trim (cast String text))) 0) (cast (slice u8) default) text)))
               (Err [failure] (Err failure))))))))
 
 ;;; Ask for several lines of text, ended by a line containing only `.` or by
 ;;; end of input. The lines are returned joined by newlines, without a final one.
-(defn ask-multiline [(p (mut Prompter)) (question (slice u8))]
+(defn ask-multiline [(p (mut Prompter)) (question String)]
   (-> (Result (slice u8) PromptError))
   (let [(mut out) (StrBuf::new (.allocator p))]
     (question! (mut out) (mut p) question)
@@ -236,7 +236,7 @@
     (let [shown (show! (mut p) (str (load out)))
           (mut text) (StrBuf::new (.allocator p))
           (mut lines) 0
-          (mut outcome) (Ok [(slice u8) PromptError] "")]
+          (mut outcome) (Ok [(slice u8) PromptError] (cast (slice u8) ""))]
       (free! (mut out))
       (match shown
         (Err [failure] (set! outcome (Err failure)))
@@ -247,22 +247,22 @@
                         (match line
                           (None [] (break))
                           (Some [content]
-                                (if (= content ".")
+                                (if (= (cast String content) ".")
                                     (break)
                                     (do
                                       (when (> (load lines) 0)
                                         (push! (mut text) 10)
                                         0)
-                                      (push-str! (mut text) content)
+                                      (push-str! (mut text) (cast String content))
                                       (set! lines (+ (load lines) 1)))))))))))
       (match (load outcome)
         (Err [failure] (do (free! (mut text)) (Err failure)))
-        (Ok [_] (Ok (finish! (mut text))))))))
+        (Ok [_] (Ok (cast (slice u8) (finish! (mut text)))))))))
 
 (defn sb-byte-newline! [(out (mut StrBuf))] (-> i64)
   (push! (mut out) 10))
 
-(defn ascii-lower-eq? [(left (slice u8)) (right (slice u8))] (-> bool)
+(defn ascii-lower-eq? [(left String) (right String)] (-> bool)
   (if (!= (len left) (len right))
       false
       (let [(mut k) 0
@@ -280,7 +280,7 @@
 
 ;; The option index an answer selects: a 1-based number or an option's text
 ;; (ignoring ASCII case); -1 when it selects nothing.
-(defn choice-index [(options (slice (slice u8))) (answer (slice u8))] (-> i64)
+(defn choice-index [(options (slice String)) (answer String)] (-> i64)
   (let [trimmed (trim answer)]
     (match (parse-int trimmed)
       (Some [number]
@@ -295,7 +295,7 @@
                             (set! k (+ (load k) 1)))))
               (load found))))))
 
-(defn range-message [(a (dyn Allocator)) (count i64)] (-> (slice u8))
+(defn range-message [(a (dyn Allocator)) (count i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "enter a number from 1 to ")
     (push-i64! (mut out) count)
@@ -306,14 +306,14 @@
 ;;; a number or an option's text; an empty answer picks `default` (an index into
 ;;; `options`, or -1 for no default). Returns the chosen index.
 (defn choose [(p (mut Prompter))
-              (question (slice u8))
-              (options (slice (slice u8)))
+              (question String)
+              (options (slice String))
               (default i64)] (-> (Result i64 PromptError))
   (when (= (len options) 0)
-    (cli-fail! "choose: there are no options to choose from")
+    (cli-fail! (cast (slice u8) "choose: there are no options to choose from"))
     0)
   (when (>= default (len options))
-    (cli-fail! "choose: the default index is out of range")
+    (cli-fail! (cast (slice u8) "choose: the default index is out of range"))
     0)
   (let [(mut out) (StrBuf::new (.allocator p))
         (mut k) 0]
@@ -356,10 +356,10 @@
                                (do (set! outcome (Err failure)) (break)))
                           (Ok [text]
                               (let [picked
-                                      (if (and (= (len (trim text)) 0)
+                                      (if (and (= (len (trim (cast String text))) 0)
                                                (>= default 0))
                                           default
-                                          (choice-index options text))]
+                                          (choice-index options (cast String text)))]
                                 (cond (>= picked 0)
                                         (do (set! outcome (Ok picked)) (break))
                                       (.interactive p)
@@ -383,7 +383,7 @@
 (defn sb-byte-close! [(out (mut StrBuf))] (-> i64)
   (push! (mut out) 41))
 
-(defn number-label [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn number-label [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (push! (mut out) 41)
@@ -391,7 +391,7 @@
 
 ;;; Ask a yes/no question: `? Deploy now? [Y/n]: `. Accepts y/yes/n/no in any
 ;;; case; an empty answer is `default`.
-(defn confirm [(p (mut Prompter)) (question (slice u8)) (default bool)]
+(defn confirm [(p (mut Prompter)) (question String) (default bool)]
   (-> (Result bool PromptError))
   (let [(mut prompt) (StrBuf::new (.allocator p))
         (mut outcome) (Ok [bool PromptError] default)]
@@ -403,7 +403,7 @@
                 (match (answer! (mut p))
                   (Err [failure] (do (set! outcome (Err failure)) (break)))
                   (Ok [text]
-                      (let [answer (trim text)]
+                      (let [answer (trim (cast String text))]
                         (cond (= (len answer) 0)
                                 (do (set! outcome (Ok default)) (break))
                               (or (ascii-lower-eq? answer "y")

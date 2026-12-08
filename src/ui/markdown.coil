@@ -11,12 +11,12 @@
 
 ;;; Parsed display spans never contain terminal escape sequences. The canvas
 ;;; applies styles, and remains responsible for control-character sanitization.
-(defstruct Span [(text (slice u8)) (attrs i64) (code bool) (link bool)])
+(defstruct Span [(text String) (attrs i64) (code bool) (link bool)])
 
-(defstruct Row [(prefix (slice u8)) (text (slice u8)) (spans (slice Span))])
+(defstruct Row [(prefix String) (text String) (spans (slice Span))])
 
 (defn emit! [(out (ptr (ArrayList Span)))
-             (text (slice u8))
+             (text String)
              (attrs i64)
              (code bool)
              (link bool)] (-> i64)
@@ -29,21 +29,21 @@
              :link link)))
   0)
 
-(defn at [(s (slice u8)) (i i64)] (-> i64)
+(defn at [(s String) (i i64)] (-> i64)
   (if (and (>= i 0) (< i (len s))) (cast i64 (get s i)) -1))
 
-(defn locate [(s (slice u8)) (needle (slice u8)) (start i64)] (-> i64)
+(defn locate [(s String) (needle String) (start i64)] (-> i64)
   (block :find
     (let [(mut i) start]
       (loop (when (> (+ (load i) (len needle)) (len s)) (break))
-        (when (= (subslice s (load i) (+ (load i) (len needle))) needle)
+        (when (= (String::sub s (load i) (+ (load i) (len needle))) needle)
           (return-from :find (load i)))
         (set! i (+ (load i) 1))))
     -1))
 
 ;;; A delimiter closes only when it is not escaped. Unfinished streaming markup
 ;;; remains literal until its matching delimiter arrives.
-(defn closing [(s (slice u8)) (delimiter (slice u8)) (start i64)] (-> i64)
+(defn closing [(s String) (delimiter String) (start i64)] (-> i64)
   (block
     :close
       (let [(mut pos) start]
@@ -58,7 +58,7 @@
                 (set! pos (+ found 1)))))))
 
 (defn inline! [(out (ptr (ArrayList Span)))
-               (s (slice u8))
+               (s String)
                (attrs i64)
                (link bool)
                (depth i64)] (-> i64)
@@ -70,8 +70,8 @@
         (let [i (load cursor)
               ch (at s i)
               delimiter
-                (cond (starts-with (subslice s i (len s)) "**") "**"
-                      (starts-with (subslice s i (len s)) "__") "__"
+                (cond (starts-with (String::sub s i (len s)) "**") "**"
+                      (starts-with (String::sub s i (len s)) "__") "__"
                       (= ch 42) "*"
                       (= ch 95) "_"
                       :else "")
@@ -85,8 +85,8 @@
                          (and (> (at s (+ i 1)) 90) (< (at s (+ i 1)) 97))
                          (> (at s (+ i 1)) 122)))
                   (do
-                    (emit! out (subslice s (load plain) i) attrs false link)
-                    (emit! out (subslice s (+ i 1) (+ i 2)) attrs false link)
+                    (emit! out (String::sub s (load plain) i) attrs false link)
+                    (emit! out (String::sub s (+ i 1) (+ i 2)) attrs false link)
                     (set! next (+ i 2))
                     (set! end (load next)))
                 (= ch 96)
@@ -94,12 +94,12 @@
                     (loop (if (= (at s (+ i (load count))) 96)
                               (set! count (+ (load count) 1))
                               (break)))
-                    (let [marker (subslice s i (+ i (load count)))
+                    (let [marker (String::sub s i (+ i (load count)))
                           close (closing s marker (+ i (load count)))]
                       (when (>= close 0)
-                        (emit! out (subslice s (load plain) i) attrs false link)
+                        (emit! out (String::sub s (load plain) i) attrs false link)
                         (emit! out
-                               (subslice s (+ i (load count)) close)
+                               (String::sub s (+ i (load count)) close)
                                attrs
                                true
                                link)
@@ -122,18 +122,18 @@
                           (set! p (+ (load p) 1)))
                         (when (= (load nesting) 0)
                           (emit! out
-                                 (subslice s (load plain) i)
+                                 (String::sub s (load plain) i)
                                  attrs
                                  false
                                  link)
                           (inline! out
-                                   (subslice s (+ i 1) label-end)
+                                   (String::sub s (+ i 1) label-end)
                                    (| attrs ATTR-UNDERLINE)
                                    true
                                    (+ depth 1))
                           (emit! out " (" attrs false false)
                           (emit! out
-                                 (subslice s (+ label-end 2) (- (load p) 1))
+                                 (String::sub s (+ label-end 2) (- (load p) 1))
                                  0
                                  false
                                  true)
@@ -146,9 +146,9 @@
                      (> (at s (+ i (len delimiter))) 32))
                   (let [close (closing s delimiter (+ i (len delimiter)))]
                     (when (> close (+ i (len delimiter)))
-                      (emit! out (subslice s (load plain) i) attrs false link)
+                      (emit! out (String::sub s (load plain) i) attrs false link)
                       (inline! out
-                               (subslice s (+ i (len delimiter)) close)
+                               (String::sub s (+ i (len delimiter)) close)
                                (| attrs
                                   (cond (= (len delimiter) 2) ATTR-BOLD
                                         :else ATTR-ITALIC))
@@ -159,11 +159,11 @@
                 :else 0)
           (when (>= (load end) 0) (set! plain (load end)))
           (set! cursor (load next))))
-      (emit! out (subslice s (load plain) (len s)) attrs false link))
+      (emit! out (String::sub s (load plain) (len s)) attrs false link))
     0))
 
-(defn plain-text [(a (dyn Allocator)) (spans (slice Span))] (-> (slice u8))
-  (let [(mut parts) (ArrayList::new [(slice u8)] a)]
+(defn plain-text [(a (dyn Allocator)) (spans (slice Span))] (-> String)
+  (let [(mut parts) (ArrayList::new [String] a)]
     (for span (iter spans) (push! (mut parts) (.text span)))
     (concat a (slice parts))))
 
@@ -189,7 +189,7 @@
                 hi (if (< finish end) finish end)]
             (when (> hi lo)
               (emit! (mut row-spans)
-                     (subslice (.text span)
+                     (String::sub (.text span)
                                (- lo (load offset))
                                (- hi (load offset)))
                      (.attrs span)
@@ -206,9 +206,9 @@
 
 (defn rows! [(a (dyn Allocator))
              (out (ptr (ArrayList Row)))
-             (s (slice u8))
-             (prefix (slice u8))
-             (continuation (slice u8))
+             (s String)
+             (prefix String)
+             (continuation String)
              (width i64)
              (attrs i64)
              (code bool)] (-> i64)
@@ -235,15 +235,15 @@
   (AlignRight))
 
 ;;; A line can belong to a table only when it has an unescaped pipe.
-(defn piped? [(s (slice u8))] (-> bool)
+(defn piped? [(s String)] (-> bool)
   (>= (closing s "|" 0) 0))
 
 ;;; The cells of a table row: split at unescaped pipes, dropping one optional
 ;;; leading and one trailing pipe. `\|` is a literal pipe anywhere in a cell,
 ;;; code spans included, so it is unescaped before inline parsing.
-(defn cells [(a (dyn Allocator)) (line (slice u8))] (-> (ArrayList (slice u8)))
+(defn cells [(a (dyn Allocator)) (line String)] (-> (ArrayList String))
   (let [s (trim line)
-        (mut out) (ArrayList::new [(slice u8)] a)
+        (mut out) (ArrayList::new [String] a)
         (mut cell) (ArrayList::new [u8] a)
         (mut i) (if (= (at s 0) 124) 1 0)
         (mut ended) false]
@@ -256,7 +256,7 @@
                   (set! i (+ (load i) 2)))
               (= ch 124)
                 (do
-                  (push! (mut out) (trim (slice cell)))
+                  (push! (mut out) (trim (cast String (slice cell))))
                   (set! cell (ArrayList::new [u8] a))
                   (set! ended true)
                   (set! i (+ (load i) 1)))
@@ -265,12 +265,12 @@
                   (push! (mut cell) (get s (load i)))
                   (set! ended false)
                   (set! i (+ (load i) 1))))))
-    (when (not (load ended)) (push! (mut out) (trim (slice cell))))
+    (when (not (load ended)) (push! (mut out) (trim (cast String (slice cell)))))
     (load out)))
 
 ;;; Column alignments from a delimiter row such as `| :-- | :-: | --: |`, or
 ;;; None when the line is not a delimiter row.
-(defn alignments [(a (dyn Allocator)) (line (slice u8))]
+(defn alignments [(a (dyn Allocator)) (line String)]
   (-> (Option (ArrayList Align)))
   (block :parse
     (when (not (piped? line)) (return-from :parse (None)))
@@ -290,13 +290,13 @@
                        :else (AlignLeft)))))
       (if (= (len out) 0) (None) (Some (load out))))))
 
-(defn spaces [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn spaces [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (ArrayList::new [u8] a)]
     (for i (range 0 n) (push! (mut out) (: 32 u8)))
-    (slice out)))
+    (cast String (slice out))))
 
-(defn repeat-text [(a (dyn Allocator)) (s (slice u8)) (n i64)] (-> (slice u8))
-  (let [(mut parts) (ArrayList::new [(slice u8)] a)]
+(defn repeat-text [(a (dyn Allocator)) (s String) (n i64)] (-> String)
+  (let [(mut parts) (ArrayList::new [String] a)]
     (for i (range 0 n) (push! (mut parts) s))
     (concat a (slice parts))))
 
@@ -315,10 +315,10 @@
 (defn rule! [(a (dyn Allocator))
              (out (ptr (ArrayList Row)))
              (widths (slice i64))
-             (left (slice u8))
-             (mid (slice u8))
-             (right (slice u8))] (-> i64)
-  (let [(mut parts) (ArrayList::new [(slice u8)] a)
+             (left String)
+             (mid String)
+             (right String)] (-> i64)
+  (let [(mut parts) (ArrayList::new [String] a)
         (mut spans) (ArrayList::new [Span] a)]
     (push! (mut parts) left)
     (for j (range 0 (len widths))
@@ -407,9 +407,9 @@
 ;;; rows are ruled apart so their lines stay attributable.
 (defn table! [(a (dyn Allocator))
               (out (ptr (ArrayList Row)))
-              (header (slice (slice u8)))
+              (header (slice String))
               (aligns (slice Align))
-              (body (slice (ArrayList (slice u8))))
+              (body (slice (ArrayList String)))
               (width i64)] (-> i64)
   (let [n (len aligns)
         (mut grid) (ArrayList::new [(slice (slice Span))] a)
@@ -447,7 +447,7 @@
       (rule! a out widths "└" "┴" "┘")))
   0)
 
-(defn render [(a (dyn Allocator)) (text (slice u8)) (width i64)]
+(defn render [(a (dyn Allocator)) (text String) (width i64)]
   (-> (ArrayList Row))
   (let [(mut out) (ArrayList::new [Row] a)
         (mut pos) 0
@@ -476,7 +476,7 @@
                       (rows! a (mut out) "" "└ " "  " width 0 true))
                     (rows! a (mut out) raw "  " "  " width 0 true))
               table
-                (let [(mut body) (ArrayList::new [(ArrayList (slice u8))] a)]
+                (let [(mut body) (ArrayList::new [(ArrayList String)] a)]
                   ;; The table runs until a blank line or a line without a pipe.
                   (set! next (.next (md/line-at text (.next l))))
                   (loop (when (>= (load next) (len text)) (break))
@@ -502,7 +502,7 @@
                         (do
                           (set! fence f)
                           (set! fenced true)
-                          (let [info (trim (subslice s (.count f) (len s)))]
+                          (let [info (trim (String::sub s (.count f) (len s)))]
                             (rows! a (mut out) info "┌ " "  " width 0 true))))
                   (_ (match (md/atx-heading raw)
                        (Some [h]
@@ -543,27 +543,27 @@
                                   prefix
                                     (cond task
                                             (concat a
-                                                    [(subslice raw 0 indent)
+                                                    [(String::sub raw 0 indent)
                                                      (if (= (at s 3) 32)
                                                          "☐ "
                                                          "☑ ")])
                                           bullet
                                             (concat a
-                                                    [(subslice raw 0 indent)
+                                                    [(String::sub raw 0 indent)
                                                      "• "])
                                           quote "│ "
                                           ordered
-                                            (subslice raw
+                                            (String::sub raw
                                                       0
                                                       (+ indent
                                                          (+ (load digits) 2)))
                                           :else "")
                                   body
-                                    (cond task (subslice s 6 (len s))
-                                          bullet (subslice s 2 (len s))
-                                          quote (trim (subslice s 1 (len s)))
+                                    (cond task (String::sub s 6 (len s))
+                                          bullet (String::sub s 2 (len s))
+                                          quote (trim (String::sub s 1 (len s)))
                                           ordered
-                                            (subslice s
+                                            (String::sub s
                                                       (+ (load digits) 2)
                                                       (len s))
                                           :else raw)
@@ -574,7 +574,7 @@
                                      (mut out)
                                      body
                                      prefix
-                                     (if quote "│ " (slice pad))
+                                     (if quote "│ " (cast String (slice pad)))
                                      width
                                      0
                                      false))))))))

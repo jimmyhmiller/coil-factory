@@ -25,7 +25,7 @@
           (< b 0xF5) 4
           :else 0)))
 
-(defn utf8--cont? [(bytes (slice u8)) (at i64)] (-> bool)
+(defn utf8--cont? [(bytes String) (at i64)] (-> bool)
   (and (< at (len bytes))
        (= (& (cast i64 (get bytes at)) 0xC0) 0x80)))
 
@@ -37,7 +37,7 @@
 
 ;;; Decode the scalar starting at byte `at`. Rejects overlong forms, surrogates,
 ;;; values above U+10FFFF and truncated sequences. `at` must be inside `bytes`.
-(defn utf8-decode [(bytes (slice u8)) (at i64)] (-> Utf8Decoded)
+(defn utf8-decode [(bytes String) (at i64)] (-> Utf8Decoded)
   (when (or (< at 0) (>= at (len bytes)))
     (fatal "utf8-decode: offset outside the byte slice"))
   (let [lead (cast i64 (get bytes at))
@@ -157,7 +157,7 @@
     n))
 
 ;;; End offset of the longest well-formed UTF-8 run starting at `at`.
-(defn utf8-valid-run-end [(bytes (slice u8)) (at i64)] (-> i64)
+(defn utf8-valid-run-end [(bytes String) (at i64)] (-> i64)
   (let [(mut i) at
         n (len bytes)]
     (loop (if (>= (load i) n)
@@ -210,9 +210,9 @@
 
 ;;; Iterator over the grapheme clusters of arbitrary bytes. Well-formed UTF-8 is
 ;;; segmented per UAX #29; each malformed byte becomes its own U+FFFD cluster.
-(defstruct ClusterIter [(text (slice u8)) (offset i64) (valid-end i64)])
+(defstruct ClusterIter [(text String) (offset i64) (valid-end i64)])
 
-(defn clusters [(text (slice u8))] (-> ClusterIter)
+(defn clusters [(text String)] (-> ClusterIter)
   (ClusterIter
     :text text
     :offset 0
@@ -223,7 +223,7 @@
 
 ;;; Width of a multi-scalar cluster: that of its base, widened to 2 by an emoji
 ;;; presentation selector (U+FE0F) or a regional-indicator pair (a flag).
-(defn width--cluster-width [(text (slice u8)) (start i64) (end i64) (base i64)]
+(defn width--cluster-width [(text String) (start i64) (end i64) (base i64)]
   (-> i64)
   (let [base-width (rune-width base)]
     (if (or (= base-width 2) (rune-control? base))
@@ -276,9 +276,9 @@
                                   :rune REPLACEMENT-RUNE
                                   :single true)))
                         (let [view
-                                (StringView::unchecked (subslice text
+                                (StringView::unchecked (cast (slice u8) (String::sub text
                                                                  0
-                                                                 (.valid-end it)))
+                                                                 (.valid-end it))))
                               end (grapheme-next-offset view start)
                               first (utf8-decode text start)
                               single (= (+ start (.len first)) end)]
@@ -297,7 +297,7 @@
                                   :single single))))))))))
 
 ;;; Display width in terminal cells of UTF-8 text (grapheme aware).
-(defn text-width [(text (slice u8))] (-> i64)
+(defn text-width [(text String)] (-> i64)
   (let [(mut it) (clusters text)
         (mut total) 0]
     (loop (match (cluster-next! (mut it))
@@ -309,7 +309,7 @@
 (defstruct WidthPrefix [(bytes i64) (width i64)])
 
 ;;; The longest whole-cluster prefix of `text` whose width is at most `max-width`.
-(defn prefix-within-width [(text (slice u8)) (max-width i64)] (-> WidthPrefix)
+(defn prefix-within-width [(text String) (max-width i64)] (-> WidthPrefix)
   (let [(mut it) (clusters text)
         (mut bytes) 0
         (mut width) 0]
@@ -330,25 +330,25 @@
 ;;; added and is allocated from `a` otherwise, so pass a per-frame scratch
 ;;; allocator. A negative `max-width` is treated as 0.
 (defn truncate-to-width [(a (dyn Allocator))
-                         (text (slice u8))
+                         (text String)
                          (max-width i64)
-                         (ellipsis bool)] (-> (slice u8))
+                         (ellipsis bool)] (-> String)
   (let [limit (if (< max-width 0) 0 max-width)]
     (if (<= (text-width text) limit)
         text
         (if (or (not ellipsis) (< limit 1))
             (let [keep (prefix-within-width text limit)]
-              (subslice text 0 (.bytes keep)))
+              (String::sub text 0 (.bytes keep)))
             (let [keep (prefix-within-width text (- limit 1))
                   (mut out) (ArrayList::new [u8] a)]
               (extend! (mut out) (data text) (.bytes keep))
               (extend! (mut out) (data ELLIPSIS) (len ELLIPSIS))
-              (into-slice (mut out)))))))
+              (cast String (into-slice (mut out))))))))
 
 ;;; `text` truncated (with "…") and then right-padded with spaces to exactly
 ;;; `width` cells. Allocated from `a` whenever padding or an ellipsis is needed.
-(defn pad-to-width [(a (dyn Allocator)) (text (slice u8)) (width i64)]
-  (-> (slice u8))
+(defn pad-to-width [(a (dyn Allocator)) (text String) (width i64)]
+  (-> String)
   (let [cut (truncate-to-width a text width true)
         w (text-width cut)]
     (if (>= w width)
@@ -359,11 +359,11 @@
           (loop (if (>= (load i) width)
                     (break)
                     (do (push! (mut out) (cast u8 32)) (set! i (+ (load i) 1)))))
-          (into-slice (mut out))))))
+          (cast String (into-slice (mut out)))))))
 
 ;;; Like `pad-to-width`, but pads on the left (right-aligned text).
-(defn pad-left-to-width [(a (dyn Allocator)) (text (slice u8)) (width i64)]
-  (-> (slice u8))
+(defn pad-left-to-width [(a (dyn Allocator)) (text String) (width i64)]
+  (-> String)
   (let [cut (truncate-to-width a text width true)
         w (text-width cut)]
     (if (>= w width)
@@ -374,4 +374,4 @@
                     (break)
                     (do (push! (mut out) (cast u8 32)) (set! i (+ (load i) 1)))))
           (extend! (mut out) (data cut) (len cut))
-          (into-slice (mut out))))))
+          (cast String (into-slice (mut out)))))))

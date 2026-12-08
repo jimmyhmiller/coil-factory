@@ -424,12 +424,12 @@
 ;;; The grapheme bytes of a cell (encoded from `rune` into `scratch` when it is a
 ;;; single scalar). `scratch` must hold 4 bytes and outlive the result.
 (defn cell-bytes [(c (ptr Canvas)) (cell (ptr Cell)) (scratch (ptr u8))]
-  (-> (slice u8))
+  (-> String)
   (if (> (.ext-len cell) 0)
-      (slice::new [u8]
+      (cast String (slice::new [u8]
                   (index (.data (.pool c)) (.ext-off cell))
-                  (.ext-len cell))
-      (slice::new [u8] scratch (utf8-encode-into scratch (.rune cell)))))
+                  (.ext-len cell)))
+      (cast String (slice::new [u8] scratch (utf8-encode-into scratch (.rune cell))))))
 
 ;;; Show the terminal cursor at (x, y) after the frame is drawn.
 (defn canvas-set-cursor! [(c (ptr Canvas)) (x i64) (y i64)] (-> i64)
@@ -469,7 +469,7 @@
 (defn canvas--put-cluster! [(c (ptr Canvas))
                             (x i64)
                             (y i64)
-                            (text (slice u8))
+                            (text String)
                             (start i64)
                             (end i64)
                             (rune i64)
@@ -502,7 +502,7 @@
 (defn canvas--append-to-cell! [(c (ptr Canvas))
                                (x i64)
                                (y i64)
-                               (bytes (slice u8))] (-> i64)
+                               (bytes String)] (-> i64)
   (let [cell (canvas-cell c x y)
         (mut scratch) (zeroed (array u8 4))
         old (cell-bytes c cell (index scratch 0))
@@ -522,7 +522,7 @@
                           (clip Rect)
                           (x i64)
                           (y i64)
-                          (text (slice u8))
+                          (text String)
                           (style Style)
                           (ellipsis bool)] (-> i64)
   (let [area (rect-intersect clip (canvas-rect c))]
@@ -550,7 +550,7 @@
                                   (canvas--append-to-cell! c
                                                            (load last-x)
                                                            y
-                                                           (subslice text
+                                                           (String::sub text
                                                                      start
                                                                      end)))
                               (> (+ (load col) w) stop) (break)
@@ -599,7 +599,7 @@
                  (clip Rect)
                  (x i64)
                  (y i64)
-                 (text (slice u8))
+                 (text String)
                  (style Style)] (-> i64)
   (canvas--draw-text! c clip x y text style false))
 
@@ -609,7 +609,7 @@
                           (clip Rect)
                           (x i64)
                           (y i64)
-                          (text (slice u8))
+                          (text String)
                           (style Style)] (-> i64)
   (canvas--draw-text! c clip x y text style true))
 
@@ -735,9 +735,9 @@
 (defstruct BoxOpts
   [(border BorderKind)
    (style Style)
-   (title (slice u8))
+   (title String)
    (title-style Style)
-   (footer (slice u8))
+   (footer String)
    (footer-style Style)])
 
 ;;; Box options with no title or footer.
@@ -752,7 +752,7 @@
 
 (defn box-titled [(border BorderKind)
                   (style Style)
-                  (title (slice u8))
+                  (title String)
                   (title-style Style)] (-> BoxOpts)
   (BoxOpts
     :border border
@@ -812,7 +812,7 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Rendering
-(defn out--str! [(out (mut (ArrayList u8))) (s (slice u8))] (-> i64)
+(defn out--str! [(out (mut (ArrayList u8))) (s String)] (-> i64)
   (extend! (mut out) (data s) (len s))
   0)
 
@@ -1202,7 +1202,7 @@
 
 ;;; The canvas as plain text: one line per row, right-trimmed, each ending in
 ;;; "\n", with no escape sequences. Allocated from `a`. For snapshot tests.
-(defn render-plain [(a (dyn Allocator)) (c (ptr Canvas))] (-> (slice u8))
+(defn render-plain [(a (dyn Allocator)) (c (ptr Canvas))] (-> String)
   (let [(mut out) (ArrayList::new [u8] a)
         (mut scratch) (zeroed (array u8 4))
         (mut y) 0]
@@ -1225,7 +1225,7 @@
                       (if (> (load keep) line-start) (load keep) line-start))
                 (out--byte! (mut out) 10)
                 (set! y (+ (load y) 1)))))
-    (into-slice (mut out))))
+    (cast String (into-slice (mut out)))))
 
 ;;; Record that the screen now shows `next`: copy it into `prev` and mark `prev`
 ;;; valid. Call after the bytes from `render-diff!` have been written.

@@ -27,17 +27,17 @@
 ;;; A display line: a gutter, the text, and an optional suffix, each in its
 ;;; own tone.
 (defstruct Line
-  [(gutter (slice u8))
+  [(gutter String)
    (gutter-tone Tone)
-   (text (slice u8))
+   (text String)
    (tone Tone)
-   (suffix (slice u8))
+   (suffix String)
    (suffix-tone Tone)
    (rich (slice markdown/Span))])
 
-(defn line [(gutter (slice u8))
+(defn line [(gutter String)
             (gutter-tone Tone)
-            (text (slice u8))
+            (text String)
             (tone Tone)] (-> Line)
   (Line
     :gutter gutter
@@ -130,15 +130,15 @@
 ;;; `result` the ✓/✗ summary and `output` the tool's output.
 (defstruct ChatItem
   [(kind ItemKind)
-   (from (slice u8))
-   (text (slice u8))
+   (from String)
+   (text String)
    (tone Tone)
-   (result (slice u8))
+   (result String)
    (result-tone Tone)
-   (output (slice u8))
-   (call (slice u8))])
+   (output String)
+   (call String)])
 
-(defn item [(kind ItemKind) (from (slice u8)) (text (slice u8)) (tone Tone)]
+(defn item [(kind ItemKind) (from String) (text String) (tone Tone)]
   (-> ChatItem)
   (ChatItem
     :kind kind
@@ -151,12 +151,12 @@
     :call ""))
 
 ;;; An operator message sent from this dashboard or not yet read by the agent.
-(defstruct PendingSend [(ref i64) (text (slice u8)) (sent-t i64)])
+(defstruct PendingSend [(ref i64) (text String) (sent-t i64)])
 
 (defstruct Chat
   [(allocator (dyn Allocator))
-   (run (slice u8))
-   (agent (slice u8))
+   (run String)
+   (agent String)
    (transcript Snap)
    (overlay-arenas Arenas)
    (overlay (ArrayList ChatItem))
@@ -209,17 +209,17 @@
               (do
                 (free [u8]
                       (.allocator chat)
-                      (.text (elem (field chat local) (load i))))
+                      (cast (slice u8) (.text (elem (field chat local) (load i)))))
                 (set! i (+ (load i) 1))))))
   (clear! (mut (.local chat)))
   0)
 
 ;;; Point the chat at `run`/`agent`, forgetting everything shown before.
-(defn chat-open! [(chat (ptr Chat)) (run (slice u8)) (agent (slice u8))]
+(defn chat-open! [(chat (ptr Chat)) (run String) (agent String)]
   (-> i64)
   (let [a (.allocator chat)]
-    (when (> (len (.run chat)) 0) (free [u8] a (.run chat)))
-    (when (> (len (.agent chat)) 0) (free [u8] a (.agent chat)))
+    (when (> (len (.run chat)) 0) (free [u8] a (cast (slice u8) (.run chat))))
+    (when (> (len (.agent chat)) 0) (free [u8] a (cast (slice u8) (.agent chat))))
     (set! (.run chat) (copy-bytes a run))
     (set! (.agent chat) (copy-bytes a agent))
     (snap-reset! (field chat transcript))
@@ -278,7 +278,7 @@
   (push! (mut (.overlay chat)) it)
   (chat-bump! chat))
 
-(defn chat--checkpoint-kind? [(kind (slice u8))] (-> bool)
+(defn chat--checkpoint-kind? [(kind String)] (-> bool)
   (or (= kind "agent.turn")
       (= kind "station.finished")
       (= kind "conversation.finished")))
@@ -418,7 +418,7 @@
                                            (ToneWarning)))
               :else 0))))
 
-(defn tool-result-text-for [(a (dyn Allocator)) (record JVal)] (-> (slice u8))
+(defn tool-result-text-for [(a (dyn Allocator)) (record JVal)] (-> String)
   (let [ms (ji record "ms")
         took (fmt-ms a ms)]
     (concat a [(if (jb record "ok") "✓ " "✗ ") took])))
@@ -466,7 +466,7 @@
 ;; Pending operator messages
 
 ;;; Remember a message this dashboard just sent (journal offset `ref`).
-(defn chat-add-local! [(chat (ptr Chat)) (ref i64) (text (slice u8)) (t i64)]
+(defn chat-add-local! [(chat (ptr Chat)) (ref i64) (text String) (t i64)]
   (-> i64)
   (push! (mut (.local chat))
          (PendingSend
@@ -503,7 +503,7 @@
                 (let [p (elem (field chat local) (load k))]
                   (if (> folded (.ref p))
                       (do
-                        (free [u8] (.allocator chat) (.text p))
+                        (free [u8] (.allocator chat) (cast (slice u8) (.text p)))
                         ;; Remove by moving the last entry here.
                         (let [last (- (len (.local chat)) 1)]
                           (set! p (get (.local chat) last))
@@ -533,8 +533,8 @@
    (lines (ptr (ArrayList Line)))
    (width i64)
    (details bool)
-   (agent (slice u8))
-   (speaker (slice u8))])
+   (agent String)
+   (speaker String)])
 
 (defn b--push! [(b (ptr Builder)) (l Line)] (-> i64)
   (push! (.lines b) l)
@@ -547,8 +547,8 @@
 
 ;;; A speaker label, emitted when the speaker changes.
 (defn b--speaker! [(b (ptr Builder))
-                   (who (slice u8))
-                   (label (slice u8))
+                   (who String)
+                   (label String)
                    (tone Tone)] (-> i64)
   (when (not (= who (.speaker b)))
     (b--blank! b)
@@ -559,8 +559,8 @@
 ;;; `text` wrapped under a gutter; at most `max-lines` rows unless details are on
 ;;; (0 = unlimited), with a note about what was folded.
 (defn b--body! [(b (ptr Builder))
-                (text (slice u8))
-                (gutter (slice u8))
+                (text String)
+                (gutter String)
                 (gutter-tone Tone)
                 (tone Tone)
                 (max-lines i64)] (-> i64)
@@ -593,7 +593,7 @@
     0))
 
 ;;; The sender of a delivered message: the NAME of a leading "[NAME] ", or "".
-(defn b--sender [(text (slice u8))] (-> (slice u8))
+(defn b--sender [(text String)] (-> String)
   (if (and (> (len text) 2) (= (cast i64 (get text 0)) #\[))
       (let [(mut i) 1
             (mut end) -1]
@@ -606,11 +606,11 @@
         (if (and (> (load end) 1)
                  (< (+ (load end) 1) (len text))
                  (= (cast i64 (get text (+ (load end) 1))) 32))
-            (subslice text 1 (load end))
+            (String::sub text 1 (load end))
             ""))
       ""))
 
-(defn b--user! [(b (ptr Builder)) (from (slice u8)) (text (slice u8))] (-> i64)
+(defn b--user! [(b (ptr Builder)) (from String) (text String)] (-> i64)
   (cond (= from "operator")
           (do
             (b--speaker! b "you" "you" (ToneAccentAlt))
@@ -631,13 +631,13 @@
 (defn b--agent! [(b (ptr Builder))] (-> i64)
   (b--speaker! b "agent" (.agent b) (ToneAccent)))
 
-(defn b--thought! [(b (ptr Builder)) (text (slice u8))] (-> i64)
+(defn b--thought! [(b (ptr Builder)) (text String)] (-> i64)
   (when (> (len (trim text)) 0)
     (b--agent! b)
     (b--body! b text "┊ " (ToneSubtle) (ToneThought) 2))
   0)
 
-(defn b--said! [(b (ptr Builder)) (text (slice u8))] (-> i64)
+(defn b--said! [(b (ptr Builder)) (text String)] (-> i64)
   (when (> (len (trim text)) 0)
     (b--agent! b)
     (for row (iter (markdown/render (.a b) text (- (.width b) 2)))
@@ -651,10 +651,10 @@
   0)
 
 (defn b--tool! [(b (ptr Builder))
-                (text (slice u8))
-                (result (slice u8))
+                (text String)
+                (result String)
                 (result-tone Tone)
-                (output (slice u8))] (-> i64)
+                (output String)] (-> i64)
   (b--agent! b)
   (b--push! b
             (Line
@@ -671,8 +671,8 @@
   0)
 
 (defn b--event! [(b (ptr Builder))
-                 (glyph (slice u8))
-                 (text (slice u8))
+                 (glyph String)
+                 (text String)
                  (tone Tone)] (-> i64)
   (b--blank! b)
   (b--push! b (line (concat (.a b) [glyph " "]) tone text tone))
@@ -680,8 +680,8 @@
   0)
 
 ;;; The result of a transcript tool call: the matching `tool` message.
-(defn b--tool-output [(messages JVal) (from i64) (id (slice u8))]
-  (-> (slice u8))
+(defn b--tool-output [(messages JVal) (from i64) (id String)]
+  (-> String)
   (let [(mut i) from
         (mut out) ""]
     (loop (if (>= (load i) (jv-len messages))
@@ -705,7 +705,7 @@
                           (b--user! b
                                     from
                                     (if (> (len from) 0)
-                                        (subslice content
+                                        (String::sub content
                                                   (+ (len from) 3)
                                                   (len content))
                                         content)))
@@ -764,7 +764,7 @@
                 (set! i (+ (load i) 1)))))
     0))
 
-(defn b--pending! [(b (ptr Builder)) (p (ptr PendingSend)) (label (slice u8))]
+(defn b--pending! [(b (ptr Builder)) (p (ptr PendingSend)) (label String)]
   (-> i64)
   (b--speaker! b label label (ToneSubtle))
   (b--body! b (.text p) "│ " (ToneSubtle) (ToneMuted) 0))

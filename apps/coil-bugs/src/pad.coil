@@ -19,7 +19,7 @@
 (defstruct Slot [(cell Cell) (live bool)])
 
 ;;; A cell's text: a markdown, callout or code cell's source, else its JSON.
-(defn cell-text [(a (dyn Allocator)) (cell JVal)] (-> (slice u8))
+(defn cell-text [(a (dyn Allocator)) (cell JVal)] (-> String)
   (let [kind (jv-string-or (jv-get cell "type") "")]
     (match (jv-get cell "source")
       (JStr [source] (if (or (= kind "markdown") (= kind "callout") (= kind "code"))
@@ -27,7 +27,7 @@
                          (jv-encode a cell)))
       (_ (jv-encode a cell)))))
 
-(defn live-index [(slots (ptr (ArrayList Slot))) (id (slice u8))] (-> i64)
+(defn live-index [(slots (ptr (ArrayList Slot))) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (loop (cond (>= (load i) (len (load slots))) (break)
@@ -37,14 +37,14 @@
                 :else (set! i (+ (load i) 1))))
     (load found)))
 
-(defn record-int [(record JVal) (key (slice u8))] (-> (Option i64))
+(defn record-int [(record JVal) (key String)] (-> (Option i64))
   (match (jv-get record key)
     (JInt [n] (Some n))
     (JFloat [f] (Some (cast i64 f)))
     (_ (None))))
 
 ;;; The live cells of the notebook journal `text`, in first-written order.
-(defn fold-cells [(a (dyn Allocator)) (text (slice u8)) (path (slice u8))] (-> (Result (ArrayList Cell) (slice u8)))
+(defn fold-cells [(a (dyn Allocator)) (text String) (path String)] (-> (Result (ArrayList Cell) (slice u8)))
   (block :fold
          (let [(mut slots) (ArrayList::new [Slot] a)
                (mut number) 0]
@@ -54,19 +54,19 @@
                (let [where (join a [path ":" (int-text a (load number))])
                      record (match (jv-parse a line)
                               (Some [r] r)
-                              (None [] (return-from :fold (Err (join a [where ": not a JSON record"])))))
+                              (None [] (return-from :fold (Err (cast (slice u8) (join a [where ": not a JSON record"]))))))
                      op (jv-string-or (jv-get record "op") "")
                      id (jv-string-or (jv-get record "id") "")]
                  (cond (= op "update")
                          (let [cell (jv-get record "cell")
                                ts (match (record-int record "ts")
                                     (Some [t] t)
-                                    (None [] (return-from :fold (Err (join a [where ": an update without ts"])))))
+                                    (None [] (return-from :fold (Err (cast (slice u8) (join a [where ": an update without ts"]))))))
                                value (Cell :id (copy-bytes a id) :ts ts
                                            :kind (copy-bytes a (jv-string-or (jv-get cell "type") ""))
                                            :source (cell-text a cell))
                                at (live-index (mut slots) id)]
-                           (when (= (len id) 0) (return-from :fold (Err (join a [where ": an update without an id"]))))
+                           (when (= (len id) 0) (return-from :fold (Err (cast (slice u8) (join a [where ": an update without an id"])))))
                            (if (>= at 0)
                                (set! (.cell (elem (mut slots) at)) value)
                                (push! (mut slots) (Slot :cell value :live true)))
@@ -77,7 +77,7 @@
                            0)
                        (= op "clear")
                          (do (for-each-slot-dead! (mut slots)) 0)
-                       :else (return-from :fold (Err (join a [where ": unknown pad record \"" op "\""])))))
+                       :else (return-from :fold (Err (cast (slice u8) (join a [where ": unknown pad record \"" op "\""]))))))
                0))
            (let [(mut cells) (ArrayList::new [Cell] a)]
              (for slot (iter slots)
@@ -93,7 +93,7 @@
     0))
 
 ;;; The live cells of the notebook journal at `path`.
-(defn live-cells [(a (dyn Allocator)) (path (slice u8))] (-> (Result (ArrayList Cell) (slice u8)))
+(defn live-cells [(a (dyn Allocator)) (path String)] (-> (Result (ArrayList Cell) (slice u8)))
   (match (read-required a path)
     (Err [why] (Err why))
-    (Ok [text] (fold-cells a text path))))
+    (Ok [text] (fold-cells a (cast String text) path))))

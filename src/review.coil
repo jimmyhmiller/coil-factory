@@ -21,7 +21,7 @@
 ;;; reviews over its finished work, and the station passes only when every
 ;;; one of them approves (`run-reviews!`).
 
-(defn text-join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn text-join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -29,7 +29,7 @@
 ;;; Who an asked agent is: its name, and what it runs on. A reviewer is one;
 ;;; so is a station's summarizer.
 (defstruct AgentRole
-  [(name (slice u8)) (harness (slice u8)) (model (slice u8)) (tools (slice u8))])
+  [(name String) (harness String) (model String) (tools String)])
 
 (defn reviewer-role [(spec (ptr ReviewerSpec))] (-> AgentRole)
   (AgentRole
@@ -45,16 +45,16 @@
    (config (ptr SiteConfig))
    (role AgentRole)
    (stopping (ptr i64))
-   (workspace (slice u8))
-   (run-dir (slice u8))
-   (agent (slice u8))
-   (system (slice u8))
-   (context (slice u8))
+   (workspace String)
+   (run-dir String)
+   (agent String)
+   (system String)
+   (context String)
    (done i64)
    (cancelled bool)
-   (reply (slice u8))
-   (failure (slice u8))
-   (label (slice u8))
+   (reply String)
+   (failure String)
+   (label String)
    (input-tokens i64)
    (output-tokens i64)])
 
@@ -145,15 +145,15 @@
 ;;; gave no verdict (it could not start, its model failed, its reply was not
 ;;; one of its verdicts); a failed review never counts as an approval.
 (defstruct ReviewOutcome
-  [(reviewer (slice u8))
-   (label (slice u8))
-   (verdict (slice u8))
+  [(reviewer String)
+   (label String)
+   (verdict String)
    ;;; ok | warn | alert, from the reviewer's declared verdicts.
-   (level (slice u8))
+   (level String)
    (confidence f64)
-   (reason (slice u8))
-   (advice (slice u8))
-   (failure (slice u8))
+   (reason String)
+   (advice String)
+   (failure String)
    (input-tokens i64)
    (output-tokens i64)])
 
@@ -164,7 +164,7 @@
 ;;; The instructions a reviewer judges a station's finished work under: its
 ;;; own instructions and reply format, and what its verdict does.
 (defn station-review-system-prompt [(a (dyn Allocator))
-                                    (spec (ptr ReviewerSpec))] (-> (slice u8))
+                                    (spec (ptr ReviewerSpec))] (-> String)
   (text-join a
              ["You are reviewing the finished work of one station of a software factory before it is accepted. "
               "The station has called `finish` and its gate passed. Your verdict decides what happens next: "
@@ -178,17 +178,17 @@
 ;;; What a reviewer of a station's finished work is shown.
 (defn station-review-context [(a (dyn Allocator))
                               (spec (ptr ReviewerSpec))
-                              (brief (slice u8))
-                              (context (slice u8))
-                              (station (slice u8))
-                              (instructions (slice u8))
-                              (summary (slice u8))
-                              (gate (slice u8))
-                              (gate-output (slice u8))
-                              (base (slice u8))
-                              (diff (slice u8))
-                              (workspace (slice u8))
-                              (round i64)] (-> (slice u8))
+                              (brief String)
+                              (context String)
+                              (station String)
+                              (instructions String)
+                              (summary String)
+                              (gate String)
+                              (gate-output String)
+                              (base String)
+                              (diff String)
+                              (workspace String)
+                              (round i64)] (-> String)
   (let [(mut r) (StrBuf::new a)]
     (push-i64! (mut r) round)
     (text-join a
@@ -231,11 +231,11 @@
                (config (ptr SiteConfig))
                (role AgentRole)
                (stopping (ptr i64))
-               (workspace (slice u8))
-               (run-dir (slice u8))
-               (agent (slice u8))
-               (system (slice u8))
-               (context (slice u8))] (-> (ptr ReviewJob))
+               (workspace String)
+               (run-dir String)
+               (agent String)
+               (system String)
+               (context String)] (-> (ptr ReviewJob))
   (let [arena (box! stable scratch/ScratchArena (zeroed scratch/ScratchArena))]
     (scratch/ScratchArena::init arena stable)
     (let [ja (allocator arena)]
@@ -267,10 +267,10 @@
 ;;; What one asked agent replied, copied out of its job. `failure` is set
 ;;; when there is no reply (it could not start, or its model failed).
 (defstruct AgentAnswer
-  [(name (slice u8))
-   (label (slice u8))
-   (reply (slice u8))
-   (failure (slice u8))
+  [(name String)
+   (label String)
+   (reply String)
+   (failure String)
    (input-tokens i64)
    (output-tokens i64)])
 
@@ -284,11 +284,11 @@
 (defn ask-agents! [(a (dyn Allocator))
                    (config (ptr SiteConfig))
                    (roles (slice AgentRole))
-                   (systems (slice (slice u8)))
-                   (contexts (slice (slice u8)))
-                   (workspace (slice u8))
-                   (run-dir (slice u8))
-                   (agent (slice u8))
+                   (systems (slice String))
+                   (contexts (slice String))
+                   (workspace String)
+                   (run-dir String)
+                   (agent String)
                    (control (dyn AgentControl))] (-> AgentsAsked)
   (let [stopping (box! a i64 0)
         (mut jobs) (ArrayList::new [(ptr ReviewJob)] a)
@@ -400,11 +400,11 @@
 (defn run-reviews! [(a (dyn Allocator))
                     (config (ptr SiteConfig))
                     (specs (slice (ptr ReviewerSpec)))
-                    (systems (slice (slice u8)))
-                    (contexts (slice (slice u8)))
-                    (workspace (slice u8))
-                    (run-dir (slice u8))
-                    (agent (slice u8))
+                    (systems (slice String))
+                    (contexts (slice String))
+                    (workspace String)
+                    (run-dir String)
+                    (agent String)
                     (control (dyn AgentControl))] (-> ReviewsResult)
   (let [(mut roles) (ArrayList::new [AgentRole] a)]
     (for spec (iter specs) (push! (mut roles) (reviewer-role spec)))

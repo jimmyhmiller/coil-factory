@@ -16,7 +16,7 @@
     (Pipe :read (load (index fds 0)) :write (load (index fds 1)))))
 
 ;; A readable descriptor that yields `text` and then end of input.
-(defn input-fd [(text (slice u8))] (-> i32)
+(defn input-fd [(text String)] (-> i32)
   (let [p (pipe-new)]
     (when (> (len text) 0)
       (assert-eq (cast i64
@@ -28,14 +28,14 @@
     (os/close (.write p))
     (.read p)))
 
-(defn captured [(a (dyn Allocator)) (output Pipe)] (-> (slice u8))
+(defn captured [(a (dyn Allocator)) (output Pipe)] (-> String)
   (os/close (.write output))
   (try (let [bytes
                (try-or! (read-fd-all a (.read output)) (do (assert false) ""))]
-         bytes)))
+         (cast String bytes))))
 
-(defn text-of [(result (Result (slice u8) PromptError))] (-> (slice u8))
-  (try (let [text (try-or! result "<error>")] text)))
+(defn text-of [(result (Result (slice u8) PromptError))] (-> String)
+  (try (let [text (try-or! result "<error>")] (cast String text))))
 
 (defn eof? [(result (Result (slice u8) PromptError))] (-> bool)
   (match result
@@ -176,7 +176,7 @@
            (try (let [bytes
                         (try-or! (read-fd-all a (input-fd "abc\ndef"))
                                  (assert false))]
-                  (assert-eq bytes "abc\ndef")))
+                  (assert-eq (cast String bytes) "abc\ndef")))
            (try (let [bytes
                         (try-or! (read-fd-all a (input-fd "")) (assert false))]
                   (assert-eq (len bytes) 0)))))

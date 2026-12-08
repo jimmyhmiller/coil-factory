@@ -17,19 +17,19 @@
 ;;; Native Coil adapter for Claude Code's stream-json CLI protocol. The caller
 ;;; supplies a tool allowlist and, where needed, an OS sandbox launcher.
 (defstruct ClaudeOptions
-  [(program (slice u8))
-   (launcher (slice (slice u8)))
-   (workdir (slice u8))
-   (model (slice u8))
-   (tools (slice u8))
+  [(program String)
+   (launcher (slice String))
+   (workdir String)
+   (model String)
+   (tools String)
    (mcp JVal)
-   (ready-file (slice u8))
-   (stop-tool (slice u8))
-   (stop-tool-as (slice u8))
+   (ready-file String)
+   (stop-tool String)
+   (stop-tool-as String)
    ;;; While this file exists a tool call is waiting on a person (a question
    ;;; the agent asked), so the silence is not a stall and the idle timeout
    ;;; does not apply. Cleared when each invocation starts; "" for none.
-   (wait-file (slice u8))
+   (wait-file String)
    (idle-timeout-ms i64)])
 
 (defstruct ClaudeHarness
@@ -37,10 +37,10 @@
    (options ClaudeOptions)
    (observer (dyn AgentObserver))
    (control (dyn AgentControl))
-   (session (slice u8))
-   (system (slice u8))
-   (context (slice u8))
-   (pending (ArrayList (slice u8)))
+   (session String)
+   (system String)
+   (context String)
+   (pending (ArrayList String))
    (inbound (ArrayList Inbound))
    (messages JVal)
    (turns i64)])
@@ -57,12 +57,12 @@
     :session ""
     :system ""
     :context ""
-    :pending (ArrayList::new [(slice u8)] a)
+    :pending (ArrayList::new [String] a)
     :inbound (ArrayList::new [Inbound] a)
     :messages (jv-array a)
     :turns 0))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -70,7 +70,7 @@
 (defn now-ms [] (-> i64)
   (match (time/monotonic-now-ms) (Ok [n] n) (Err [_] 0)))
 
-(defn mirror-text! [(h (ptr ClaudeHarness)) (role (slice u8)) (text (slice u8))]
+(defn mirror-text! [(h (ptr ClaudeHarness)) (role String) (text String)]
   (-> i64)
   (jv-push! (.messages h)
             (chat-message (.allocator h) role (copy-bytes (.allocator h) text))))
@@ -80,12 +80,12 @@
 ;;; instructions. Safe mode cannot be used: it disables even explicit MCP.
 ;;; dontAsk refuses tools outside the allowlist without permission prompts.
 (defn claude-argv [(a (dyn Allocator)) (h (ptr ClaudeHarness))]
-  (-> (ArrayList (slice u8)))
+  (-> (ArrayList String))
   (let [opts (.options h)
-        (mut argv) (ArrayList::new [(slice u8)] a)
+        (mut argv) (ArrayList::new [String] a)
         settings (jv-object a)]
     (jv-put! settings "disableAllHooks" (JBool true))
-    (for word (iter (.launcher opts)) (push! (mut argv) word))
+    (for word (iter (.launcher opts)) (push! (mut argv) (cast String word)))
     (for word (iter [(.program opts)
                      "--print"
                      "--input-format"
@@ -125,7 +125,7 @@
       0)
     (load argv)))
 
-(defstruct OpenCall [(call ToolCall) (summary (slice u8)) (parent (slice u8))])
+(defstruct OpenCall [(call ToolCall) (summary String) (parent String)])
 
 (defstruct Turn
   [(harness (ptr ClaudeHarness))
@@ -133,9 +133,9 @@
    (arena (ptr scratch/ScratchArena))
    (open (ArrayList OpenCall))
    (finish (Option ToolCall))
-   (finish-output (slice u8))
-   (last-text (slice u8))
-   (error (slice u8))
+   (finish-output String)
+   (last-text String)
+   (error String)
    (result-seen bool)
    (usage-seen bool)
    (interrupt bool)
@@ -173,7 +173,7 @@
     :tasks 0))
 
 ;;; One stream-json user message, as Claude reads them from standard input.
-(defn user-line [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn user-line [(a (dyn Allocator)) (text String)] (-> String)
   (let [root (jv-object a)
         message (jv-object a)]
     (jv-put! message "role" (JStr "user"))
@@ -183,9 +183,9 @@
     (join a [(jv-encode a root) "\n"])))
 
 ;;; Write TEXT to Claude as a further message of the running invocation.
-(defn feed-message! [(turn (ptr Turn)) (text (slice u8))] (-> i64)
+(defn feed-message! [(turn (ptr Turn)) (text String)] (-> i64)
   (let [line (user-line (.allocator turn) text)]
-    (for byte (iter line) (push! (mut (.more (.feed turn))) byte))
+    (for byte (iter (cast (slice u8) line)) (push! (mut (.more (.feed turn))) byte))
     0))
 
 ;;; Claude stays running, reading messages, until its standard input closes.
@@ -200,13 +200,13 @@
     0)
   0)
 
-(defn open-index [(turn (ptr Turn)) (id (slice u8))] (-> i64)
+(defn open-index [(turn (ptr Turn)) (id String)] (-> i64)
   (block :find
     (for i (range 0 (len (.open turn)))
       (when (= (.id (.call (get (.open turn) i))) id) (return-from :find i)))
     -1))
 
-(defn content-text [(a (dyn Allocator)) (content JVal)] (-> (slice u8))
+(defn content-text [(a (dyn Allocator)) (content JVal)] (-> String)
   (match content
     (JStr [s] s)
     (_ (let [(mut out) (StrBuf::new a)]
@@ -276,7 +276,7 @@
                                    :call call
                                    :summary summary
                                    :parent (copy-bytes a parent)))
-                          (observe (.observer h) (ToolStarted call summary))
+                          (observe (.observer h) (ToolStarted call (cast (slice u8) summary)))
                           0))
                       0)
                   :else 0)))
@@ -284,8 +284,8 @@
 
 (defn mirror-tool! [(h (ptr ClaudeHarness))
                     (call ToolCall)
-                    (output (slice u8))
-                    (parent (slice u8))] (-> i64)
+                    (output String)
+                    (parent String)] (-> i64)
   (let [a (.allocator h)
         message (jv-object a)
         calls (jv-array a)
@@ -327,7 +327,7 @@
             (observe (.observer h)
                      (ToolEnded
                        :call call
-                       :summary (.summary open)
+                       :summary (cast (slice u8) (.summary open))
                        :ok ok
                        :output output
                        :elapsed-ms 0))
@@ -355,7 +355,7 @@
         (do (set! (.interrupted turn) true) false)
         true)))
 
-(defn apply-event! [(turn (ptr Turn)) (line (slice u8))] (-> bool)
+(defn apply-event! [(turn (ptr Turn)) (line String)] (-> bool)
   (let [h (.harness turn)
         a (.allocator h)
         s (.allocator turn)]
@@ -432,7 +432,7 @@
                     :else true))))))
 
 (impl stream/LineSink Turn
-  (on-line [(self (ptr Turn)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr Turn)) (line String)] (-> bool)
     (let [go (apply-event! self line)]
       (when (!= (cast i64 (.arena self)) 0) (reset! (.arena self)) 0)
       go))
@@ -479,11 +479,11 @@
         true))))
 
 ;;; Whether a tool call is waiting on a person (see `wait-file`).
-(defn waiting-on-person? [(a (dyn Allocator)) (wait-file (slice u8))] (-> bool)
+(defn waiting-on-person? [(a (dyn Allocator)) (wait-file String)] (-> bool)
   (and (> (len wait-file) 0)
        (match (atomic/file-exists? a wait-file) (Ok [found] found) (_ false))))
 
-(defn failure [(a (dyn Allocator)) (message (slice u8))] (-> AgentStop)
+(defn failure [(a (dyn Allocator)) (message String)] (-> AgentStop)
   (Failed (chat/chat-error "harness" 0 (copy-bytes a message))))
 
 (defn await-proceed! [(h (ptr ClaudeHarness))] (-> bool)
@@ -503,7 +503,7 @@
         (Pause [] 0)))
     true))
 
-(defn take-prompt! [(h (ptr ClaudeHarness))] (-> (slice u8))
+(defn take-prompt! [(h (ptr ClaudeHarness))] (-> String)
   (let [a (.allocator h)
         (mut prompt) (StrBuf::new a)
         (mut arrived) (control-inbox (.control h) a)]
@@ -572,7 +572,7 @@
                        (UsageUnknown "Claude did not report final usage for this invocation."))
               0)
             (match ended
-              (Err [message] (return-from :run (failure a message)))
+              (Err [message] (return-from :run (failure a (cast String message))))
               (Ok [end]
                   (cond (.cancelled turn) (return-from :run (Cancelled))
                         (> (len (.error turn)) 0)
@@ -631,7 +631,7 @@
       (Cancelled))))
 
 (defn checkpoint-json [(a (dyn Allocator)) (h (ptr ClaudeHarness))]
-  (-> (slice u8))
+  (-> String)
   (let [root (jv-object a)
         pending (jv-array a)
         inbound (jv-array a)]
@@ -681,7 +681,7 @@
           (return-from :valid false))))
     true))
 
-(defn restore! [(h (ptr ClaudeHarness)) (text (slice u8))] (-> bool)
+(defn restore! [(h (ptr ClaudeHarness)) (text String)] (-> bool)
   (let [a (.allocator h)]
     (match (jv-parse a text)
       (None [] false)
@@ -724,19 +724,19 @@
                   true))))))
 
 (impl Harness ClaudeHarness
-  (harness-add-system! [(self (ptr ClaudeHarness)) (text (slice u8))] (-> i64)
+  (harness-add-system! [(self (ptr ClaudeHarness)) (text String)] (-> i64)
     (set! (.system self) (copy-bytes (.allocator self) text))
     (mirror-text! self "system" text))
-  (harness-add-context! [(self (ptr ClaudeHarness)) (text (slice u8))] (-> i64)
+  (harness-add-context! [(self (ptr ClaudeHarness)) (text String)] (-> i64)
     (set! (.context self) (copy-bytes (.allocator self) text))
     0)
-  (harness-add-user! [(self (ptr ClaudeHarness)) (text (slice u8))] (-> i64)
+  (harness-add-user! [(self (ptr ClaudeHarness)) (text String)] (-> i64)
     (push! (mut (.pending self)) (copy-bytes (.allocator self) text))
     0)
   (harness-run! [(self (ptr ClaudeHarness))] (-> AgentStop)
     (run-claude! self))
   (harness-checkpoint [(self (ptr ClaudeHarness)) (a (dyn Allocator))]
-    (-> (slice u8))
+    (-> String)
     (checkpoint-json a self))
-  (harness-restore! [(self (ptr ClaudeHarness)) (text (slice u8))] (-> bool)
+  (harness-restore! [(self (ptr ClaudeHarness)) (text String)] (-> bool)
     (restore! self text)))

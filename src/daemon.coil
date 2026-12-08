@@ -80,7 +80,7 @@
               (do
                 (let [a (malloc-allocator)
                       (mut subjects) (overseer-subjects site a)
-                      (mut running) (ArrayList::new [(slice u8)] a)]
+                      (mut running) (ArrayList::new [String] a)]
                   (for subject (iter subjects)
                     (push! (mut running) (.id subject))
                     (overseer/review-run! (.overseer daemon) subject))
@@ -117,22 +117,25 @@
     (cast (ptr i8) 0)))
 
 ;;; The site's API token, created on first use (0600).
-(defn ensure-token [(a (dyn Allocator)) (home (slice u8))] (-> (slice u8))
+(defn ensure-token [(a (dyn Allocator)) (home String)] (-> String)
   (let [path (path-join a home "token")]
     (match (atomic/read-file-if-exists a path)
       (Ok [found]
           (match found
-            (Some [text] (trim text))
+            (Some [text] (trim (cast String text)))
             (None []
                   (match (ids/random-hex a 24)
                     (Ok [token]
-                        (match (atomic/write-file-atomic! a path token 384)
-                          (Ok [written] token)
+                        (match (atomic/write-file-atomic! a
+                                                          path
+                                                          (cast String token)
+                                                          384)
+                          (Ok [written] (cast String token))
                           (Err [failure] "")))
                     (Err [failure] "")))))
       (Err [failure] ""))))
 
-(defn daemon-main [(a (dyn Allocator)) (home (slice u8))] (-> i64)
+(defn daemon-main [(a (dyn Allocator)) (home String)] (-> i64)
   (block :main
     (match (atomic/ensure-dir! a (path-join a home "factories") 448)
       (Err [failure]
@@ -186,7 +189,7 @@
                  (match failure
                    (server/ServerInvalidConfig [message]
                                                (println "factory daemon: bad server configuration: {s}"
-                                                        message))
+                                                        (cast String message)))
                    (server/ServerListenFailed [code]
                                               (println "factory daemon: cannot listen on 127.0.0.1:{} (errno {}; is another daemon using the port?)"
                                                        (.port config)

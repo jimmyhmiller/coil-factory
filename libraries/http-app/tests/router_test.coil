@@ -24,7 +24,8 @@
         router (primitive/alloc-stack Router)
         parsed
           (http/parse-request a
-                              "GET /notes/42?view=short HTTP/1.1\r\nHost: example.test\r\n\r\n")]
+                              (cast (slice u8)
+                                    "GET /notes/42?view=short HTTP/1.1\r\nHost: example.test\r\n\r\n"))]
     (set! (.seen-id handler) seen)
     (set! router (router-new a))
     (assert (route-add! router "GET" "/notes/{id}" (mut handler)))
@@ -45,10 +46,12 @@
         router (primitive/alloc-stack Router)
         wrong-method
           (http/parse-request a
-                              "POST /notes/42 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n")
+                              (cast (slice u8)
+                                    "POST /notes/42 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n"))
         wrong-path
           (http/parse-request a
-                              "GET /nothing/42 HTTP/1.1\r\nHost: example.test\r\n\r\n")]
+                              (cast (slice u8)
+                                    "GET /nothing/42 HTTP/1.1\r\nHost: example.test\r\n\r\n"))]
     (set! (.seen-id handler) seen)
     (set! router (router-new a))
     (assert (route-add! router "GET" "/notes/{id}" (mut handler)))
@@ -119,15 +122,19 @@
   (let [a (malloc-allocator)
         parsed
           (http/parse-request a
-                              "GET /q?a=1&name=J%C3%BCrgen+M&flag&empty=&name=second&bad=%4 HTTP/1.1\r\nHost: h\r\n\r\n")]
+                              (cast (slice u8)
+                                    "GET /q?a=1&name=J%C3%BCrgen+M&flag&empty=&name=second&bad=%4 HTTP/1.1\r\nHost: h\r\n\r\n"))]
     (match (percent-decode a "a%2Fb+c" false)
-      (Some [decoded] (assert (= decoded "a/b+c")))
+      (Some [decoded]
+            (assert (= (cast String decoded) "a/b+c")))
       (None [] (assert false)))
     (match (percent-decode a "a%2fb+c" true)
-      (Some [decoded] (assert (= decoded "a/b c")))
+      (Some [decoded]
+            (assert (= (cast String decoded) "a/b c")))
       (None [] (assert false)))
     (match (percent-decode a "plain" true)
-      (Some [decoded] (assert (= decoded "plain")))
+      (Some [decoded]
+            (assert (= (cast String decoded) "plain")))
       (None [] (assert false)))
     (assert (match (percent-decode a "%G1" true)
               (Some [decoded] false)
@@ -145,7 +152,9 @@
             (set! (.path ctx) (path-of (http/target request)))
             (set! (.query ctx) (query-of (http/target request)))
             (match (query-param a (load ctx) "name")
-              (QueryFound [value] (assert (= value "Jürgen M")))
+              (QueryFound [value]
+                          (assert (= (cast String value)
+                                     "Jürgen M")))
               (_ (assert false)))
             (match (query-param a (load ctx) "flag")
               (QueryFound [value] (assert-eq (len value) 0))
@@ -154,7 +163,8 @@
               (QueryFound [value] (assert-eq (len value) 0))
               (_ (assert false)))
             (match (query-param a (load ctx) "a")
-              (QueryFound [value] (assert (= value "1")))
+              (QueryFound [value]
+                          (assert (= (cast String value) "1")))
               (_ (assert false)))
             (assert (match (query-param a (load ctx) "bad")
                       (QueryMalformed [] true)
@@ -171,17 +181,20 @@
   (let [a (malloc-allocator)
         ok
           (http/parse-request a
-                              "GET / HTTP/1.1\r\nAuthorization: BEARER  tok-1 \r\n\r\n")
+                              (cast (slice u8)
+                                    "GET / HTTP/1.1\r\nAuthorization: BEARER  tok-1 \r\n\r\n"))
         basic
           (http/parse-request a
-                              "GET / HTTP/1.1\r\nAuthorization: Basic dXNlcg==\r\n\r\n")]
+                              (cast (slice u8)
+                                    "GET / HTTP/1.1\r\nAuthorization: Basic dXNlcg==\r\n\r\n"))]
     (match ok
       (Err [failure] (assert false))
       (Ok [request]
           (let [(mut ctx) (zeroed RequestContext)]
             (set! (.request ctx) request)
             (match (bearer-token (load ctx))
-              (Some [token] (assert (= token "tok-1")))
+              (Some [token]
+                    (assert (= (cast String token) "tok-1")))
               (None [] (assert false))))))
     (match basic
       (Err [failure] (assert false))

@@ -38,25 +38,25 @@
 ;;; A verdict that is neither `ok` nor `alert` is a warning.
 
 (defstruct ReviewerSpec
-  [(name (slice u8))
-   (description (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
+  [(name String)
+   (description String)
+   (model String)
+   (harness String)
    ;;; "" (no tools) or "read".
-   (tools (slice u8))
+   (tools String)
    (every-ms i64)
    (min-events i64)
    (confidence f64)
-   (verdicts (ArrayList (slice u8)))
-   (ok (ArrayList (slice u8)))
-   (alert (ArrayList (slice u8)))
-   (instructions (slice u8))])
+   (verdicts (ArrayList String))
+   (ok (ArrayList String))
+   (alert (ArrayList String))
+   (instructions String)])
 
 (defsum ReviewerResult
   (ReviewerOk [(spec ReviewerSpec)])
   (ReviewerBad [(problems (ArrayList SpecProblem))]))
 
-(defn known-reviewer-key? [(key (slice u8))] (-> bool)
+(defn known-reviewer-key? [(key String)] (-> bool)
   (or (= key "name")
       (= key "description")
       (= key "model")
@@ -70,22 +70,22 @@
       (= key "alert")))
 
 (defn word-list [(a (dyn Allocator)) (entry md/FrontEntry)]
-  (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+  (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for raw (iter (split a (front-tools a entry) ","))
       (let [word (trim raw)]
         (when (> (len word) 0) (push! (mut out) word) 0)))
     (load out)))
 
-(defn member? [(items (ArrayList (slice u8))) (word (slice u8))] (-> bool)
+(defn member? [(items (ArrayList String)) (word String)] (-> bool)
   (let [(mut found) false]
     (for item (iter items) (when (= item word) (set! found true) 0))
     (load found)))
 
 ;;; Verdict words: lowercase letters, digits, `_` and `-`.
-(defn verdict-word? [(word (slice u8))] (-> bool)
+(defn verdict-word? [(word String)] (-> bool)
   (let [(mut ok) (and (> (len word) 0) (<= (len word) 32))]
-    (for byte (iter word)
+    (for byte (iter (cast (slice u8) word))
       (let [c (cast i64 byte)]
         (when (not (or (and (>= c 97) (<= c 122))
                        (and (>= c 48) (<= c 57))
@@ -96,7 +96,7 @@
     (load ok)))
 
 ;;; "90s", "3m", "1h", or plain seconds, in milliseconds; -1 when malformed.
-(defn parse-every [(text (slice u8))] (-> i64)
+(defn parse-every [(text String)] (-> i64)
   (let [t (trim text)
         n (len t)]
     (if (= n 0)
@@ -107,19 +107,19 @@
                       (= last 109) 60000
                       (= last 104) 3600000
                       :else 0)
-              digits (if (> unit 0) (subslice [u8] t 0 (- n 1)) t)]
+              digits (if (> unit 0) (cast String (subslice [u8] (cast (slice u8) t) 0 (- n 1))) t)]
           (match (parse-int digits)
             (Some [v] (if (< v 0) -1 (* v (if (> unit 0) unit 1000))))
             (None [] -1))))))
 
 ;;; A decimal such as "0.6", "1", or ".75"; -1.0 when malformed.
-(defn parse-decimal [(text (slice u8))] (-> f64)
+(defn parse-decimal [(text String)] (-> f64)
   (let [t (trim text)
         (mut whole) 0.0
         (mut scale) 0.0
         (mut ok) (> (len t) 0)
         (mut digits) 0]
-    (for byte (iter t)
+    (for byte (iter (cast (slice u8) t))
       (let [c (cast i64 byte)]
         (cond (and (>= c 48) (<= c 57))
                 (do
@@ -136,7 +136,7 @@
               :else (do (set! ok false) 0))))
     (if (and (load ok) (> (load digits) 0)) (load whole) -1.0)))
 
-(defn parse-reviewer [(a (dyn Allocator)) (text (slice u8))] (-> ReviewerResult)
+(defn parse-reviewer [(a (dyn Allocator)) (text String)] (-> ReviewerResult)
   (let [(mut problems) (ArrayList::new [SpecProblem] a)
         (mut spec)
           (ReviewerSpec
@@ -148,9 +148,9 @@
             :every-ms 180000
             :min-events 8
             :confidence 0.6
-            :verdicts (ArrayList::new [(slice u8)] a)
-            :ok (ArrayList::new [(slice u8)] a)
-            :alert (ArrayList::new [(slice u8)] a)
+            :verdicts (ArrayList::new [String] a)
+            :ok (ArrayList::new [String] a)
+            :alert (ArrayList::new [String] a)
             :instructions "")
         (mut verdicts-line) 1]
     (match (md/parse-document a text)
@@ -266,7 +266,7 @@
                           (load verdicts-line)
                           ["a reviewer needs `verdicts:` with at least two verdicts, such as `on_track, drifting`"])
                 0)
-              (let [(mut seen) (ArrayList::new [(slice u8)] a)]
+              (let [(mut seen) (ArrayList::new [String] a)]
                 (for verdict (iter (.verdicts spec))
                   (cond (not (verdict-word? verdict))
                           (problem! a
@@ -325,20 +325,20 @@
         (ReviewerOk (load spec)))))
 
 ;;; "ok", "alert", or "warn" for a declared verdict; "" for anything else.
-(defn verdict-level [(spec (ptr ReviewerSpec)) (verdict (slice u8))]
-  (-> (slice u8))
+(defn verdict-level [(spec (ptr ReviewerSpec)) (verdict String)]
+  (-> String)
   (cond (not (member? (.verdicts spec) verdict)) ""
         (member? (.ok spec) verdict) "ok"
         (member? (.alert spec) verdict) "alert"
         :else "warn"))
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn quoted-alternatives [(a (dyn Allocator)) (words (ArrayList (slice u8)))]
-  (-> (slice u8))
+(defn quoted-alternatives [(a (dyn Allocator)) (words (ArrayList String))]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut first) true]
     (for word (iter words)
@@ -351,7 +351,7 @@
 
 ;;; The reviewer's instructions followed by the reply format.
 (defn reviewer-system-prompt [(a (dyn Allocator)) (spec (ptr ReviewerSpec))]
-  (-> (slice u8))
+  (-> String)
   (cat a
        [(.instructions spec)
         (if (= (.tools spec) "read")
@@ -367,11 +367,11 @@
 ;;; What the reviewer is shown about the run.
 (defn reviewer-context [(a (dyn Allocator))
                         (spec (ptr ReviewerSpec))
-                        (brief (slice u8))
-                        (station (slice u8))
-                        (activity (slice u8))
-                        (diffstat (slice u8))
-                        (workspace (slice u8))] (-> (slice u8))
+                        (brief String)
+                        (station String)
+                        (activity String)
+                        (diffstat String)
+                        (workspace String)] (-> String)
   (cat a
        ["## Brief\n"
         (if (> (len (trim brief)) 0) brief "(none)")
@@ -386,7 +386,7 @@
             "")]))
 
 ;;; The first {...} object in a reply.
-(defn extract-object [(text (slice u8))] (-> (slice u8))
+(defn extract-object [(text String)] (-> String)
   (match (find text "{")
     (None [] "")
     (Some [start]
@@ -396,25 +396,25 @@
                       (break)
                       (set! end (- (load end) 1))))
             (if (> (load end) start)
-                (subslice [u8] text start (+ (load end) 1))
+                (cast String (subslice [u8] (cast (slice u8) text) start (+ (load end) 1)))
                 "")))))
 
 (defsum Verdict
-  (VerdictOk [(verdict (slice u8))
-              (level (slice u8))
+  (VerdictOk [(verdict String)
+              (level String)
               (confidence f64)
-              (reason (slice u8))
-              (advice (slice u8))])
-  (VerdictBad [(message (slice u8))]))
+              (reason String)
+              (advice String)])
+  (VerdictBad [(message String)]))
 
-(defn first-chars [(text (slice u8)) (n i64)] (-> (slice u8))
-  (if (<= (len text) n) text (subslice [u8] text 0 n)))
+(defn first-chars [(text String) (n i64)] (-> String)
+  (if (<= (len text) n) text (cast String (subslice [u8] (cast (slice u8) text) 0 n))))
 
 ;;; Read a reviewer's reply. Anything but a JSON object with one of the
 ;;; declared verdicts is a failure of the reviewer, reported, never guessed at.
 (defn parse-verdict [(a (dyn Allocator))
                      (spec (ptr ReviewerSpec))
-                     (reply (slice u8))] (-> Verdict)
+                     (reply String)] (-> Verdict)
   (match (jv-parse a (extract-object reply))
     (None []
           (VerdictBad (cat a
@@ -445,9 +445,9 @@
                       :advice (jv-string-or (jv-get object "advice") "")))))))
 
 (defn reviewer-problems-text [(a (dyn Allocator))
-                              (name (slice u8))
+                              (name String)
                               (problems (ArrayList SpecProblem))]
-  (-> (slice u8))
+  (-> String)
   (cat a ["reviewer " name ":\n" (problems-text a problems)]))
 
 ;; ---------------------------------------------------------------------------
@@ -456,25 +456,25 @@
 ;;; The reviewers a run gets, as comma-separated names or paths: the run's
 ;;; choice, then the factory's, then the site's. "none" chooses no reviewers
 ;;; and stops the search. With nothing chosen anywhere, a run has none.
-(defn chosen-reviewers [(run-choice (slice u8))
-                        (factory-choice (slice u8))
-                        (site-choice (slice u8))] (-> (slice u8))
+(defn chosen-reviewers [(run-choice String)
+                        (factory-choice String)
+                        (site-choice String)] (-> String)
   (cond (> (len (trim run-choice)) 0) run-choice
         (> (len (trim factory-choice)) 0) factory-choice
         :else site-choice))
 
 (defsum Chosen
   (ChosenOk [(copies (ArrayList ReviewerCopy))])
-  (ChosenBad [(message (slice u8))]))
+  (ChosenBad [(message String)]))
 
 ;;; Resolve and check every reviewer in `choice`, keeping each one's Markdown
 ;;; so the run is unaffected by later edits to the library.
-(defn load-reviewers [(a (dyn Allocator)) (home (slice u8)) (choice (slice u8))]
+(defn load-reviewers [(a (dyn Allocator)) (home String) (choice String)]
   (-> Chosen)
   (block
     :load
       (let [(mut copies) (ArrayList::new [ReviewerCopy] a)
-            (mut names) (ArrayList::new [(slice u8)] a)]
+            (mut names) (ArrayList::new [String] a)]
         (for raw (iter (split a choice ","))
           (let [name (trim raw)]
             (when (> (len name) 0) (push! (mut names) name) 0)))

@@ -51,10 +51,10 @@
 ;;; counted), never delivered cut. Standard error is kept separately: its first
 ;;; and last `stderr-bytes`.
 (defstruct StreamSpec
-  [(program (slice u8))
-   (args (slice (slice u8)))
-   (cwd (slice u8))
-   (input (slice u8))
+  [(program String)
+   (args (slice String))
+   (cwd String)
+   (input String)
    (timeout-ms i64)
    (max-line-bytes i64)
    (stderr-bytes i64)])
@@ -75,7 +75,7 @@
   ;;; One complete line of standard output without its line ending (a last
   ;;; line with no newline is delivered at end of file). Return false to stop
   ;;; the program. The bytes are only valid during the call.
-  (on-line [(self (ptr Self)) (line (slice u8))] (-> bool))
+  (on-line [(self (ptr Self)) (line String)] (-> bool))
   ;;; Called about every 100 ms while the program runs. Return false to stop
   ;;; the program (a cancellation, for example).
   (on-tick [(self (ptr Self))] (-> bool)))
@@ -89,7 +89,7 @@
    (signal i64)
    (stopped bool)
    (timed-out bool)
-   (errors (slice u8))
+   (errors String)
    (dropped-lines i64)])
 
 ;;; Assembles lines from chunks of standard output.
@@ -142,7 +142,7 @@
                                   (primitive/cast u8 #\return)))
                           (subslice text 0 (- n 1))
                           text)]
-                (if deliver (on-line sink trimmed) true)))]
+                (if deliver (on-line sink (cast String trimmed)) true)))]
     (set! (.overlong lines) false)
     (clear! (mut (.pending lines)))
     result))
@@ -151,7 +151,7 @@
 (defstruct Pipes
   [(in-fd i32)
    (in-open bool)
-   (input (slice u8))
+   (input String)
    (written i64)
    ; null: standard input closes once `input` is written
    (feed (ptr InputFeed))
@@ -181,7 +181,7 @@
                 (clear! (mut (.held pipes)))
                 (for byte (iter (slice (.more feed))) (push! (mut (.held pipes)) byte))
                 (clear! (mut (.more feed)))
-                (set! (.input pipes) (slice (.held pipes)))
+                (set! (.input pipes) (cast String (slice (.held pipes))))
                 (set! (.written pipes) 0)
                 0)
             (.release feed) (close-input! (mut pipes))
@@ -196,7 +196,7 @@
 ;;; Write the next piece of input; close stdin when it is all written (unless a
 ;;; feed holds it open) or the program stopped reading.
 (defn feed-input! [(pipes (mut Pipes))] (-> i64)
-  (let [rest (subslice (.input pipes) (.written pipes) (len (.input pipes)))
+  (let [rest (String::sub (.input pipes) (.written pipes) (len (.input pipes)))
         n (if (< (len rest) STDIN_CHUNK_BYTES) (len rest) STDIN_CHUNK_BYTES)
         wrote
           (sys/write-without-sigpipe (.in-fd pipes)
@@ -368,7 +368,7 @@
 ;;; A process to stop: `group` when it leads a process group of its own.
 (defstruct Stray [(pid i64) (group bool)])
 
-(defn parse-fields [(line (slice u8)) (out (ptr (array i64 3)))] (-> i64)
+(defn parse-fields [(line String) (out (ptr (array i64 3)))] (-> i64)
   (let [(mut field) 0
         (mut value) -1
         (mut i) 0
@@ -423,7 +423,7 @@
                  (mut marked) (ArrayList::new [bool] a)
                  (mut fields) (zeroed (array i64 3))
                  root-pid (primitive/cast i64 root)]
-             (for line (iter (split a (.stdout ran) "\n"))
+             (for line (iter (split a (cast String (.stdout ran)) "\n"))
                (when (= (parse-fields line (mut fields)) 3)
                  (push! (mut pids) (get fields 0))
                  (push! (mut parents) (get fields 1))
@@ -538,20 +538,20 @@
     (sys/c-string-free a (.cwd spec) cwd)
     (match spawned
       (Err [error]
-           (Err (join3 a
+           (Err (cast (slice u8) (join3 a
                        (join3 a
                               "could not start "
                               (quoted a (.program spec))
                               " in ")
                        (quoted a (.cwd spec))
-                       (join2 a ": " (subprocess-error-text a error)))))
+                       (join2 a ": " (subprocess-error-text a error))))))
       (Ok [_]
           (match (alloc [u8] a READ_CHUNK_BYTES)
             (None []
                   (do
                     (kill-and-wait child)
                     (close child)
-                    (Err "out of memory allocating the output buffer")))
+                    (Err (cast (slice u8) "out of memory allocating the output buffer"))))
             (Some [buffer]
                   (let [pid (.pid child)
                         (mut info) (zeroed (array u8 128))
@@ -667,9 +667,10 @@
                     (let [result
                             (match (wait child)
                               (Err [error]
-                                   (Err (join2 a
-                                               "could not collect the program's exit status: "
-                                               (subprocess-error-text a error))))
+                                   (Err (cast (slice u8)
+                                              (join2 a
+                                                     "could not collect the program's exit status: "
+                                                     (subprocess-error-text a error)))))
                               (Ok [status]
                                   (let [parts (status-parts status)]
                                     (Ok (StreamEnd

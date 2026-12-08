@@ -15,7 +15,7 @@
 (defstruct JournalRecord
   [(offset i64)
    (next-offset i64)
-   (line (slice u8))])
+   (line String)])
 
 ;;; The result of one `journal-read`. `records` borrow `buffer`; both are released
 ;;; together by `journal-batch-free!`. `start` is the offset the read began at and
@@ -57,7 +57,7 @@
 
 ;;; Validate a record before it is appended: nonempty and free of newlines, so it
 ;;; occupies exactly one line.
-(defn journal-line-check [(line (slice u8))] (-> (Result i64 DurableError))
+(defn journal-line-check [(line String)] (-> (Result i64 DurableError))
   (try
     (ensure! (> (len line) 0) (Err (Invalid "journal record is empty")))
     (let [(mut i) 0]
@@ -110,7 +110,7 @@
 ;; the record starts at.
 (defn journal-append-locked [(a (dyn Allocator))
                              (fd i32)
-                             (record (slice u8))
+                             (record String)
                              (sync bool)] (-> (Result i64 DurableError))
   (try (let [size (try! (fd-size fd))
              (mut start) size]
@@ -152,8 +152,8 @@
 ;;; and the parent directory is fsync'd after the first record so that a newly
 ;;; created journal survives a crash.
 (defn journal-append-with-mode! [(a (dyn Allocator))
-                                 (path (slice u8))
-                                 (line (slice u8))
+                                 (path String)
+                                 (line String)
                                  (sync bool)
                                  (mode i64)] (-> (Result i64 DurableError))
   (try
@@ -180,7 +180,8 @@
                                    (Ok [locked]
                                        (journal-append-locked a
                                                               fd
-                                                              record
+                                                              (cast String
+                                                                    record)
                                                               sync))))))]
         (free-bytes a record 1)
         (let [offset (try! result)]
@@ -191,8 +192,8 @@
 
 ;;; `journal-append-with-mode!` with mode 0600.
 (defn journal-append! [(a (dyn Allocator))
-                       (path (slice u8))
-                       (line (slice u8))
+                       (path String)
+                       (line String)
                        (sync bool)] (-> (Result i64 DurableError))
   (journal-append-with-mode! a path line sync JOURNAL-DEFAULT-MODE))
 
@@ -327,7 +328,10 @@
                                 lo (- (.offset r) from)
                                 hi (- (- (.next-offset r) from) 1)]
                             (set! (.line r)
-                                  (slice::new [u8] (index data lo) (- hi lo)))
+                                  (cast String
+                                        (slice::new [u8]
+                                                    (index data lo)
+                                                    (- hi lo))))
                             (set! i (+ (load i) 1)))))
                 (Ok (JournalBatch
                       :records (load records)
@@ -352,7 +356,7 @@
 ;;; always returned whole even when it alone is larger, so a reader can always make
 ;;; progress. Reads use pread(2) from `from`; the rest of the file is not read.
 (defn journal-read [(a (dyn Allocator))
-                    (path (slice u8))
+                    (path String)
                     (from i64)
                     (max-records i64)
                     (max-bytes i64)] (-> (Result JournalBatch DurableError))
@@ -376,7 +380,7 @@
 
 ;;; The journal's size in bytes, including any incomplete final line; 0 when the
 ;;; journal does not exist.
-(defn journal-size [(a (dyn Allocator)) (path (slice u8))]
+(defn journal-size [(a (dyn Allocator)) (path String)]
   (-> (Result i64 DurableError))
   (match (open-path a path (| SYS-O-RDONLY SYS-O-CLOEXEC) 0)
     (Err [e]
@@ -389,7 +393,7 @@
 ;;; `path` is an `allocator`-owned copy; release it with `follower-free!`.
 (defstruct Follower
   [(allocator (dyn Allocator))
-   (path (slice u8))
+   (path String)
    (cursor i64)
    (max-records i64)
    (max-bytes i64)])
@@ -398,7 +402,7 @@
 ;;; or a saved `next-offset`). Each poll returns at most `max-records` records and
 ;;; about `max-bytes` bytes (see `journal-read`).
 (defn follower-new [(a (dyn Allocator))
-                    (path (slice u8))
+                    (path String)
                     (cursor i64)
                     (max-records i64)
                     (max-bytes i64)] (-> (Result Follower DurableError))
@@ -415,7 +419,7 @@
       (mem/copy [u8] (data copy) (data path) (len path))
       (Ok (Follower
             :allocator a
-            :path copy
+            :path (cast String copy)
             :cursor cursor
             :max-records max-records
             :max-bytes max-bytes)))))
@@ -444,7 +448,7 @@
 
 (defn follower-free! [(follower (mut Follower))] (-> i64)
   (when (> (len (.path follower)) 0)
-    (free-bytes (.allocator follower) (.path follower) 1)
+    (free-bytes (.allocator follower) (cast (slice u8) (.path follower)) 1)
     (set! (.path follower) "")
     0)
   0)

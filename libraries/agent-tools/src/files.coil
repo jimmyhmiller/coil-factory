@@ -34,25 +34,25 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Arguments
 
-(defn missing [(a (dyn Allocator)) (key (slice u8))] (-> (slice u8))
+(defn missing [(a (dyn Allocator)) (key String)] (-> String)
   (join2 a "missing required argument " (quoted a key)))
 
 ;;; A required string argument. Err names the problem for the model.
-(defn arg-string [(a (dyn Allocator)) (call ToolCall) (key (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn arg-string [(a (dyn Allocator)) (call ToolCall) (key String)] (-> (Result (slice u8) (slice u8)))
   (match (jv-get (.arguments call) key)
-    (JStr [s] (Ok s))
-    (JNull [] (Err (missing a key)))
-    (_ (Err (join2 a (quoted a key) " must be a string")))))
+    (JStr [s] (Ok (cast (slice u8) s)))
+    (JNull [] (Err (cast (slice u8) (missing a key))))
+    (_ (Err (cast (slice u8) (join2 a (quoted a key) " must be a string"))))))
 
 ;;; An optional string argument, `default` when absent.
-(defn arg-string-or [(a (dyn Allocator)) (call ToolCall) (key (slice u8)) (default (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn arg-string-or [(a (dyn Allocator)) (call ToolCall) (key String) (default String)] (-> (Result (slice u8) (slice u8)))
   (match (jv-get (.arguments call) key)
-    (JStr [s] (Ok s))
-    (JNull [] (Ok default))
-    (_ (Err (join2 a (quoted a key) " must be a string")))))
+    (JStr [s] (Ok (cast (slice u8) s)))
+    (JNull [] (Ok (cast (slice u8) default)))
+    (_ (Err (cast (slice u8) (join2 a (quoted a key) " must be a string"))))))
 
 ;;; An optional integer argument that must be at least `minimum`.
-(defn arg-int-or [(a (dyn Allocator)) (call ToolCall) (key (slice u8)) (default i64) (minimum i64)] (-> (Result i64 (slice u8)))
+(defn arg-int-or [(a (dyn Allocator)) (call ToolCall) (key String) (default i64) (minimum i64)] (-> (Result i64 (slice u8)))
   (match (jv-get (.arguments call) key)
     (JNull [] (Ok default))
     (JInt [n] (if (< n minimum)
@@ -60,17 +60,17 @@
                     (push-str! (mut b) (quoted a key))
                     (push-str! (mut b) " must be at least ")
                     (push-i64! (mut b) minimum)
-                    (Err (finish! (mut b))))
+                    (Err (cast (slice u8) (finish! (mut b)))))
                   (Ok n)))
-    (_ (Err (join2 a (quoted a key) " must be an integer")))))
+    (_ (Err (cast (slice u8) (join2 a (quoted a key) " must be an integer"))))))
 
-(defn arg-bool-or [(a (dyn Allocator)) (call ToolCall) (key (slice u8)) (default bool)] (-> (Result bool (slice u8)))
+(defn arg-bool-or [(a (dyn Allocator)) (call ToolCall) (key String) (default bool)] (-> (Result bool (slice u8)))
   (match (jv-get (.arguments call) key)
     (JNull [] (Ok default))
     (JBool [b] (Ok b))
-    (_ (Err (join2 a (quoted a key) " must be true or false")))))
+    (_ (Err (cast (slice u8) (join2 a (quoted a key) " must be true or false"))))))
 
-(defn errno-message [(a (dyn Allocator)) (verb (slice u8)) (path (slice u8)) (code i64)] (-> (slice u8))
+(defn errno-message [(a (dyn Allocator)) (verb String) (path String) (code i64)] (-> String)
   (join3 a (join3 a verb " " (quoted a path)) ": " (sys/errno-text code)))
 
 (defn io-error-code [(error io/IoError)] (-> i64)
@@ -79,11 +79,11 @@
     (io/OutOfMemory [] 12)
     (_ 5)))
 
-(defn summary-path [(call ToolCall) (key (slice u8)) (default (slice u8))] (-> (slice u8))
+(defn summary-path [(call ToolCall) (key String) (default String)] (-> String)
   (let [path (call-string call key)]
     (if (= (len path) 0) default path)))
 
-(defn plural [(n i64) (one (slice u8)) (many (slice u8))] (-> (slice u8))
+(defn plural [(n i64) (one String) (many String)] (-> String)
   (if (= n 1) one many))
 
 ;;; ---------------------------------------------------------------------------
@@ -165,11 +165,11 @@
     (load going)))
 
 (defsum ReadOutcome
-  (ReadDone [(text (slice u8)) (lines-seen i64) (last-shown i64) (more bool) (full bool)])
+  (ReadDone [(text String) (lines-seen i64) (last-shown i64) (more bool) (full bool)])
   (ReadBinary)
   (ReadFailed [(code i64)]))
 
-(defn stream-lines [(a (dyn Allocator)) (path (slice u8)) (offset i64) (limit i64)] (-> ReadOutcome)
+(defn stream-lines [(a (dyn Allocator)) (path String) (offset i64) (limit i64)] (-> ReadOutcome)
   (let [c (sys/c-string a path)]
     (match (fs/File::open c fs/O_RDONLY 0)
       (Err [error] (do (sys/c-string-free a path c) (ReadFailed (io-error-code error))))
@@ -234,7 +234,7 @@
                       (os/close (primitive/cast i32 fd))
                       (load outcome)))))))))
 
-(defn read-report [(a (dyn Allocator)) (relative (slice u8)) (offset i64) (outcome ReadOutcome)] (-> ToolOutcome)
+(defn read-report [(a (dyn Allocator)) (relative String) (offset i64) (outcome ReadOutcome)] (-> ToolOutcome)
   (match outcome
     (ReadFailed [code] (ToolFailed (errno-message a "cannot read" relative code)))
     (ReadBinary [] (ToolFailed (join2 a (quoted a relative) " is not a text file (it contains NUL bytes); read_file only shows text")))
@@ -270,20 +270,20 @@
 (impl Tool ReadFileTool
   (tool-spec [(self (ptr ReadFileTool))] (-> ToolSpec)
     (ToolSpec :name "read_file" :description READ_FILE_DESCRIPTION :parameters READ_FILE_SCHEMA :self-checked false))
-  (tool-summary [(self (ptr ReadFileTool)) (a (dyn Allocator)) (call ToolCall)] (-> (slice u8))
+  (tool-summary [(self (ptr ReadFileTool)) (a (dyn Allocator)) (call ToolCall)] (-> String)
     (join2 a "read " (summary-path call "path" "(no path)")))
   (tool-run [(self (ptr ReadFileTool)) (a (dyn Allocator)) (call ToolCall) (context (dyn ToolContext))] (-> ToolOutcome)
     (match (arg-string a call "path")
-      (Err [m] (ToolFailed m))
+      (Err [m] (ToolFailed (cast String m)))
       (Ok [path]
           (match (arg-int-or a call "offset" 1 1)
-            (Err [m] (ToolFailed m))
+            (Err [m] (ToolFailed (cast String m)))
             (Ok [offset]
                 (match (arg-int-or a call "limit" READ_DEFAULT_LIMIT 1)
-                  (Err [m] (ToolFailed m))
+                  (Err [m] (ToolFailed (cast String m)))
                   (Ok [limit]
-                      (match (resolve a (.workspace self) path)
-                        (Err [m] (ToolFailed m))
+                      (match (resolve a (.workspace self) (cast String path))
+                        (Err [m] (ToolFailed (cast String m)))
                         (Ok [(ResolvedPath :absolute absolute :relative relative)]
                             (if (sys/directory? a absolute)
                                 (ToolFailed (join2 a (quoted a relative) " is a directory; use list_dir to see what it contains"))
@@ -304,7 +304,7 @@
        "Create a file in the workspace, or replace one completely, with `content`. Missing parent directories are created. To change part of an existing file, use edit_file instead.")
 
 ;;; Create every missing directory above `relative` (a normalized path).
-(defn make-parents [(a (dyn Allocator)) (workspace Workspace) (relative (slice u8))] (-> (Result i64 (slice u8)))
+(defn make-parents [(a (dyn Allocator)) (workspace Workspace) (relative String)] (-> (Result i64 (slice u8)))
   (let [root (workspace-root workspace)
         (mut i) 0
         (mut failed) false
@@ -312,11 +312,11 @@
     (loop (if (>= (load i) (len relative))
               (break)
               (do (when (= (get relative (load i)) (primitive/cast u8 #\/))
-                    (let [dir-relative (subslice relative 0 (load i))
+                    (let [dir-relative (String::sub relative 0 (load i))
                           dir (if (= root "/") (join2 a "/" dir-relative) (join3 a root "/" dir-relative))]
                       (match (sys/make-directory a dir)
                         (Ok [_] 0)
-                        (Err [code] (do (set! outcome (Err (errno-message a "cannot create directory" dir-relative code)))
+                        (Err [code] (do (set! outcome (Err (cast (slice u8) (errno-message a "cannot create directory" dir-relative code))))
                                         (set! failed true)))))
                     0)
                   (if (load failed)
@@ -327,31 +327,31 @@
 (impl Tool WriteFileTool
   (tool-spec [(self (ptr WriteFileTool))] (-> ToolSpec)
     (ToolSpec :name "write_file" :description WRITE_FILE_DESCRIPTION :parameters WRITE_FILE_SCHEMA :self-checked false))
-  (tool-summary [(self (ptr WriteFileTool)) (a (dyn Allocator)) (call ToolCall)] (-> (slice u8))
+  (tool-summary [(self (ptr WriteFileTool)) (a (dyn Allocator)) (call ToolCall)] (-> String)
     (join2 a "write " (summary-path call "path" "(no path)")))
   (tool-run [(self (ptr WriteFileTool)) (a (dyn Allocator)) (call ToolCall) (context (dyn ToolContext))] (-> ToolOutcome)
     (match (arg-string a call "path")
-      (Err [m] (ToolFailed m))
+      (Err [m] (ToolFailed (cast String m)))
       (Ok [path]
           (match (arg-string a call "content")
-            (Err [m] (ToolFailed m))
+            (Err [m] (ToolFailed (cast String m)))
             (Ok [content]
-                (match (resolve a (.workspace self) path)
-                  (Err [m] (ToolFailed m))
+                (match (resolve a (.workspace self) (cast String path))
+                  (Err [m] (ToolFailed (cast String m)))
                   (Ok [(ResolvedPath :absolute absolute :relative relative)]
                       (cond (= relative ".") (ToolFailed "path names the workspace root, which is a directory; pass a file path")
                             (sys/directory? a absolute)
                               (ToolFailed (join2 a (quoted a relative) " is a directory; pass a file path"))
                             :else
                               (match (make-parents a (.workspace self) relative)
-                                (Err [m] (ToolFailed m))
+                                (Err [m] (ToolFailed (cast String m)))
                                 (Ok [_]
                                     (let [existed (sys/existing-file? a absolute)]
-                                      (match (fs/write-file a absolute content)
+                                      (match (fs/write-file a absolute (cast String content))
                                         (Err [error] (ToolFailed (errno-message a "cannot write" relative (io-error-code error))))
                                         (Ok [written]
                                             (let [(mut b) (StrBuf::new a)
-                                                  lines (line-count content)]
+                                                  lines (line-count (cast String content))]
                                               (push-str! (mut b) (if existed "overwrote " "created "))
                                               (push-str! (mut b) relative)
                                               (push-str! (mut b) " (")
@@ -385,7 +385,7 @@
                            (set! from (+ at (len needle)))))))
     (load count)))
 
-(defn replace-text [(a (dyn Allocator)) (hay (slice u8)) (old (slice u8)) (new (slice u8)) (all bool)] (-> (slice u8))
+(defn replace-text [(a (dyn Allocator)) (hay (slice u8)) (old (slice u8)) (new String) (all bool)] (-> String)
   (let [(mut b) (StrBuf::new a)
         (mut from) 0
         (mut done) false]
@@ -393,21 +393,21 @@
               (break)
               (match (find-from hay old (load from))
                 (None [] (break))
-                (Some [at] (do (push-str! (mut b) (subslice hay (load from) at))
+                (Some [at] (do (push-str! (mut b) (cast String (subslice hay (load from) at)))
                                (push-str! (mut b) new)
                                (set! from (+ at (len old)))
                                (when (not all) (set! done true) 0)
                                0)))))
-    (push-str! (mut b) (subslice hay (load from) (len hay)))
+    (push-str! (mut b) (cast String (subslice hay (load from) (len hay))))
     (finish! (mut b))))
 
 ;;; 1-based line number of byte `at`.
-(defn line-of [(text (slice u8)) (at i64)] (-> i64)
-  (+ 1 (- (line-count (subslice text 0 at))
+(defn line-of [(text String) (at i64)] (-> i64)
+  (+ 1 (- (line-count (String::sub text 0 at))
           (if (and (> at 0) (!= (get text (- at 1)) (primitive/cast u8 #\newline))) 1 0))))
 
 ;;; Numbered lines `first`..`last` of `text`, cut at EDIT_SNIPPET_MAX_BYTES.
-(defn numbered-lines [(a (dyn Allocator)) (text (slice u8)) (first i64) (last i64)] (-> (slice u8))
+(defn numbered-lines [(a (dyn Allocator)) (text String) (first i64) (last i64)] (-> String)
   (let [(mut b) (StrBuf::new a)
         (mut line) 1
         (mut start) 0
@@ -421,7 +421,7 @@
                           (do (push-str! (mut b) "      \x2026;\n")
                               (set! line last))
                           (do (push-line-number! (mut b) (load line))
-                              (push-str! (mut b) (utf8-prefix (subslice text (load start) (load i)) READ_MAX_LINE_BYTES))
+                              (push-str! (mut b) (utf8-prefix (String::sub text (load start) (load i)) READ_MAX_LINE_BYTES))
                               (push-str! (mut b) "\n")
                               0))
                       0)
@@ -433,10 +433,10 @@
 
 (defn edit-file [(a (dyn Allocator))
                  (workspace Workspace)
-                 (relative (slice u8))
-                 (absolute (slice u8))
+                 (relative String)
+                 (absolute String)
                  (old (slice u8))
-                 (new (slice u8))
+                 (new String)
                  (all bool)] (-> ToolOutcome)
   (match (fs/read-file a absolute)
     (Err [error] (ToolFailed (errno-message a "cannot read" relative (io-error-code error))))
@@ -481,38 +481,38 @@
                                                                (if (> first-line EDIT_CONTEXT_LINES) (- first-line EDIT_CONTEXT_LINES) 1)
                                                                (+ last-line EDIT_CONTEXT_LINES)))
                             (free-bytes a content 1)
-                            (free-bytes a updated 1)
+                            (free-bytes a (cast (slice u8) updated) 1)
                             (ToolOk (finish! (mut b))))))))))))
 
 (impl Tool EditFileTool
   (tool-spec [(self (ptr EditFileTool))] (-> ToolSpec)
     (ToolSpec :name "edit_file" :description EDIT_FILE_DESCRIPTION :parameters EDIT_FILE_SCHEMA :self-checked false))
-  (tool-summary [(self (ptr EditFileTool)) (a (dyn Allocator)) (call ToolCall)] (-> (slice u8))
+  (tool-summary [(self (ptr EditFileTool)) (a (dyn Allocator)) (call ToolCall)] (-> String)
     (join2 a "edit " (summary-path call "path" "(no path)")))
   (tool-run [(self (ptr EditFileTool)) (a (dyn Allocator)) (call ToolCall) (context (dyn ToolContext))] (-> ToolOutcome)
     (match (arg-string a call "path")
-      (Err [m] (ToolFailed m))
+      (Err [m] (ToolFailed (cast String m)))
       (Ok [path]
           (match (arg-string a call "old_text")
-            (Err [m] (ToolFailed m))
+            (Err [m] (ToolFailed (cast String m)))
             (Ok [old]
                 (match (arg-string a call "new_text")
-                  (Err [m] (ToolFailed m))
+                  (Err [m] (ToolFailed (cast String m)))
                   (Ok [new]
                       (match (arg-bool-or a call "replace_all" false)
-                        (Err [m] (ToolFailed m))
+                        (Err [m] (ToolFailed (cast String m)))
                         (Ok [all]
                             (cond (= (len old) 0)
                                     (ToolFailed "old_text is empty. To create a file or replace all of it, use write_file.")
                                   (= old new)
                                     (ToolFailed "old_text and new_text are identical, so there is nothing to change")
                                   :else
-                                    (match (resolve a (.workspace self) path)
-                                      (Err [m] (ToolFailed m))
+                                    (match (resolve a (.workspace self) (cast String path))
+                                      (Err [m] (ToolFailed (cast String m)))
                                       (Ok [(ResolvedPath :absolute absolute :relative relative)]
                                           (if (sys/directory? a absolute)
                                               (ToolFailed (join2 a (quoted a relative) " is a directory, not a file"))
-                                              (edit-file a (.workspace self) relative absolute old new all)))))))))))))))
+                                              (edit-file a (.workspace self) relative absolute old (cast String new) all)))))))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; list_dir
@@ -528,7 +528,7 @@
 (const LIST_DIR_DESCRIPTION
        "List a directory in the workspace: one entry per line, sorted by name. Directories end with `/`; symbolic links show `-> target`. The .git directory is skipped. Shows at most 500 entries.")
 
-(defn list-dir [(a (dyn Allocator)) (relative (slice u8)) (absolute (slice u8))] (-> ToolOutcome)
+(defn list-dir [(a (dyn Allocator)) (relative String) (absolute String)] (-> ToolOutcome)
   (match (fs/Directory::list a absolute)
     (Err [error] (ToolFailed (errno-message a "cannot list" relative (io-error-code error))))
     (Ok [names]
@@ -552,11 +552,11 @@
                                   0)
                                 (match (sys/read-link a full)
                                   (Some [target] (do (push-str! (mut b) " -> ")
-                                                     (push-str! (mut b) target)
+                                                     (push-str! (mut b) (cast String target))
                                                      (free-bytes a target 1)))
                                   (None [] 0))
                                 (push-str! (mut b) "\n")
-                                (free-bytes a full 1)
+                                (free-bytes a (cast (slice u8) full) 1)
                                 (set! shown (+ (load shown) 1))))
                       (set! i (+ (load i) 1)))))
           (when (> (load hidden) 0)
@@ -573,14 +573,14 @@
 (impl Tool ListDirTool
   (tool-spec [(self (ptr ListDirTool))] (-> ToolSpec)
     (ToolSpec :name "list_dir" :description LIST_DIR_DESCRIPTION :parameters LIST_DIR_SCHEMA :self-checked false))
-  (tool-summary [(self (ptr ListDirTool)) (a (dyn Allocator)) (call ToolCall)] (-> (slice u8))
+  (tool-summary [(self (ptr ListDirTool)) (a (dyn Allocator)) (call ToolCall)] (-> String)
     (join2 a "ls " (summary-path call "path" ".")))
   (tool-run [(self (ptr ListDirTool)) (a (dyn Allocator)) (call ToolCall) (context (dyn ToolContext))] (-> ToolOutcome)
     (match (arg-string-or a call "path" ".")
-      (Err [m] (ToolFailed m))
+      (Err [m] (ToolFailed (cast String m)))
       (Ok [path]
-          (match (resolve a (.workspace self) path)
-            (Err [m] (ToolFailed m))
+          (match (resolve a (.workspace self) (cast String path))
+            (Err [m] (ToolFailed (cast String m)))
             (Ok [(ResolvedPath :absolute absolute :relative relative)]
                 (cond (sys/directory? a absolute) (list-dir a relative absolute)
                       (sys/existing-file? a absolute)
@@ -593,15 +593,15 @@
 ;;; The program `search` runs. Ripgrep honors .gitignore; grep does not.
 (defsum SearchBackend
   (Ripgrep [(program (slice u8))])
-  (Grep [(program (slice u8))]))
+  (Grep [(program String)]))
 
 ;;; `rg` when it is on PATH, otherwise `grep`. Err when neither exists.
 (defn search-backend-detect [(a (dyn Allocator))] (-> (Result SearchBackend (slice u8)))
   (match (sys/find-on-path a "rg")
     (Some [path] (Ok (Ripgrep path)))
     (None [] (match (sys/find-on-path a "grep")
-               (Some [path] (Ok (Grep path)))
-               (None [] (Err "neither rg nor grep is on PATH; the search tool needs one of them"))))))
+               (Some [path] (Ok (Grep (cast String path))))
+               (None [] (Err (cast (slice u8) "neither rg nor grep is on PATH; the search tool needs one of them")))))))
 
 (defstruct SearchTool [(workspace Workspace) (backend SearchBackend)])
 
@@ -617,12 +617,12 @@
 (const SEARCH_DESCRIPTION_GREP
        "Search file contents in the workspace with a POSIX extended regular expression. Returns matching lines as `path:line:text`, at most 250 lines. Binary files and .git are skipped. Narrow `path` or `glob` when there are too many matches.")
 
-(defn search-argv [(a (dyn Allocator)) (backend SearchBackend) (pattern (slice u8)) (relative (slice u8)) (glob (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut argv) (ArrayList::new [(slice u8)] a)
+(defn search-argv [(a (dyn Allocator)) (backend SearchBackend) (pattern String) (relative String) (glob String)] (-> (ArrayList String))
+  (let [(mut argv) (ArrayList::new [String] a)
         has-glob (> (len glob) 0)]
     (match backend
       (Ripgrep [program]
-               (do (push! (mut argv) program)
+               (do (push! (mut argv) (cast String program))
                    (push! (mut argv) "--line-number")
                    (push! (mut argv) "--no-heading")
                    (push! (mut argv) "--with-filename")
@@ -657,7 +657,7 @@
 
 ;;; The first SEARCH_MAX_LINES lines of `output`, each without a leading "./"
 ;;; (grep prints one when asked to search ".").
-(defn search-lines [(a (dyn Allocator)) (output (slice u8))] (-> (slice u8))
+(defn search-lines [(a (dyn Allocator)) (output String)] (-> String)
   (let [(mut b) (StrBuf::new a)
         (mut lines) 0
         (mut start) 0
@@ -666,8 +666,8 @@
     (loop (if (or (>= (load i) n) (>= (load lines) SEARCH_MAX_LINES))
               (break)
               (do (when (= (get output (load i)) (primitive/cast u8 #\newline))
-                    (let [line (subslice output (load start) (+ (load i) 1))]
-                      (push-str! (mut b) (if (starts-with line "./") (subslice line 2 (len line)) line))
+                    (let [line (String::sub output (load start) (+ (load i) 1))]
+                      (push-str! (mut b) (if (starts-with line "./") (String::sub line 2 (len line)) line))
                       (set! lines (+ (load lines) 1))
                       (set! start (+ (load i) 1)))
                     0)
@@ -676,9 +676,9 @@
 
 (defn search [(a (dyn Allocator))
               (self (ptr SearchTool))
-              (pattern (slice u8))
-              (relative (slice u8))
-              (glob (slice u8))
+              (pattern String)
+              (relative String)
+              (glob String)
               (context (dyn ToolContext))] (-> ToolOutcome)
   (let [(mut argv) (search-argv a (.backend self) pattern relative glob)
         all (slice argv)
@@ -692,7 +692,7 @@
                            context)]
     (free! (mut argv))
     (match ran
-      (Err [m] (ToolFailed m))
+      (Err [m] (ToolFailed (cast String m)))
       (Ok [finished]
           (let [result finished]
            (cond (.timed-out result)
@@ -729,23 +729,23 @@
                              (Grep [_] SEARCH_DESCRIPTION_GREP))
               :parameters SEARCH_SCHEMA
               :self-checked false))
-  (tool-summary [(self (ptr SearchTool)) (a (dyn Allocator)) (call ToolCall)] (-> (slice u8))
+  (tool-summary [(self (ptr SearchTool)) (a (dyn Allocator)) (call ToolCall)] (-> String)
     (join2 a "search " (quoted a (utf8-prefix (call-string call "pattern") 80))))
   (tool-run [(self (ptr SearchTool)) (a (dyn Allocator)) (call ToolCall) (context (dyn ToolContext))] (-> ToolOutcome)
     (match (arg-string a call "pattern")
-      (Err [m] (ToolFailed m))
+      (Err [m] (ToolFailed (cast String m)))
       (Ok [pattern]
           (match (arg-string-or a call "path" ".")
-            (Err [m] (ToolFailed m))
+            (Err [m] (ToolFailed (cast String m)))
             (Ok [path]
                 (match (arg-string-or a call "glob" "")
-                  (Err [m] (ToolFailed m))
+                  (Err [m] (ToolFailed (cast String m)))
                   (Ok [glob]
                       (cond (= (len pattern) 0) (ToolFailed "pattern is empty; pass a regular expression to search for")
                             :else
-                              (match (resolve a (.workspace self) path)
-                                (Err [m] (ToolFailed m))
+                              (match (resolve a (.workspace self) (cast String path))
+                                (Err [m] (ToolFailed (cast String m)))
                                 (Ok [(ResolvedPath :absolute absolute :relative relative)]
                                     (if (or (sys/directory? a absolute) (sys/existing-file? a absolute))
-                                        (search a self pattern relative glob context)
+                                        (search a self (cast String pattern) relative (cast String glob) context)
                                         (ToolFailed (join2 a (quoted a relative) " does not exist"))))))))))))))

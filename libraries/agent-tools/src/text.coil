@@ -7,13 +7,13 @@
 ;;; Small text helpers shared by the tools. Every returned string is allocated
 ;;; in the allocator passed in, unless it is documented as a borrowed view.
 
-(defn join2 [(a (dyn Allocator)) (x (slice u8)) (y (slice u8))] (-> (slice u8))
+(defn join2 [(a (dyn Allocator)) (x String) (y String)] (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) x)
     (push-str! (mut b) y)
     (finish! (mut b))))
 
-(defn join3 [(a (dyn Allocator)) (x (slice u8)) (y (slice u8)) (z (slice u8))] (-> (slice u8))
+(defn join3 [(a (dyn Allocator)) (x String) (y String) (z String)] (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) x)
     (push-str! (mut b) y)
@@ -21,15 +21,15 @@
     (finish! (mut b))))
 
 ;;; `"text"` with the quotes, for messages.
-(defn quoted [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn quoted [(a (dyn Allocator)) (text String)] (-> String)
   (join3 a "\"" text "\""))
 
-(defn byte-at [(s (slice u8)) (i i64)] (-> i64)
+(defn byte-at [(s String) (i i64)] (-> i64)
   (primitive/cast i64 (get s i)))
 
 ;;; Length of the valid UTF-8 sequence starting at `i`, or 0 when the bytes
 ;;; there are not valid UTF-8 (including a sequence cut off by the end).
-(defn utf8-sequence-length [(s (slice u8)) (i i64)] (-> i64)
+(defn utf8-sequence-length [(s String) (i i64)] (-> i64)
   (let [n (len s)
         b0 (byte-at s i)
         width (cond (< b0 128) 1
@@ -57,7 +57,7 @@
                           (set! k (+ (load k) 1)))))
               (if (load ok) width 0)))))
 
-(defn utf8-valid? [(s (slice u8))] (-> bool)
+(defn utf8-valid? [(s String)] (-> bool)
   (let [(mut i) 0
         (mut ok) true]
     (loop (if (or (not (load ok)) (>= (load i) (len s)))
@@ -71,7 +71,7 @@
 ;;; `s` itself when it is valid UTF-8; otherwise a copy in which each invalid
 ;;; byte is replaced by U+FFFD. Tool output becomes JSON text for the model,
 ;;; which must be UTF-8.
-(defn sanitize-utf8 [(a (dyn Allocator)) (s (slice u8))] (-> (slice u8))
+(defn sanitize-utf8 [(a (dyn Allocator)) (s String)] (-> String)
   (if (utf8-valid? s)
       s
       (let [(mut b) (StrBuf::new a)
@@ -82,13 +82,13 @@
                     (if (= w 0)
                         (do (push-str! (mut b) "\xfffd;")
                             (set! i (+ (load i) 1)))
-                        (do (push-str! (mut b) (subslice s (load i) (+ (load i) w)))
+                        (do (push-str! (mut b) (String::sub s (load i) (+ (load i) w)))
                             (set! i (+ (load i) w)))))))
         (finish! (mut b)))))
 
 ;;; The longest prefix of `s` that is at most `limit` bytes and does not end in
 ;;; the middle of a UTF-8 sequence. A borrowed view.
-(defn utf8-prefix [(s (slice u8)) (limit i64)] (-> (slice u8))
+(defn utf8-prefix [(s String) (limit i64)] (-> String)
   (if (<= (len s) limit)
       s
       (let [(mut end) limit]
@@ -96,7 +96,7 @@
                        (let [b (byte-at s (load end))] (and (>= b 128) (<= b 191))))
                   (set! end (- (load end) 1))
                   (break)))
-        (subslice s 0 (load end)))))
+        (String::sub s 0 (load end)))))
 
 ;;; A NUL byte in the first 8 KiB is the signature of a binary file; text never
 ;;; contains one.
@@ -113,7 +113,7 @@
     (load found)))
 
 ;;; Number of lines: newline count, plus one for a final line without a newline.
-(defn line-count [(bytes (slice u8))] (-> i64)
+(defn line-count [(bytes String)] (-> i64)
   (let [(mut count) 0
         (mut i) 0
         n (len bytes)]

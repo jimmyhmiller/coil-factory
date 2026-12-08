@@ -18,15 +18,15 @@
 ;;;
 ;;; All `(slice u8)` payloads are static strings; an error never owns memory.
 (defsum DurableError
-  (Os [(op (slice u8)) (code i64)])
-  (Invalid [(reason (slice u8))])
-  (BadCursor [(offset i64) (reason (slice u8))])
-  (Corrupt [(reason (slice u8))])
+  (Os [(op String) (code i64)])
+  (Invalid [(reason String)])
+  (BadCursor [(offset i64) (reason String)])
+  (Corrupt [(reason String)])
   (OutOfMemory))
 
 ;;; An `Os` error for `op`, reading errno immediately. Call it directly after the
 ;;; failing system call, before anything else can overwrite errno.
-(defn os-error [(op (slice u8))] (-> DurableError)
+(defn os-error [(op String)] (-> DurableError)
   (Os op (os/errno)))
 
 ;;; The errno carried by an `Os` error, or `None` for every other variant.
@@ -36,12 +36,12 @@
     (_ (None))))
 
 ;;; The C library's description of an errno value, borrowed from static storage.
-(defn errno-text [(code i64)] (-> (slice u8))
+(defn errno-text [(code i64)] (-> String)
   (from-cstr (strerror (cast i32 code))))
 
 ;;; Render a one-line description of `err` into bytes owned by `a` (release them with
 ;;; `(free-bytes a text 1)`, or allocate from an arena).
-(defn error-describe [(a (dyn Allocator)) (err DurableError)] (-> (slice u8))
+(defn error-describe [(a (dyn Allocator)) (err DurableError)] (-> String)
   (let [(mut sb) (StrBuf::new a)]
     (match err
       (Os [op code]

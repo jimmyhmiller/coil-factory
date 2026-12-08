@@ -48,7 +48,7 @@
   (AltBackspace)
   (WordLeft)
   (WordRight)
-  (Paste [(text (slice u8))])
+  (Paste [(text String)])
   ;;; One wheel step; rows is -1 up or +1 down, coordinates are zero-based.
   (Scroll [(rows i64) (x i64) (y i64)])
   (Click [(x i64) (y i64)])
@@ -71,10 +71,10 @@
 
 (const PASTE-END "\x1b;[201~")
 
-(defn keys--byte [(bytes (slice u8)) (i i64)] (-> i64)
+(defn keys--byte [(bytes String) (i i64)] (-> i64)
   (cast i64 (get bytes i)))
 
-(defn keys--starts-with? [(bytes (slice u8)) (at i64) (prefix (slice u8))]
+(defn keys--starts-with? [(bytes String) (at i64) (prefix String)]
   (-> bool)
   (let [(mut i) 0
         (mut ok) (<= (+ at (len prefix)) (len bytes))]
@@ -87,11 +87,11 @@
     (load ok)))
 
 ;;; True when `bytes` is a proper prefix of `whole` (all bytes present match).
-(defn keys--partial-of? [(bytes (slice u8)) (whole (slice u8))] (-> bool)
+(defn keys--partial-of? [(bytes String) (whole String)] (-> bool)
   (and (< (len bytes) (len whole))
        (keys--starts-with? whole 0 bytes)))
 
-(defn keys--find [(bytes (slice u8)) (from i64) (needle (slice u8))] (-> i64)
+(defn keys--find [(bytes String) (from i64) (needle String)] (-> i64)
   (let [(mut i) from
         (mut found) -1]
     (loop (if (> (+ (load i) (len needle)) (len bytes))
@@ -116,7 +116,7 @@
 
 ;;; Decode a UTF-8 scalar (or control byte) at `at`. Returns Incomplete when the
 ;;; sequence is cut short and more input may follow.
-(defn keys--scalar [(bytes (slice u8)) (at i64) (final bool)] (-> KeyDecode)
+(defn keys--scalar [(bytes String) (at i64) (final bool)] (-> KeyDecode)
   (let [b (keys--byte bytes at)]
     (cond (or (< b 32) (= b 127)) (Decoded (keys--control b) 1)
           (< b 128) (Decoded (Char b) 1)
@@ -158,7 +158,7 @@
 
 ;;; Parse `ESC [ …` at offset 0. Returns length 0 when the sequence is not yet
 ;;; complete and -1 when it is malformed (a byte that cannot occur in a CSI).
-(defn keys--parse-csi [(bytes (slice u8))] (-> Csi)
+(defn keys--parse-csi [(bytes String)] (-> Csi)
   (let [(mut params) (zeroed (array i64 3))
         (mut count) 0
         (mut current) -1
@@ -296,7 +296,7 @@
         (= b #\M) (Enter)
         :else (Unknown)))
 
-(defn keys--escape [(bytes (slice u8)) (final bool)] (-> KeyDecode)
+(defn keys--escape [(bytes String) (final bool)] (-> KeyDecode)
   (let [n (len bytes)]
     (cond (= n 1) (if final (Decoded (Escape) 1) (Incomplete))
           ;; Bracketed paste: everything up to the end marker is literal text.
@@ -304,7 +304,7 @@
             (let [end (keys--find bytes (len PASTE-START) PASTE-END)]
               (if (< end 0)
                   (Incomplete)
-                  (Decoded (Paste (subslice bytes (len PASTE-START) end))
+                  (Decoded (Paste (String::sub bytes (len PASTE-START) end))
                            (+ end (len PASTE-END)))))
           (and (not final) (keys--partial-of? bytes PASTE-START)) (Incomplete)
           (keys--starts-with? bytes 0 "\x1b;[M")
@@ -345,7 +345,7 @@
 ;;; reader's short escape timeout expired) it is resolved as typed: a lone ESC is
 ;;; `Escape`. An unterminated bracketed paste is always `Incomplete`. Empty input
 ;;; is `Incomplete`.
-(defn decode-key [(bytes (slice u8)) (final bool)] (-> KeyDecode)
+(defn decode-key [(bytes String) (final bool)] (-> KeyDecode)
   (cond (= (len bytes) 0) (Incomplete)
         (= (keys--byte bytes 0) ESC) (keys--escape bytes final)
         :else (keys--scalar bytes 0 final)))
@@ -447,7 +447,7 @@
              (clear! (mut (.paste r)))
              (extend! (mut (.paste r)) (data text) (len text))
              (keys--consume! r used)
-             (Paste (slice (.paste r)))))
+             (Paste (cast String (slice (.paste r))))))
     (_ (do (keys--consume! r used) key))))
 
 (defn keys--resized? [(r (ptr KeyReader))] (-> bool)
@@ -471,7 +471,7 @@
               (let [pending (> (len (.buffer r)) 0)
                     decoded
                       (if pending
-                          (decode-key (slice (.buffer r)) false)
+                          (decode-key (cast String (slice (.buffer r))) false)
                           (Incomplete))]
                 (match decoded
                   (Decoded [key used]
@@ -497,7 +497,7 @@
                                       (= woke 2) 0
                                       ;; Timed out with bytes pending: resolve them as typed.
                                       pending
-                                        (match (decode-key (slice (.buffer r))
+                                        (match (decode-key (cast String (slice (.buffer r)))
                                                            true)
                                           (Decoded [key used]
                                                    (do

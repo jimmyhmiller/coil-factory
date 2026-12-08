@@ -23,7 +23,7 @@
 ;;; continue past, such as a failing monotonic clock. Never returns.
 (defn ssh-fail! [(message (slice u8))] (-> i64)
   (io/print-str (io/stderr) "ssh: ")
-  (io/print-str (io/stderr) message)
+  (io/print-str (io/stderr) (cast String message))
   (io/print-str (io/stderr) "\n")
   (alloc/abort)
   0)
@@ -51,16 +51,19 @@
 (defn now-ms [] (-> i64)
   (try (let [value
                (try-or! (time/monotonic-now-ms)
-                        (do (ssh-fail! "the monotonic clock is unavailable") 0))]
+                        (do
+                          (ssh-fail! (cast (slice u8)
+                                           "the monotonic clock is unavailable"))
+                          0))]
          value)))
 
 (defn sleep-ms [(ms i64)] (-> i64)
   (try (let [duration
                (try-or! (time/Duration::millis ms)
-                        (ssh-fail! "invalid sleep duration"))]
+                        (ssh-fail! (cast (slice u8) "invalid sleep duration")))]
          (match (time/sleep duration)
            (Ok [_] 0)
-           (Err [_] (ssh-fail! "sleep failed"))))))
+           (Err [_] (ssh-fail! (cast (slice u8) "sleep failed")))))))
 
 ;;; Put `fd` in nonblocking mode. Returns 0, or the errno of the failure.
 (defn set-nonblocking! [(fd i32)] (-> i64)
@@ -99,7 +102,7 @@
     (sigemptyset block-set)
     (sigaddset block-set (cast i32 SIGPIPE))
     (when (!= (pthread_sigmask (cast i32 SIG_BLOCK) block-set previous-set) 0)
-      (ssh-fail! "could not block SIGPIPE around a pipe write")
+      (ssh-fail! (cast (slice u8) "could not block SIGPIPE around a pipe write"))
       0)
     (let [written (cast i64 (io/write fd data (cast isize count)))
           error (if (< written 0) (os/errno) 0)]

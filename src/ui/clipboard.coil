@@ -14,34 +14,34 @@
 ;;; OSC 52 (Terminal.app ignores it, iTerm2 has it off by default).
 
 ;;; `words` as a command line owned by `a`.
-(defn command [(a (dyn Allocator)) (words (slice (slice u8)))]
-  (-> (Option (slice (slice u8))))
-  (let [(mut argv) (ArrayList::new [(slice u8)] a)]
+(defn command [(a (dyn Allocator)) (words (slice String))]
+  (-> (Option (slice String)))
+  (let [(mut argv) (ArrayList::new [String] a)]
     (for word (iter words) (push! (mut argv) word))
     (Some (slice argv))))
 
 ;;; The native copy command for this desktop, or None (over SSH, or no tool).
-(defn native-command [(a (dyn Allocator))] (-> (Option (slice (slice u8))))
+(defn native-command [(a (dyn Allocator))] (-> (Option (slice String)))
   (block :native
     (when (or (> (len (env-or a "SSH_CONNECTION" "")) 0)
               (> (len (env-or a "SSH_TTY" "")) 0))
       (return-from :native (None)))
     (match (search-path a "pbcopy")
-      (Some [path] (return-from :native (command a [path])))
+      (Some [path] (return-from :native (command a [(cast String path)])))
       (None [] 0))
     (when (> (len (env-or a "WAYLAND_DISPLAY" "")) 0)
       (match (search-path a "wl-copy")
-        (Some [path] (return-from :native (command a [path])))
+        (Some [path] (return-from :native (command a [(cast String path)])))
         (None [] 0)))
     (when (> (len (env-or a "DISPLAY" "")) 0)
       (match (search-path a "xclip")
         (Some [path]
-              (return-from :native (command a [path "-selection" "clipboard"])))
+              (return-from :native (command a [(cast String path) "-selection" "clipboard"])))
         (None [] 0)))
     (None)))
 
 ;;; Run `argv` with `text` on its standard input. True when it exited 0.
-(defn pipe-to! [(a (dyn Allocator)) (argv (slice (slice u8))) (text (slice u8))]
+(defn pipe-to! [(a (dyn Allocator)) (argv (slice String)) (text String)]
   (-> bool)
   (let [child (primitive/alloc-stack subprocess/Child)]
     (match (subprocess/Child::spawn a
@@ -56,7 +56,7 @@
           (let [(mut at) 0
                 (mut ok) true]
             (loop (when (or (>= (load at) (len text)) (not (load ok))) (break))
-              (let [rest (subslice text (load at) (len text))
+              (let [rest (String::sub text (load at) (len text))
                     wrote (sys/write-without-sigpipe (.stdin-fd child)
                                                      (primitive/cast (ptr i8) (data rest))
                                                      (len rest))]
@@ -79,7 +79,7 @@
   (CopiedTerminal)
   (CopyFailed))
 
-(defn copy! [(a (dyn Allocator)) (text (slice u8))] (-> Copied)
+(defn copy! [(a (dyn Allocator)) (text String)] (-> Copied)
   (let [terminal (match (clipboard-osc52! a text) (Ok [_] true) (Err [_] false))
         native
           (match (native-command a)

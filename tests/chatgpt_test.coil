@@ -9,8 +9,8 @@
 (import "factory.chatgpt" :use *)
 (import "factory.proc" :use [capture pid])
 
-(defn scratch-file [(a (dyn Allocator)) (name (slice u8)) (text (slice u8))]
-  (-> (slice u8))
+(defn scratch-file [(a (dyn Allocator)) (name String) (text String)]
+  (-> String)
   (let [(mut path) (StrBuf::new a)]
     (push-str! (mut path) "/tmp/factory-chatgpt-test-")
     (push-i64! (mut path) (pid))
@@ -21,11 +21,11 @@
       (when (> (len text) 0) (atomic/write-file-atomic! a file text 384) 0)
       file)))
 
-(defn contains? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [_] true) (None [] false)))
 
 ;;; A login whose refresh would go nowhere: renewing from the network fails.
-(defn offline-login [(a (dyn Allocator)) (path (slice u8))]
+(defn offline-login [(a (dyn Allocator)) (path String)]
   (-> (ptr CodexLogin))
   (box! a
         CodexLogin
@@ -97,7 +97,7 @@
     (try (let [found
                  (try-or! (atomic/read-file-if-exists a path) (assert false))]
            (match found
-             (Some [text] (assert (= text LOGIN)))
+             (Some [text] (assert (= (cast String text) LOGIN)))
              (None [] (assert false)))))))
 
 (deftest a-refresh-writes-the-new-tokens-back-the-way-codex-does
@@ -135,7 +135,7 @@
                             (None [] (JNull)))
                           0)
       (Ok [_] (assert false))
-      (Err [m] (assert (contains? m "without an access token"))))))
+      (Err [m] (assert (contains? (cast String m) "without an access token"))))))
 
 (deftest timestamps-are-rfc-3339-in-utc
   (let [a (malloc-allocator)]

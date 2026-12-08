@@ -31,7 +31,7 @@
 ;;; - `max-connections`: concurrent connections; excess connections get 503.
 ;;; - `thread-stack-bytes`: stack for each connection thread (0 = platform default).
 (defstruct ServerConfig
-  [(host (slice u8))
+  [(host String)
    (port i64)
    (backlog i64)
    (max-request-bytes i64)
@@ -56,7 +56,7 @@
 (defsum ServerError
   (ServerInvalidConfig [(message (slice u8))])
   (ServerListenFailed [(code i64)])
-  (ServerSetupFailed [(message (slice u8)) (code i64)])
+  (ServerSetupFailed [(message String) (code i64)])
   (ServerAcceptFailed [(code i64)]))
 
 ;; The limits `coil.http.server/parse-request` enforces (its constants are private).
@@ -118,25 +118,25 @@
     (Err [error] (native/fatal [i64] "http_app.server: mutex unlock failed"))))
 
 (defn config-problem [(config ServerConfig)] (-> (Option (slice u8)))
-  (cond (= (len (.host config)) 0) (Some "host is empty")
-        (contains-byte? (.host config) 0) (Some "host contains NUL")
+  (cond (= (len (.host config)) 0) (Some (cast (slice u8) "host is empty"))
+        (contains-byte? (.host config) 0) (Some (cast (slice u8) "host contains NUL"))
         (or (< (.port config) 0) (> (.port config) 65535))
-          (Some "port must be in 0..65535")
-        (< (.backlog config) 1) (Some "backlog must be positive")
+          (Some (cast (slice u8) "port must be in 0..65535"))
+        (< (.backlog config) 1) (Some (cast (slice u8) "backlog must be positive"))
         (< (.max-request-bytes config) 1024)
-          (Some "max-request-bytes must be at least 1024")
+          (Some (cast (slice u8) "max-request-bytes must be at least 1024"))
         (> (.max-request-bytes config)
            (+ PARSER-MAX-BODY-BYTES PARSER-MAX-HEADER-BYTES))
-          (Some "max-request-bytes exceeds the coil.http.server parser limits")
+          (Some (cast (slice u8) "max-request-bytes exceeds the coil.http.server parser limits"))
         (< (.read-timeout-ms config) 1)
-          (Some "read-timeout-ms must be positive")
+          (Some (cast (slice u8) "read-timeout-ms must be positive"))
         (< (.write-timeout-ms config) 1)
-          (Some "write-timeout-ms must be positive")
-        (< (.idle-poll-ms config) 1) (Some "idle-poll-ms must be positive")
+          (Some (cast (slice u8) "write-timeout-ms must be positive"))
+        (< (.idle-poll-ms config) 1) (Some (cast (slice u8) "idle-poll-ms must be positive"))
         (< (.max-connections config) 1)
-          (Some "max-connections must be positive")
+          (Some (cast (slice u8) "max-connections must be positive"))
         (< (.thread-stack-bytes config) 0)
-          (Some "thread-stack-bytes must not be negative")
+          (Some (cast (slice u8) "thread-stack-bytes must not be negative"))
         :else (None [(slice u8)])))
 
 ;;; Validate `config`, bind a close-on-exec listening socket with SO_REUSEADDR,
@@ -292,7 +292,7 @@
 
 ;;; Write every byte, waiting for the client to drain its window for at most the
 ;;; configured write timeout per wait. Never raises SIGPIPE.
-(defn write-all [(conn (ptr Connection)) (bytes (slice u8))] (-> WriteResult)
+(defn write-all [(conn (ptr Connection)) (bytes String)] (-> WriteResult)
   (let [server (.server conn)
         timeout (.write-timeout-ms (.config server))
         (mut offset) 0
@@ -391,7 +391,7 @@
 ;;; Outcome of reading one request.
 (defsum ReadOutcome
   (RequestReady [(request http/Request)])
-  (RequestRejected [(status i64) (code (slice u8)) (message (slice u8))])
+  (RequestRejected [(status i64) (code String) (message String)])
   (RequestAbandoned))
 
 ;;; Framing facts gathered from the raw header block before full parsing.
@@ -401,11 +401,11 @@
    (expect-continue bool)])
 
 (defn find-header-end [(data (slice u8)) (from i64)] (-> i64)
-  (match (find-from data "\r\n\r\n" (if (< from 0) 0 from))
+  (match (find-from data (cast (slice u8) "\r\n\r\n") (if (< from 0) 0 from))
     (Some [at] (+ at 4))
     (None [] -1)))
 
-(defn trim-ows [(value (slice u8))] (-> (slice u8))
+(defn trim-ows [(value (slice u8))] (-> String)
   (let [(mut lo) 0
         (mut hi) (len value)]
     (loop (if (and (< (load lo) (load hi))
@@ -418,11 +418,11 @@
                      (or (= b 32) (= b 9))))
               (set! hi (- (load hi) 1))
               (break)))
-    (subslice [u8] value (load lo) (load hi))))
+    (cast String (subslice [u8] value (load lo) (load hi)))))
 
 ;;; Parse a Content-Length value; -1 when it is not a plain decimal. Values beyond
 ;;; 18 digits saturate to a huge number so the size check rejects them.
-(defn parse-length [(value (slice u8))] (-> i64)
+(defn parse-length [(value String)] (-> i64)
   (let [(mut total) 0
         (mut i) 0
         (mut valid) (> (len value) 0)]
@@ -450,7 +450,7 @@
     (loop (if (>= (load start) n)
               (break)
               (let [end
-                      (match (find-from block "\r\n" (load start))
+                      (match (find-from block (cast (slice u8) "\r\n") (load start))
                         (Some [at] at)
                         (None [] n))
                     line (subslice [u8] block (load start) end)]
@@ -458,13 +458,13 @@
                     (do
                       (set! http11
                             (and (>= (len line) 8)
-                                 (= (subslice [u8]
+                                 (= (cast String (subslice [u8]
                                               line
                                               (- (len line) 8)
-                                              (len line))
+                                              (len line)))
                                     "HTTP/1.1")))
                       (set! first false))
-                    (match (find line ":")
+                    (match (find line (cast (slice u8) ":"))
                       (None [] 0)
                       (Some [colon]
                             (let [name (subslice [u8] line 0 colon)
@@ -473,14 +473,14 @@
                                                         line
                                                         (+ colon 1)
                                                         (len line)))]
-                              (cond (ascii-ci-eq name "content-length")
+                              (cond (ascii-ci-eq (cast String name) "content-length")
                                       (do
                                         (set! lengths (+ (load lengths) 1))
                                         (set! (.content-length hint)
                                               (parse-length value)))
-                                    (ascii-ci-eq name "transfer-encoding")
+                                    (ascii-ci-eq (cast String name) "transfer-encoding")
                                       (set! chunked true)
-                                    (and (ascii-ci-eq name "expect")
+                                    (and (ascii-ci-eq (cast String name) "expect")
                                          (ascii-ci-eq value "100-continue"))
                                       (set! (.expect-continue hint) true)
                                     :else 0)))))
@@ -496,7 +496,7 @@
     (when (not (load http11)) (set! (.expect-continue hint) false) 0)
     (load hint)))
 
-(defn rejected [(status i64) (code (slice u8)) (message (slice u8))]
+(defn rejected [(status i64) (code String) (message String)]
   (-> ReadOutcome)
   (RequestRejected
     :status status
@@ -640,8 +640,8 @@
 
 (defn error-reply [(conn (ptr Connection))
                    (status i64)
-                   (code (slice u8))
-                   (message (slice u8))] (-> Response)
+                   (code String)
+                   (message String)] (-> Response)
   (router-error (.router (.server conn)) (.allocator conn) status code message))
 
 (defn hex-into! [(out (mut StrBuf)) (value i64)] (-> i64)
@@ -663,8 +663,8 @@
     0))
 
 ;;; Frame one body chunk for the wire.
-(defn frame-chunk [(conn (ptr Connection)) (bytes (slice u8)) (chunked bool)]
-  (-> (slice u8))
+(defn frame-chunk [(conn (ptr Connection)) (bytes String) (chunked bool)]
+  (-> String)
   (if (not chunked)
       bytes
       (let [(mut out) (StrBuf::new (.step conn))]

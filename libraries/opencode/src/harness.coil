@@ -63,18 +63,18 @@
 
 (defstruct OpenCodeOptions
   ;;; The opencode executable.
-  [(program (slice u8))
+  [(program String)
    ;;; Put in front of the whole command (a sandbox's argv, for example); may be empty.
-   (launcher (slice (slice u8)))
-   (workdir (slice u8))
-   (state-dir (slice u8))
-   (config-home (slice u8))
-   (cache-dir (slice u8))
-   (config-path (slice u8))
+   (launcher (slice String))
+   (workdir String)
+   (state-dir String)
+   (config-home String)
+   (cache-dir String)
+   (config-path String)
    ;;; `provider/model` as OpenCode names it, such as `opencode/big-pickle`.
-   (model (slice u8))
+   (model String)
    ;;; Name of the generated OpenCode agent; also the session title.
-   (agent-name (slice u8))
+   (agent-name String)
    ;;; OpenCode's `permission` object for the agent.
    (permission JVal)
    ;;; OpenCode's `mcp` object: the servers the agent can use.
@@ -84,16 +84,16 @@
    ;;; A file the stop tool's MCP server creates when OpenCode initializes it,
    ;;; so a run that ends without the tool having existed is reported as the
    ;;; failure it is; "" skips the check.
-   (ready-file (slice u8))
+   (ready-file String)
    ;;; The stop tool as OpenCode reports it (`factory_finish`), and the name
    ;;; `Finished` carries (`finish`); "" for an agent with no stop tool, whose
    ;;; runs end with `Replied`.
-   (stop-tool (slice u8))
-   (stop-tool-as (slice u8))
+   (stop-tool String)
+   (stop-tool-as String)
    ;;; While this file exists a tool call is waiting on a person (a question
    ;;; the agent asked), so the silence is not a stall and the idle timeout
    ;;; does not apply. Cleared when each invocation starts; "" for none.
-   (wait-file (slice u8))
+   (wait-file String)
    ;;; A run that reports nothing for this long is stopped and fails.
    (idle-timeout-ms i64)])
 
@@ -102,11 +102,11 @@
    (options OpenCodeOptions)
    (observer (dyn AgentObserver))
    (control (dyn AgentControl))
-   (session (slice u8))
-   (system (slice u8))
-   (context (slice u8))
+   (session String)
+   (system String)
+   (context String)
    ;;; Text for the next run, in order, not yet sent to OpenCode.
-   (pending (ArrayList (slice u8)))
+   (pending (ArrayList String))
    ;;; Messages from people, not yet sent; each is acknowledged when it is.
    (inbound (ArrayList Inbound))
    ;;; What happened, as chat messages (system, user, assistant with
@@ -126,18 +126,18 @@
     :session ""
     :system ""
     :context ""
-    :pending (ArrayList::new [(slice u8)] a)
+    :pending (ArrayList::new [String] a)
     :inbound (ArrayList::new [Inbound] a)
     :messages (jv-array a)
     :turns 0))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
 ;;; Whether a tool call is waiting on a person (see `wait-file`).
-(defn waiting-on-person? [(a (dyn Allocator)) (wait-file (slice u8))] (-> bool)
+(defn waiting-on-person? [(a (dyn Allocator)) (wait-file String)] (-> bool)
   (and (> (len wait-file) 0)
        (match (atomic/file-exists? a wait-file) (Ok [found] found) (_ false))))
 
@@ -190,12 +190,12 @@ export const FactoryStreaming = async () => ({
 
 ;;; Where a run's copy of `STREAMING_PLUGIN` is written.
 (defn streaming-plugin-path [(a (dyn Allocator)) (options OpenCodeOptions)]
-  (-> (slice u8))
+  (-> String)
   (join a [(.state-dir options) "/factory-streaming.js"]))
 
 ;;; The OpenCode configuration file for this harness.
 (defn opencode-config-json [(a (dyn Allocator)) (h (ptr OpenCodeHarness))]
-  (-> (slice u8))
+  (-> String)
   (let [options (field h options)
         root (jv-object a)
         agents (jv-object a)
@@ -229,10 +229,10 @@ export const FactoryStreaming = async () => ({
 
 ;;; The complete argv for one run. The prompt itself goes on stdin.
 (defn opencode-argv [(a (dyn Allocator)) (h (ptr OpenCodeHarness))]
-  (-> (ArrayList (slice u8)))
+  (-> (ArrayList String))
   (let [options (field h options)
-        (mut argv) (ArrayList::new [(slice u8)] a)]
-    (for part (iter (.launcher options)) (push! (mut argv) part))
+        (mut argv) (ArrayList::new [String] a)]
+    (for part (iter (.launcher options)) (push! (mut argv) (cast String part)))
     (for part (iter ["/usr/bin/env"
                      (join a ["XDG_DATA_HOME=" (.state-dir options)])
                      (join a ["XDG_STATE_HOME=" (.state-dir options)])
@@ -280,10 +280,10 @@ export const FactoryStreaming = async () => ({
    ;;; Reset after each line when not null.
    (arena (ptr scratch/ScratchArena))
    (finish (Option ToolCall))
-   (finish-output (slice u8))
-   (last-text (slice u8))
-   (error (slice u8))
-   (noise (slice u8))
+   (finish-output String)
+   (last-text String)
+   (error String)
+   (noise String)
    ;;; Stop at the end of the current step (a pause, or messages arrived).
    (interrupt bool)
    ;;; The process was stopped at a step boundary for `interrupt`.
@@ -316,14 +316,14 @@ export const FactoryStreaming = async () => ({
   (jv-push! (.messages h) message))
 
 (defn mirror-text! [(h (ptr OpenCodeHarness))
-                    (role (slice u8))
-                    (text (slice u8))] (-> i64)
+                    (role String)
+                    (text String)] (-> i64)
   (mirror! h (chat-message (.allocator h) role text)))
 
 ;;; The assistant's tool call and its result, as the built-in loop records them.
 (defn mirror-tool! [(h (ptr OpenCodeHarness))
                     (call ToolCall)
-                    (output (slice u8))] (-> i64)
+                    (output String)] (-> i64)
   (let [a (.allocator h)
         assistant (jv-object a)
         calls (jv-array a)
@@ -345,40 +345,40 @@ export const FactoryStreaming = async () => ({
     (mirror! h assistant)
     (mirror! h result)))
 
-(defn relative-to [(path (slice u8)) (root (slice u8))] (-> (slice u8))
+(defn relative-to [(path String) (root String)] (-> String)
   (cond (and (> (len root) 0) (= path root)) "."
         (and (> (len root) 0)
              (> (len path) (len root))
              (starts-with path root)
              (= (cast i64 (get path (len root))) 47))
-          (subslice path (+ (len root) 1) (len path))
+          (String::sub path (+ (len root) 1) (len path))
         :else path))
 
 ;;; One line a person reads: `$ ls -la`, `write poem.md`, `finish: done`.
 (defn tool-summary-line [(a (dyn Allocator))
                          (h (ptr OpenCodeHarness))
-                         (tool (slice u8))
+                         (tool String)
                          (input JVal)
-                         (title (slice u8))] (-> (slice u8))
+                         (title String)] (-> (slice u8))
   (let [options (field h options)
         path
           (jv-string-or (jv-get input "filePath")
                         (jv-string-or (jv-get input "path") ""))]
     (cond (= tool "bash")
-            (join a ["$ " (jv-string-or (jv-get input "command") title)])
+            (cast (slice u8) (join a ["$ " (jv-string-or (jv-get input "command") title)]))
           (and (> (len (.stop-tool options)) 0) (= tool (.stop-tool options)))
-            (join a
+            (cast (slice u8) (join a
                   [(.stop-tool-as options)
                    ": "
                    (jv-string-or (jv-get input "outcome")
-                                 (jv-string-or (jv-get input "summary") ""))])
+                                 (jv-string-or (jv-get input "summary") ""))]))
           (> (len path) 0)
-            (join a [tool " " (relative-to path (.workdir options))])
-          (> (len title) 0) (join a [tool " " title])
-          :else tool)))
+            (cast (slice u8) (join a [tool " " (relative-to path (.workdir options))]))
+          (> (len title) 0) (cast (slice u8) (join a [tool " " title]))
+          :else (cast (slice u8) tool))))
 
 ;;; The message of an `error` event, whatever shape OpenCode gave it.
-(defn error-message [(a (dyn Allocator)) (event JVal)] (-> (slice u8))
+(defn error-message [(a (dyn Allocator)) (event JVal)] (-> String)
   (let [error (jv-get event "error")
         data-message (jv-string-or (jv-get (jv-get error "data") "message") "")
         message (jv-string-or (jv-get error "message") "")
@@ -391,7 +391,7 @@ export const FactoryStreaming = async () => ({
           :else (jv-encode a error))))
 
 ;;; `ms` as a person reads a wait: seconds under two minutes, else minutes.
-(defn wait-text [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn wait-text [(a (dyn Allocator)) (ms i64)] (-> String)
   (let [(mut t) (StrBuf::new a)]
     (if (< ms 120000)
         (do (push-i64! (mut t) (/ ms 1000)) (push-str! (mut t) " seconds"))
@@ -404,7 +404,7 @@ export const FactoryStreaming = async () => ({
 ;;; when the retry is worth waiting for.
 (defn retry-refusal [(a (dyn Allocator))
                      (h (ptr OpenCodeHarness))
-                     (event JVal)] (-> (slice u8))
+                     (event JVal)] (-> String)
   (let [message (jv-string-or (jv-get event "message") "")
         action (jv-string-or (jv-get event "action") "")
         delay (jv-int (jv-get event "delayMs"))
@@ -422,7 +422,7 @@ export const FactoryStreaming = async () => ({
 ;;; Apply one line of `opencode run --format json` output. Returns false when
 ;;; the process should be stopped: the step that called the stop tool has
 ;;; ended, or an interrupt is due at this step boundary.
-(defn apply-event! [(turn (ptr Turn)) (line (slice u8))] (-> bool)
+(defn apply-event! [(turn (ptr Turn)) (line String)] (-> bool)
   (let [h (.harness turn)
         a (.allocator h)
         scratch (.allocator turn)]
@@ -570,7 +570,7 @@ export const FactoryStreaming = async () => ({
                     :else true))))))
 
 (impl stream/LineSink Turn
-  (on-line [(self (ptr Turn)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr Turn)) (line String)] (-> bool)
     (let [go (apply-event! self line)]
       (when (!= (cast i64 (.arena self)) 0)
         (reset! (.arena self))
@@ -626,7 +626,7 @@ export const FactoryStreaming = async () => ({
 
 ;;; Everything waiting to be said, as one prompt; messages from people are
 ;;; acknowledged as delivered. Empty when there is nothing.
-(defn take-prompt! [(h (ptr OpenCodeHarness))] (-> (slice u8))
+(defn take-prompt! [(h (ptr OpenCodeHarness))] (-> String)
   (let [a (.allocator h)
         (mut arrived) (control-inbox (.control h) a)
         (mut out) (StrBuf::new a)
@@ -652,11 +652,11 @@ export const FactoryStreaming = async () => ({
     (clear! (mut (.inbound h)))
     (finish! (mut out))))
 
-(defn harness-failure [(a (dyn Allocator)) (message (slice u8))] (-> AgentStop)
+(defn harness-failure [(a (dyn Allocator)) (message String)] (-> AgentStop)
   (Failed (chat/chat-error "harness" 0 (copy-bytes a message))))
 
 ;;; The last line of `text` that has anything in it.
-(defn last-line [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn last-line [(a (dyn Allocator)) (text String)] (-> String)
   (let [(mut result) ""]
     (for line (iter (split a text "\n"))
       (when (> (len (trim line)) 0) (set! result (trim line)) 0))
@@ -735,7 +735,7 @@ export const FactoryStreaming = async () => ({
             (free! (mut argv))
             (close! arena)
             (match ended
-              (Err [message] (return-from :run (harness-failure a message)))
+              (Err [message] (return-from :run (harness-failure a (cast String message))))
               (Ok [end]
                   (cond (.cancelled turn) (return-from :run (Cancelled))
                         (match (.finish turn) (Some [_] true) (None [] false))
@@ -806,7 +806,7 @@ export const FactoryStreaming = async () => ({
       (Cancelled))))
 
 (defn checkpoint-json [(a (dyn Allocator)) (h (ptr OpenCodeHarness))]
-  (-> (slice u8))
+  (-> String)
   (let [root (jv-object a)
         pending (jv-array a)]
     (for text (iter (.pending h)) (jv-push! pending (JStr text)))
@@ -819,7 +819,7 @@ export const FactoryStreaming = async () => ({
     (jv-put! root "messages" (.messages h))
     (jv-encode a root)))
 
-(defn restore! [(h (ptr OpenCodeHarness)) (text (slice u8))] (-> bool)
+(defn restore! [(h (ptr OpenCodeHarness)) (text String)] (-> bool)
   (let [a (.allocator h)]
     (match (jv-parse a text)
       (None [] false)
@@ -853,21 +853,21 @@ export const FactoryStreaming = async () => ({
                   true))))))
 
 (impl Harness OpenCodeHarness
-  (harness-add-system! [(self (ptr OpenCodeHarness)) (text (slice u8))] (-> i64)
+  (harness-add-system! [(self (ptr OpenCodeHarness)) (text String)] (-> i64)
     (do
       (set! (.system self) (copy-bytes (.allocator self) text))
       (mirror-text! self "system" text)))
-  (harness-add-context! [(self (ptr OpenCodeHarness)) (text (slice u8))]
+  (harness-add-context! [(self (ptr OpenCodeHarness)) (text String)]
     (-> i64)
     (set! (.context self) (copy-bytes (.allocator self) text))
     0)
-  (harness-add-user! [(self (ptr OpenCodeHarness)) (text (slice u8))] (-> i64)
+  (harness-add-user! [(self (ptr OpenCodeHarness)) (text String)] (-> i64)
     (do (push! (mut (.pending self)) (copy-bytes (.allocator self) text)) 0))
   (harness-run! [(self (ptr OpenCodeHarness))] (-> AgentStop)
     (run-opencode! self))
   (harness-checkpoint [(self (ptr OpenCodeHarness)) (a (dyn Allocator))]
-    (-> (slice u8))
+    (-> String)
     (checkpoint-json a self))
-  (harness-restore! [(self (ptr OpenCodeHarness)) (checkpoint (slice u8))]
+  (harness-restore! [(self (ptr OpenCodeHarness)) (checkpoint String)]
     (-> bool)
     (restore! self checkpoint)))

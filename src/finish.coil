@@ -11,7 +11,7 @@
 ;;; reach it alongside context tools through `factory _mcp-harness`. The legacy
 ;;; `factory _mcp-finish [--gate]` entry still serves finish alone on stdio.
 
-(defstruct FinishTool [(gate (slice u8))])
+(defstruct FinishTool [(gate String)])
 
 (impl Tool FinishTool
   (tool-spec [(self (ptr FinishTool))] (-> ToolSpec)
@@ -23,7 +23,7 @@
         "{\"type\":\"object\",\"properties\":{\"outcome\":{\"type\":\"string\",\"enum\":[\"done\",\"blocked\"],\"description\":\"done or blocked\"},\"summary\":{\"type\":\"string\",\"description\":\"What changed and how you verified it; or, when blocked, exactly what you need.\"}},\"required\":[\"outcome\",\"summary\"],\"additionalProperties\":false}"
       :self-checked false))
   (tool-summary [(self (ptr FinishTool)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     (let [(mut out) (StrBuf::new a)]
       (push-str! (mut out) "finish: ")
       (push-str! (mut out) (call-string call "outcome"))
@@ -40,12 +40,12 @@
 
 ;;; Writes `path` when a client initializes the server, so the harness can
 ;;; tell a run whose finish tool never existed from one whose agent ignored it.
-(defstruct ReadyFile [(allocator (dyn Allocator)) (path (slice u8))])
+(defstruct ReadyFile [(allocator (dyn Allocator)) (path String)])
 
 (impl mcp/ServerHooks ReadyFile
   (on-initialize [(self (ptr ReadyFile))
-                  (client (slice u8))
-                  (version (slice u8))] (-> i64)
+                  (client String)
+                  (version String)] (-> i64)
     (if (= (len (.path self)) 0)
         0
         (match (atomic/write-file-atomic! (.allocator self)
@@ -59,7 +59,7 @@
 ;;; MCP on stdio until stdin closes. `--gate` says the station has a gate,
 ;;; which changes only what the tool tells the agent; `--ready` names the file
 ;;; written when a client initializes the server.
-(defn finish-mcp-main [(a (dyn Allocator)) (has-gate bool) (ready (slice u8))]
+(defn finish-mcp-main [(a (dyn Allocator)) (has-gate bool) (ready String)]
   (-> i64)
   (let [(mut registry) (registry-new a)
         finish (box! a FinishTool (FinishTool :gate (if has-gate "gate" "")))

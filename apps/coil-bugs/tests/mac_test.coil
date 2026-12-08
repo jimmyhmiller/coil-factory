@@ -12,7 +12,7 @@
 
 (defstruct FakeGate
   [(notes (ArrayList NoteListing))
-   (delivered (ArrayList (slice u8)))
+   (delivered (ArrayList String))
    (snapshots (ArrayList SnapshotUpload))
    (fail-delivery bool)])
 
@@ -28,23 +28,23 @@
                       0)
                     (push! (mut out) (load copy))))
                 (Ok (load out))))
-  (gate-deliver [(self (ptr FakeGate)) (a (dyn Allocator)) (id (slice u8)) (cell-id (slice u8))] (-> (Result i64 (slice u8)))
+  (gate-deliver [(self (ptr FakeGate)) (a (dyn Allocator)) (id String) (cell-id String)] (-> (Result i64 (slice u8)))
                 (if (.fail-delivery self)
-                    (Err "the Gatekeeper is down")
+                    (Err (cast (slice u8) "the Gatekeeper is down"))
                     (do (push! (mut (.delivered self)) id) (Ok 0))))
   (gate-snapshot [(self (ptr FakeGate)) (a (dyn Allocator)) (upload SnapshotUpload)] (-> (Result SnapshotReceipt (slice u8)))
                  (do (push! (mut (.snapshots self)) upload)
                      (Ok (SnapshotReceipt :id (join a ["s" (int-text a (len (.snapshots self)))]) :received 1 :cells (len (.cells upload)))))))
 
-(defstruct Written [(notebook (slice u8)) (cell-id (slice u8)) (markdown (slice u8))])
+(defstruct Written [(notebook String) (cell-id String) (markdown String)])
 (defstruct FakePad [(written (ArrayList Written))])
 
 (impl PadWriter FakePad
-  (write-cell [(self (ptr FakePad)) (a (dyn Allocator)) (notebook (slice u8)) (cell-id (slice u8)) (markdown (slice u8))] (-> (Result i64 (slice u8)))
+  (write-cell [(self (ptr FakePad)) (a (dyn Allocator)) (notebook String) (cell-id String) (markdown String)] (-> (Result i64 (slice u8)))
               (do (push! (mut (.written self)) (Written :notebook notebook :cell-id cell-id :markdown markdown))
                   (Ok 0))))
 
-(defn note [(id (slice u8)) (notebook (slice u8)) (cell-id (slice u8))] (-> NoteListing)
+(defn note [(id String) (notebook String) (cell-id String)] (-> NoteListing)
   (NoteListing :id id :created 1 :notebook notebook :cell-id cell-id :markdown id :delivered (None)))
 
 (const JOURNAL "{\"op\":\"update\",\"id\":\"a\",\"ts\":1,\"cell\":{\"type\":\"markdown\",\"source\":\"# title\"}}
@@ -54,9 +54,9 @@
 {\"op\":\"update\",\"id\":\"b\",\"ts\":4,\"cell\":{\"type\":\"markdown\",\"source\":\"### bug b, edited\"}}
 ")
 
-(defn setup [(a (dyn Allocator)) (label (slice u8))] (-> MacConfig)
+(defn setup [(a (dyn Allocator)) (label String)] (-> MacConfig)
   (let [dir (temp-dir a label)
-        (mut notebooks) (ArrayList::new [(slice u8)] a)]
+        (mut notebooks) (ArrayList::new [String] a)]
     (write! a (path-join a dir "notebooks/coil-bugs.jsonl") JOURNAL)
     (push! (mut notebooks) "coil-bugs")
     (push! (mut notebooks) "coil-factory-coil-bugs")
@@ -65,7 +65,7 @@
                :notebooks (load notebooks) :state-dir (path-join a dir "state"))))
 
 (defn fake-gate [(a (dyn Allocator))] (-> FakeGate)
-  (FakeGate :notes (ArrayList::new [NoteListing] a) :delivered (ArrayList::new [(slice u8)] a)
+  (FakeGate :notes (ArrayList::new [NoteListing] a) :delivered (ArrayList::new [String] a)
             :snapshots (ArrayList::new [SnapshotUpload] a) :fail-delivery false))
 
 ;; Sunday 2026-10-11, 07:00 local is somewhere around here; the tests only
@@ -76,7 +76,7 @@
 (defn beat [(a (dyn Allocator)) (config MacConfig) (gate (ptr FakeGate)) (pad (ptr FakePad)) (now i64)] (-> HeartbeatResult)
   (match (heartbeat a config gate pad now)
     (Ok [result] result)
-    (Err [why] (do (println "{s}" why) (assert false) (HeartbeatResult :delivered (ArrayList::new [(slice u8)] a) :snapshot "")))))
+    (Err [why] (do (println "{s}" (cast String why)) (assert false) (HeartbeatResult :delivered (ArrayList::new [String] a) :snapshot "")))))
 
 (deftest live-cells-fold-the-journal-in-first-written-order
   (let [a (malloc-allocator)]
@@ -87,13 +87,13 @@
                       (assert-eq (.ts (get cells 0)) 4)
                       (assert (contains? (.source (get cells 1)) "\"rows\":[[1]]"))
                       0))
-      (Err [why] (do (println "{s}" why) (assert false) 0)))))
+      (Err [why] (do (println "{s}" (cast String why)) (assert false) 0)))))
 
 (deftest an-unknown-pad-record-is-an-error
   (let [a (malloc-allocator)]
     (match (fold-cells a (join a [JOURNAL "{\"op\":\"move\",\"id\":\"b\"}\n"]) "test")
       (Ok [_] (assert false))
-      (Err [why] (assert (contains? why "unknown pad record \"move\""))))))
+      (Err [why] (assert (contains? (cast String why) "unknown pad record \"move\""))))))
 
 (deftest one-snapshot-a-day-whenever-the-mac-is-awake
   (let [a (malloc-allocator)
@@ -134,7 +134,7 @@
     (set! (.fail-delivery gate) true)
     (match (heartbeat a config (mut gate) (mut pad) NOON)
       (Ok [_] (assert false))
-      (Err [why] (assert (contains? why "down"))))
+      (Err [why] (assert (contains? (cast String why) "down"))))
     (set! (.fail-delivery gate) false)
     (beat a config (mut gate) (mut pad) (+ NOON HOUR))
     ;; The same cell twice: pad replaces it, so the pad has it once.
@@ -149,10 +149,10 @@
       (push! (mut (.notes gate)) (note "n1" "coil-bugs" "b"))
       (match (heartbeat a config (mut gate) (mut pad) NOON)
         (Ok [_] (assert false))
-        (Err [why] (assert (contains? why "not one of the factory's own")))))
+        (Err [why] (assert (contains? (cast String why) "not one of the factory's own")))))
     (let [(mut gate) (fake-gate a)]
       (push! (mut (.notes gate)) (note "n1" "secrets" "coil-bugs-factory-b"))
       (match (heartbeat a config (mut gate) (mut pad) NOON)
         (Ok [_] (assert false))
-        (Err [why] (assert (contains? why "does not write")))))
+        (Err [why] (assert (contains? (cast String why) "does not write")))))
     (assert-eq (len (.written pad)) 0)))

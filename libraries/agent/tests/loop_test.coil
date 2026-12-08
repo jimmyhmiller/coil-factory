@@ -11,9 +11,9 @@
 
 ;; A model that plays back canned responses and records what it was sent.
 (defstruct Script
-  [(replies (ArrayList (slice u8)))
+  [(replies (ArrayList String))
    (next i64)
-   (seen (ArrayList (slice u8)))
+   (seen (ArrayList String))
    (failures-first i64)])
 
 (impl chat/ChatProvider Script
@@ -30,7 +30,7 @@
                   (None [] (JNull)))
               message (jv-get (jv-nth (jv-get root "choices") 0) "message")
               (mut response) (zeroed chat/ChatResponse)]
-          (push! [(slice u8)]
+          (push! 
                  (mut (.seen self))
                  (jv-encode (malloc-allocator) (.messages request)))
           (set! (.next self) (+ (.next self) 1))
@@ -52,7 +52,7 @@
         "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"],\"additionalProperties\":false}"
       :self-checked false))
   (tool-summary [(self (ptr Echo)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     (call-string call "text"))
   (tool-run [(self (ptr Echo))
              (a (dyn Allocator))
@@ -73,7 +73,7 @@
         "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}"
       :self-checked false))
   (tool-summary [(self (ptr Finish)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     "finish")
   (tool-run [(self (ptr Finish))
              (a (dyn Allocator))
@@ -104,7 +104,7 @@
       (ToolStarted [call summary]
                    (do
                      (push-str! (mut (.text self)) "tool:")
-                     (push-str! (mut (.text self)) summary)
+                     (push-str! (mut (.text self)) (cast String summary))
                      (push-str! (mut (.text self)) ",")))
       (ToolEnded [call summary ok output ms]
                  (push-str! (mut (.text self)) (if ok "ok," "err,")))
@@ -116,7 +116,7 @@
       (Compacted [n bytes] (push-str! (mut (.text self)) "compacted,")))))
 
 ;; Delivers one queued message on the first inbox check.
-(defstruct Desk [(pending (slice u8)) (checks i64) (cancel-after i64)])
+(defstruct Desk [(pending String) (checks i64) (cancel-after i64)])
 
 (impl AgentControl Desk
   (control-check [(self (ptr Desk))] (-> Control)
@@ -142,15 +142,15 @@
   (control-idle [(self (ptr Desk))] (-> i64)
     0))
 
-(defn script [(a (dyn Allocator)) (replies (slice (slice u8)))]
+(defn script [(a (dyn Allocator)) (replies (slice String))]
   (-> (ptr Script))
   (let [s (box! a Script (zeroed Script))]
-    (set! (.replies s) (ArrayList::new [(slice u8)] a))
-    (set! (.seen s) (ArrayList::new [(slice u8)] a))
-    (for r (iter replies) (push! [(slice u8)] (mut (.replies s)) r))
+    (set! (.replies s) (ArrayList::new [String] a))
+    (set! (.seen s) (ArrayList::new [String] a))
+    (for r (iter replies) (push! (mut (.replies s)) r))
     s))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle) (Some [at] true) (None [] false)))
 
 (deftest runs-tools-delivers-messages-and-stops-at-the-stop-tool

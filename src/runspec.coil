@@ -13,18 +13,18 @@
 ;;; changes a run already made from it.
 
 (defstruct RunSpec
-  [(id (slice u8))
-   (factory-name (slice u8))
-   (factory-text (slice u8))
-   (brief (slice u8))
+  [(id String)
+   (factory-name String)
+   (factory-text String)
+   (brief String)
    ;;; A repository path on this site, or "" for an empty workspace.
-   (project (slice u8))
+   (project String)
    ;;; The commit to start from; "" means the project's HEAD at start.
-   (base (slice u8))
-   (branch (slice u8))
-   (model (slice u8))
+   (base String)
+   (branch String)
+   (model String)
    ;;; The harness every station uses; "" leaves it to the factory and site.
-   (harness (slice u8))
+   (harness String)
    ;;; The reviewers chosen when the run was made, their Markdown copied in.
    (reviewers (ArrayList ReviewerCopy))
    ;;; The reviewers stations name in `review`, copied in the same way. They
@@ -36,19 +36,19 @@
    ;;; The summarizer for stations a person approves, copied in; name "" when
    ;;; no station needs approval.
    (summarizer ReviewerCopy)
-   (site (slice u8))
+   (site String)
    (created i64)])
 
-(defstruct ReviewerCopy [(name (slice u8)) (text (slice u8))])
+(defstruct ReviewerCopy [(name String) (text String)])
 
 ;;; A station and the names of the reviewers that must approve its work.
-(defstruct StationReview [(station (slice u8)) (names (ArrayList (slice u8)))])
+(defstruct StationReview [(station String) (names (ArrayList String))])
 
 ;;; The reviewers `station` needs, by name; empty when it needs none.
 (defn station-review-names [(a (dyn Allocator))
                             (spec (ptr RunSpec))
-                            (station (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+                            (station String)] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for entry (iter (.station-reviews spec))
       (when (= (.station entry) station)
         (for name (iter (.names entry)) (push! (mut out) name))
@@ -57,7 +57,7 @@
 
 (defsum RunSpecResult
   (RunSpecOk [(spec RunSpec)])
-  (RunSpecBad [(message (slice u8))]))
+  (RunSpecBad [(message String)]))
 
 (defn copies-json [(a (dyn Allocator)) (copies (ArrayList ReviewerCopy))]
   (-> JVal)
@@ -91,7 +91,7 @@
               (break)
               (let [item (jv-nth reviews (load i))
                     list (jv-get item "names")
-                    (mut names) (ArrayList::new [(slice u8)] a)
+                    (mut names) (ArrayList::new [String] a)
                     (mut k) 0]
                 (loop (if (>= (load k) (jv-count list))
                           (break)
@@ -138,7 +138,7 @@
     out))
 
 (defn save-run-spec! [(a (dyn Allocator))
-                      (home (slice u8))
+                      (home String)
                       (spec (ptr RunSpec))] (-> bool)
   (match (atomic/write-file-atomic! a
                                     (run-file a home (.id spec) "run.json")
@@ -147,7 +147,7 @@
     (Ok [written] true)
     (Err [failure] false)))
 
-(defn load-run-spec [(a (dyn Allocator)) (home (slice u8)) (run-id (slice u8))]
+(defn load-run-spec [(a (dyn Allocator)) (home String) (run-id String)]
   (-> RunSpecResult)
   (match (atomic/read-file-if-exists a (run-file a home run-id "run.json"))
     (Err [failure] (RunSpecBad "run.json could not be read"))
@@ -155,7 +155,7 @@
         (match found
           (None [] (RunSpecBad "run.json is missing"))
           (Some [text]
-                (match (jv-parse a text)
+                (match (jv-parse a (cast String text))
                   (None [] (RunSpecBad "run.json is not valid JSON"))
                   (Some [root]
                         (let [(mut spec) (zeroed RunSpec)]

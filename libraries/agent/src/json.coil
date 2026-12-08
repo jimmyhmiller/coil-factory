@@ -12,25 +12,25 @@
 ;;; model returns is parsed in a per-turn arena and copied here with `jv-clone`,
 ;;; so a long run does not retain every request body it ever encoded.
 
-(defn copy-bytes [(a (dyn Allocator)) (bytes (slice u8))] (-> (slice u8))
+(defn copy-bytes [(a (dyn Allocator)) (bytes String)] (-> String)
   (if (= (len bytes) 0)
       ""
       (match (concat a "" bytes)
         (Some [owned] owned)
         (None []
-              (fail [(slice u8)] "agent.json: out of memory copying a string")))))
+              (fail [String] "agent.json: out of memory copying a string")))))
 
 (defn jv-object [(a (dyn Allocator))] (-> JVal)
   (JObj (box! a
-              (HashMap (slice u8) JVal)
-              (HashMap::new [(slice u8) JVal] a (keyops-borrowed)))))
+              (HashMap String JVal)
+              (HashMap::new [String JVal] a (String::keyops-borrowed)))))
 
 (defn jv-array [(a (dyn Allocator))] (-> JVal)
   (JArr (box! a (ArrayList JVal) (ArrayList::new [JVal] a))))
 
 ;;; Store `value` under `key`. The key is borrowed: pass a literal or a copy
 ;;; that lives as long as the object.
-(defn jv-put! [(object JVal) (key (slice u8)) (value JVal)] (-> i64)
+(defn jv-put! [(object JVal) (key String) (value JVal)] (-> i64)
   (match object
     (JObj [map] (do (set! map key value) 0))
     (_ (fail [i64] "agent.json: jv-put! on a value that is not an object"))))
@@ -53,7 +53,7 @@
     (JInt [n] (JInt n))
     (JFloat [x] (JFloat x))
     (JStr [s] (JStr (copy-bytes a s)))
-    (JBytes [bs] (JBytes (copy-bytes a bs)))
+    (JBytes [bs] (JBytes (cast (slice u8) (copy-bytes a (cast String bs)))))
     (JArr [items]
           (let [result (jv-array a)
                 n (len items)
@@ -70,24 +70,24 @@
                          (jv-put! result (copy-bytes a k) (jv-clone a v)))
             result))))
 
-(defn jv-encode [(a (dyn Allocator)) (value JVal)] (-> (slice u8))
+(defn jv-encode [(a (dyn Allocator)) (value JVal)] (-> String)
   (match (to-json-str a value)
     (Ok [encoded] encoded)
     (Err [failure]
-         (fail [(slice u8)] "agent.json: could not encode a JSON value"))))
+         (fail [String] "agent.json: could not encode a JSON value"))))
 
-(defn jv-parse [(a (dyn Allocator)) (text (slice u8))] (-> (Option JVal))
+(defn jv-parse [(a (dyn Allocator)) (text String)] (-> (Option JVal))
   (match (from-json [JVal] a text)
     (Ok [value] (Some value))
     (Err [failure] (None))))
 
-(defn jv-string-or [(value JVal) (fallback (slice u8))] (-> (slice u8))
+(defn jv-string-or [(value JVal) (fallback String)] (-> String)
   (match value
     (JStr [s] s)
     (_ fallback)))
 
 ;;; `{"role": role, "content": text}` with the text copied into `a`.
-(defn chat-message [(a (dyn Allocator)) (role (slice u8)) (text (slice u8))]
+(defn chat-message [(a (dyn Allocator)) (role String) (text String)]
   (-> JVal)
   (let [message (jv-object a)]
     (jv-put! message "role" (JStr role))

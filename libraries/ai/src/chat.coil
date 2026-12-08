@@ -10,15 +10,15 @@
 ;;; provider-specific content blocks and complete tool-call replay without losing
 ;;; information by forcing them through a text-only message type.
 (defstruct ChatRequest
-  [(model (slice u8))
+  [(model String)
    (messages JVal)
    (tools JVal)
    (timeout-ms i64)])
 
 (defstruct ChatResponse
-  [(text (slice u8))
+  [(text String)
    (tool-calls JVal)
-   (finish-reason (slice u8))
+   (finish-reason String)
    ;;; All input tokens, the cached ones included.
    (input-tokens i64)
    ;;; The part of `input-tokens` the provider served from its prompt cache.
@@ -27,9 +27,9 @@
    (raw JVal)])
 
 (defstruct ChatError
-  [(kind (slice u8))
+  [(kind String)
    (status i64)
-   (message (slice u8))])
+   (message String)])
 
 (defsum ChatResult
   (ChatOk [(value ChatResponse)])
@@ -42,7 +42,7 @@
     (-> ChatResult)))
 
 (defstruct ChatDelta
-  [(text (slice u8))
+  [(text String)
    (tool-calls JVal)
    (finish-reason (slice u8))
    (raw JVal)])
@@ -61,7 +61,7 @@
                     (sink (dyn ChatDeltaSink))]
     (-> StreamResult)))
 
-(defn chat-error [(kind (slice u8)) (status i64) (message (slice u8))]
+(defn chat-error [(kind String) (status i64) (message String)]
   (-> ChatError)
   (ChatError
     :kind kind
@@ -70,10 +70,10 @@
 
 (defn object-new [(a (dyn Allocator))] (-> JVal)
   (JObj (box! a
-              (HashMap (slice u8) JVal)
-              (HashMap::new [(slice u8) JVal] a (keyops-borrowed)))))
+              (HashMap String JVal)
+              (HashMap::new [String JVal] a (String::keyops-borrowed)))))
 
-(defn object-put! [(object (ptr JVal)) (key (slice u8)) (value JVal)] (-> bool)
+(defn object-put! [(object (ptr JVal)) (key String) (value JVal)] (-> bool)
   (match (load object)
     (JObj [map] (do (set! map key value) true))
     (_ false)))
@@ -88,7 +88,7 @@
 
 ;;; A convenient first message for small applications. The result and its
 ;;; children live in `a`; callers can use their normal request arena.
-(defn user-messages [(a (dyn Allocator)) (prompt (slice u8))] (-> JVal)
+(defn user-messages [(a (dyn Allocator)) (prompt String)] (-> JVal)
   (let [(mut messages) (array-new a)
         (mut message) (object-new a)]
     (object-put! (mut message) "role" (JStr "user"))

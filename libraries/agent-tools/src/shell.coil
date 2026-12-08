@@ -119,23 +119,23 @@
 ;;; dropped, and the tail in order. Invalid UTF-8 (including a sequence cut at
 ;;; a boundary) is replaced with U+FFFD.
 (defn capture-render [(a (dyn Allocator)) (capture (ptr OutputCapture))]
-  (-> (slice u8))
+  (-> String)
   (let [(mut b) (StrBuf::new a)
         omitted (capture-omitted capture)
         tail (slice (.tail capture))
         start (.tail-start capture)]
-    (push-str! (mut b) (slice (.head capture)))
+    (push-str! (mut b) (cast String (slice (.head capture))))
     (when (> omitted 0)
       (push-str! (mut b) "\n\x2026; ")
       (push-i64! (mut b) omitted)
       (push-str! (mut b) " bytes omitted \x2026;\n")
       0)
-    (push-str! (mut b) (subslice tail start (len tail)))
-    (push-str! (mut b) (subslice tail 0 start))
+    (push-str! (mut b) (cast String (subslice tail start (len tail))))
+    (push-str! (mut b) (cast String (subslice tail 0 start)))
     (let [raw (finish! (mut b))
           clean (sanitize-utf8 a raw)]
       (when (!= (data clean) (data raw))
-        (free-bytes a raw 1)
+        (free-bytes a (cast (slice u8) raw) 1)
         0)
       clean)))
 
@@ -157,7 +157,7 @@
    (signal i64)
    (timed-out bool)
    (cancelled bool)
-   (output (slice u8))
+   (output String)
    (output-bytes i64)
    (output-lines i64)
    (omitted-bytes i64)])
@@ -165,15 +165,15 @@
 ;;; A program to supervise. `args` excludes argv[0]. The program runs in its
 ;;; own process group with stdin from /dev/null and stderr merged into stdout.
 (defstruct ExecSpec
-  [(program (slice u8))
-   (args (slice (slice u8)))
-   (cwd (slice u8))
+  [(program String)
+   (args (slice String))
+   (cwd String)
    (timeout-ms i64)
    (head-bytes i64)
    (tail-bytes i64)])
 
 (defn subprocess-error-text [(a (dyn Allocator))
-                             (error subprocess/SubprocessError)] (-> (slice u8))
+                             (error subprocess/SubprocessError)] (-> String)
   (match error
     (subprocess/InvalidCommand [] "invalid command")
     (subprocess/OutOfMemory [] "out of memory")
@@ -330,20 +330,20 @@
     (sys/c-string-free a (.cwd spec) cwd)
     (match spawned
       (Err [error]
-           (Err (join3 a
+           (Err (cast (slice u8) (join3 a
                        (join3 a
                               "could not start "
                               (quoted a (.program spec))
                               " in ")
                        (quoted a (.cwd spec))
-                       (join2 a ": " (subprocess-error-text a error)))))
+                       (join2 a ": " (subprocess-error-text a error))))))
       (Ok [_]
           (match (alloc [u8] a READ_CHUNK_BYTES)
             (None []
                   (do
                     (kill-and-wait child)
                     (close child)
-                    (Err "out of memory allocating the output buffer")))
+                    (Err (cast (slice u8) "out of memory allocating the output buffer"))))
             (Some [buffer]
                   (let [pid (.pid child)
                         (mut info) (zeroed (array u8 128))
@@ -409,9 +409,9 @@
                              (close child)
                              (capture-free! (mut capture))
                              (free [u8] a buffer)
-                             (Err (join2 a
+                             (Err (cast (slice u8) (join2 a
                                          "could not collect the command's exit status: "
-                                         (subprocess-error-text a error)))))
+                                         (subprocess-error-text a error))))))
                       (Ok [status]
                           (let [parts (status-parts status)
                                 output (capture-render a (mut capture))
@@ -440,12 +440,12 @@
 (defn run-command [(a (dyn Allocator))
                    (workspace Workspace)
                    (policy SandboxPolicy)
-                   (command (slice u8))
+                   (command String)
                    (timeout-ms i64)
                    (context (dyn ToolContext))]
   (-> (Result CommandResult (slice u8)))
   (if (<= timeout-ms 0)
-      (Err "timeout must be positive")
+      (Err (cast (slice u8) "timeout must be positive"))
       (let [root (workspace-root workspace)
             (mut argv) (sandbox-argv a policy root command)
             all (slice argv)
@@ -463,7 +463,7 @@
         result)))
 
 ;;; "5s" for whole seconds, otherwise "1500ms".
-(defn duration-text [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn duration-text [(a (dyn Allocator)) (ms i64)] (-> String)
   (let [(mut b) (StrBuf::new a)]
     (if (= (% ms 1000) 0)
         (do (push-i64! (mut b) (/ ms 1000)) (push-str! (mut b) "s"))
@@ -474,7 +474,7 @@
 ;;; `exit N (killed by signal S)`, `timed out after Ns …`, or `cancelled …`.
 (defn command-report [(a (dyn Allocator))
                       (result CommandResult)
-                      (timeout-ms i64)] (-> (slice u8))
+                      (timeout-ms i64)] (-> String)
   (let [(mut b) (StrBuf::new a)
         output (.output result)]
     (if (= (len output) 0)
@@ -527,11 +527,11 @@
        "Run a shell command (/bin/sh -c) in the workspace root. stdout and stderr are merged; long output keeps the first and last 8 KB. The result ends with the exit code. Processes the command leaves running in the background are stopped when it finishes. The command is sandboxed: it can write only inside the workspace and temporary directories.")
 
 ;;; The first line of `command`, at most about 80 bytes, with "…" when cut.
-(defn command-headline [(a (dyn Allocator)) (command (slice u8))]
-  (-> (slice u8))
+(defn command-headline [(a (dyn Allocator)) (command String)]
+  (-> String)
   (let [trimmed (trim command)
         newline (match (find trimmed "\n") (Some [i] i) (None [] -1))
-        line (if (>= newline 0) (subslice trimmed 0 newline) trimmed)
+        line (if (>= newline 0) (String::sub trimmed 0 newline) trimmed)
         short (utf8-prefix line 80)]
     (if (and (= (len short) (len line)) (< newline 0))
         short
@@ -542,9 +542,9 @@
     (JNull [] (Ok (* SHELL_DEFAULT_TIMEOUT_SECONDS 1000)))
     (JInt [n]
           (if (or (< n 1) (> n SHELL_MAX_TIMEOUT_SECONDS))
-              (Err "timeout_seconds must be between 1 and 3600")
+              (Err (cast (slice u8) "timeout_seconds must be between 1 and 3600"))
               (Ok (* n 1000))))
-    (_ (Err "timeout_seconds must be an integer number of seconds"))))
+    (_ (Err (cast (slice u8) "timeout_seconds must be an integer number of seconds")))))
 
 (impl Tool ShellTool
   (tool-spec [(self (ptr ShellTool))] (-> ToolSpec)
@@ -557,7 +557,7 @@
       :parameters SHELL_SCHEMA
       :self-checked false))
   (tool-summary [(self (ptr ShellTool)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     (join2 a "$ " (command-headline a (call-string call "command"))))
   (tool-run [(self (ptr ShellTool))
              (a (dyn Allocator))
@@ -567,7 +567,7 @@
       (if (= (len (trim command)) 0)
           (ToolFailed "command is required: pass shell source such as \"ls -la\"")
           (match (shell-timeout-ms call)
-            (Err [message] (ToolFailed message))
+            (Err [message] (ToolFailed (cast String message)))
             (Ok [timeout-ms]
                 (match (run-command a
                                     (.workspace self)
@@ -575,5 +575,5 @@
                                     command
                                     timeout-ms
                                     context)
-                  (Err [message] (ToolFailed message))
+                  (Err [message] (ToolFailed (cast String message)))
                   (Ok [result] (ToolOk (command-report a result timeout-ms))))))))))

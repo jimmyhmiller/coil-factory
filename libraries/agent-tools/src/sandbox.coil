@@ -16,7 +16,7 @@
 ;;; macOS sandbox compares resolved paths, so "/tmp/x" would never match.
 (defstruct SandboxOptions
   [(allow-network bool)
-   (extra-writable (slice (slice u8)))])
+   (extra-writable (slice String))])
 
 ;;; How shell commands are confined.
 ;;; - `NoSandbox`: run `/bin/sh -c` directly.
@@ -33,20 +33,20 @@
 (const SHELL "/bin/sh")
 
 (defn sandbox-options [(allow-network bool)] (-> SandboxOptions)
-  (SandboxOptions :allow-network allow-network :extra-writable (slice::new (primitive/cast (ptr (slice u8)) 0) 0)))
+  (SandboxOptions :allow-network allow-network :extra-writable (slice::new (primitive/cast (ptr String) 0) 0)))
 
-(defn sandbox-options-with-paths [(allow-network bool) (extra-writable (slice (slice u8)))] (-> SandboxOptions)
+(defn sandbox-options-with-paths [(allow-network bool) (extra-writable (slice String))] (-> SandboxOptions)
   (SandboxOptions :allow-network allow-network :extra-writable extra-writable))
 
 (defn sandbox-name [(policy SandboxPolicy)] (-> (slice u8))
   (match policy
-    (NoSandbox [] "none")
-    (MacSandbox [_] "sandbox-exec")
-    (Bubblewrap [_] "bwrap")))
+    (NoSandbox [] (cast (slice u8) "none"))
+    (MacSandbox [_] (cast (slice u8) "sandbox-exec"))
+    (Bubblewrap [_] (cast (slice u8) "bwrap"))))
 
 ;;; A string literal in the sandbox profile language: quotes and backslashes
 ;;; are escaped, everything else is taken literally.
-(defn sbpl-string [(b (mut StrBuf)) (text (slice u8))] (-> i64)
+(defn sbpl-string [(b (mut StrBuf)) (text String)] (-> i64)
   (push! (mut b) (primitive/cast u8 #\"))
   (let [(mut i) 0]
     (loop (if (>= (load i) (len text))
@@ -60,13 +60,13 @@
   (push! (mut b) (primitive/cast u8 #\"))
   0)
 
-(defn sbpl-subpath [(b (mut StrBuf)) (path (slice u8))] (-> i64)
+(defn sbpl-subpath [(b (mut StrBuf)) (path String)] (-> i64)
   (push-str! (mut b) " (subpath ")
   (sbpl-string (mut b) path)
   (push-str! (mut b) ")")
   0)
 
-(defn sbpl-literal [(b (mut StrBuf)) (path (slice u8))] (-> i64)
+(defn sbpl-literal [(b (mut StrBuf)) (path String)] (-> i64)
   (push-str! (mut b) " (literal ")
   (sbpl-string (mut b) path)
   (push-str! (mut b) ")")
@@ -78,7 +78,7 @@
 ;;; /private/var/folders), the terminal and null devices, and `extra-writable`.
 ;;; Without network access, IP traffic in both directions is denied; local
 ;;; Unix-domain sockets (used by system services) keep working.
-(defn mac-profile [(a (dyn Allocator)) (root (slice u8)) (options SandboxOptions)] (-> (slice u8))
+(defn mac-profile [(a (dyn Allocator)) (root String) (options SandboxOptions)] (-> String)
   (let [(mut b) (StrBuf::new a)
         extra (.extra-writable options)]
     (push-str! (mut b) "(version 1)(allow default)(deny file-write*)(allow file-write*")
@@ -104,7 +104,7 @@
       0)
     (finish! (mut b))))
 
-(defn push-all! [(argv (mut (ArrayList (slice u8)))) (items (slice (slice u8)))] (-> i64)
+(defn push-all! [(argv (mut (ArrayList String))) (items (slice String))] (-> i64)
   (let [(mut i) 0]
     (loop (if (>= (load i) (len items))
               (break)
@@ -115,14 +115,14 @@
 ;;; The complete argv (argv[0] is the program) that runs `/bin/sh -c command`
 ;;; under `policy`, with the workspace root as the writable directory. The
 ;;; caller runs it with the working directory set to `root`.
-(defn sandbox-argv [(a (dyn Allocator)) (policy SandboxPolicy) (root (slice u8)) (command (slice u8))] (-> (ArrayList (slice u8)))
+(defn sandbox-argv [(a (dyn Allocator)) (policy SandboxPolicy) (root String) (command String)] (-> (ArrayList String))
   (sandbox-program-argv a policy root [SHELL "-c" command]))
 
 ;;; The complete argv that runs `program` (its own argv, program first) under
 ;;; `policy`, with the workspace root as the writable directory: for confining
 ;;; a whole program, such as another agent, rather than one shell command.
-(defn sandbox-program-argv [(a (dyn Allocator)) (policy SandboxPolicy) (root (slice u8)) (program (slice (slice u8)))] (-> (ArrayList (slice u8)))
-  (let [(mut argv) (ArrayList::new [(slice u8)] a)]
+(defn sandbox-program-argv [(a (dyn Allocator)) (policy SandboxPolicy) (root String) (program (slice String))] (-> (ArrayList String))
+  (let [(mut argv) (ArrayList::new [String] a)]
     (match policy
       (NoSandbox [] 0)
       (MacSandbox [options]
@@ -168,14 +168,14 @@
           (MacSandbox options)
           (NoSandbox))))
 
-(defn trim-trailing-newlines [(text (slice u8))] (-> (slice u8))
+(defn trim-trailing-newlines [(text (slice u8))] (-> String)
   (let [(mut n) (len text)]
     (loop (if (and (> (load n) 0)
                    (or (= (get text (- (load n) 1)) (primitive/cast u8 #\newline))
                        (= (get text (- (load n) 1)) (primitive/cast u8 #\return))))
               (set! n (- (load n) 1))
               (break)))
-    (subslice text 0 (load n))))
+    (cast String (subslice text 0 (load n)))))
 
 ;;; The directories git writes to for this workspace, beyond the workspace
 ;;; itself. A plain checkout keeps everything in `<root>/.git`, so this is
@@ -183,8 +183,8 @@
 ;;; `<main>/.git/worktrees/<name>`, and commits write objects and refs into the
 ;;; main repository's `.git`; that common directory is returned (canonical), so
 ;;; a sandboxed agent can still commit. Err explains a malformed `.git` file.
-(defn workspace-git-dirs [(a (dyn Allocator)) (workspace Workspace)] (-> (Result (ArrayList (slice u8)) (slice u8)))
-  (let [(mut dirs) (ArrayList::new [(slice u8)] a)
+(defn workspace-git-dirs [(a (dyn Allocator)) (workspace Workspace)] (-> (Result (ArrayList String) (slice u8)))
+  (let [(mut dirs) (ArrayList::new [String] a)
         root (workspace-root workspace)
         dotgit (join2 a root "/.git")]
     (if (or (not (sys/existing-file? a dotgit)) (sys/directory? a dotgit))
@@ -192,15 +192,15 @@
         (match (sys/read-small-file a dotgit 4096)
           (Err [message] (Err message))
           (Ok [text]
-              (if (not (starts-with text "gitdir: "))
-                  (Err (join3 a "the .git file in " root " does not start with \"gitdir: \""))
+              (if (not (starts-with (cast String text) "gitdir: "))
+                  (Err (cast (slice u8) (join3 a "the .git file in " root " does not start with \"gitdir: \"")))
                   (let [target (trim-trailing-newlines (subslice text 8 (len text)))
                         gitdir (if (and (> (len target) 0) (= (get target 0) (primitive/cast u8 #\/)))
                                    target
                                    (join3 a root "/" target))]
                     (match (sys/real-path a gitdir)
                       (sys/PathErrno [code]
-                                     (Err (join3 a "cannot resolve the worktree git directory " gitdir (join2 a ": " (sys/errno-text code)))))
+                                     (Err (cast (slice u8) (join3 a "cannot resolve the worktree git directory " gitdir (join2 a ": " (sys/errno-text code))))))
                       (sys/PathOk [real-gitdir]
                                   (let [commondir-file (join2 a real-gitdir "/commondir")]
                                     (if (not (sys/existing-file? a commondir-file))
@@ -214,7 +214,7 @@
                                                                     (join3 a real-gitdir "/" common))]
                                                 (match (sys/real-path a common-path)
                                                   (sys/PathErrno [code]
-                                                                 (Err (join3 a "cannot resolve the common git directory " common-path (join2 a ": " (sys/errno-text code)))))
+                                                                 (Err (cast (slice u8) (join3 a "cannot resolve the common git directory " common-path (join2 a ": " (sys/errno-text code))))))
                                                   (sys/PathOk [real-common]
                                                               (do (push! (mut dirs) real-common)
                                                                   (Ok (load dirs)))))))))))))))))))

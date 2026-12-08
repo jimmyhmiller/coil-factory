@@ -49,60 +49,60 @@
   [(harness (dyn Harness))
    ;;; What the journal and dashboard show: the model, and the harness when it
    ;;; is not the builtin one.
-   (label (slice u8))
+   (label String)
    ;;; The name the agent sees for the finish tool.
-   (finish-tool (slice u8))
+   (finish-tool String)
    ;;; What the harness puts in front of the names of tools served to it
    ;;; over MCP, as the agent sees them ("factory_" for OpenCode).
-   (tool-prefix (slice u8))
-   (workspace-note (slice u8))
-   (tools-note (slice u8))])
+   (tool-prefix String)
+   (workspace-note String)
+   (tools-note String)])
 
 (defsum AgentSetup
   (AgentReady [(agent StationAgent)])
-  (AgentUnavailable [(message (slice u8))]))
+  (AgentUnavailable [(message String)]))
 
 (defstruct AgentRequest
-  [(harness (slice u8))
+  [(harness String)
    ;;; "" means the harness's default on this site.
-   (model (slice u8))
+   (model String)
    ;;; Codex service tier: empty for standard, priority for Fast.
-   (service-tier (slice u8))
+   (service-tier String)
    ;;; Tool groups: `files`, `read`, `shell`, comma-separated; "" for none.
-   (tools (slice u8))
+   (tools String)
    ;;; Whether the agent has the `finish` tool (stations do; reviewers don't).
    (finish bool)
-   (gate (slice u8))
-   (workspace (slice u8))
-   (run-dir (slice u8))
+   (gate String)
+   (workspace String)
+   (run-dir String)
    ;;; Names the agent: its station, or `review-<reviewer>`.
-   (station (slice u8))
+   (station String)
    ;;; Keeps this agent's OpenCode sessions apart from the stations' ("" for a
    ;;; station), so a reviewer never shares a session database with the agent
    ;;; it is watching.
-   (state-key (slice u8))
+   (state-key String)
    ;;; Tools of the agent's own, offered after its tool groups: a standalone
    ;;; agent's (factory.agenttools). Empty for stations and reviewers.
    (extra-tools (slice (dyn Tool)))
    ;;; The command (program first) that serves `extra-tools` over MCP, for a
    ;;; harness that runs the agent in another program; empty for none. The
    ;;; harness adds `--ready FILE`.
-   (agent-server (slice (slice u8)))
+   (agent-server (slice String))
    ;;; The name of the extra tool that ends a run, when `finish` is false; ""
    ;;; for none.
-   (stop-tool (slice u8))])
+   (stop-tool String)])
 
 ;;; No tools of an agent's own, for stations and reviewers.
 (defn no-extra-tools [] (-> (slice (dyn Tool)))
   (slice::new (primitive/cast (ptr (dyn Tool)) 0) 0))
 
 ;;; No server for them either.
-(defn no-agent-server [] (-> (slice (slice u8)))
-  (slice::new (primitive/cast (ptr (slice u8)) 0) 0))
+(defn no-agent-server [] (-> (slice String))
+  (slice::new (primitive/cast (ptr String) 0) 0))
 
 (defn context-note [(a (dyn Allocator))
                     (request AgentRequest)
-                    (tools (slice u8))] (-> (slice u8))
+                    (tools String)] (-> String)
   (if (= (len (.run-dir request)) 0)
       tools
       (cat a
@@ -114,9 +114,9 @@
 ;;; Requests without persistent state keep the legacy finish-only server.
 (defn tool-server [(a (dyn Allocator))
                    (request AgentRequest)
-                   (home (slice u8))
-                   (ready-file (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut command) (ArrayList::new [(slice u8)] a)]
+                   (home String)
+                   (ready-file String)] (-> (ArrayList String))
+  (let [(mut command) (ArrayList::new [String] a)]
     (cond (and (> (len (.run-dir request)) 0)
                (= (len (.agent-server request)) 0))
             (do
@@ -143,7 +143,7 @@
           (> (len (.agent-server request)) 0)
             (do
               (for word (iter (.agent-server request))
-                (push! (mut command) word))
+                (push! (mut command) (cast String word)))
               (when (> (len (.run-dir request)) 0)
                 (for word (iter ["--sidebar-root"
                                  (.run-dir request)
@@ -161,15 +161,15 @@
 
 ;;; The name of the tool that ends the agent's runs, as the harness reports
 ;;; it; "" for none.
-(defn stop-name [(request AgentRequest)] (-> (slice u8))
+(defn stop-name [(request AgentRequest)] (-> String)
   (if (.finish request) "finish" (.stop-tool request)))
 
 ;;; The model a request resolves to in its harness: the one it names, else the
 ;;; site's default for that harness. "" when neither exists: the factory has no
 ;;; model of its own to fall back on.
 (defn effective-model [(config (ptr SiteConfig))
-                       (harness (slice u8))
-                       (model (slice u8))] (-> (slice u8))
+                       (harness String)
+                       (model String)] (-> String)
   (cond (> (len model) 0) model
         (= harness "opencode") (.opencode-model config)
         (= harness "codex") (.codex-model config)
@@ -177,14 +177,14 @@
         :else (.default-model config)))
 
 ;;; The site.json key that holds a harness's default model, quoted.
-(defn model-setting [(harness (slice u8))] (-> (slice u8))
+(defn model-setting [(harness String)] (-> String)
   (cond (= harness "opencode") "\"opencode_model\""
         (= harness "codex") "\"codex_model\""
         (= harness "claude") "\"claude_model\""
         :else "\"default_model\""))
 
 ;;; Where a model can be chosen, for a message about one that is missing.
-(defn model-choices [(harness (slice u8))] (-> (slice u8))
+(defn model-choices [(harness String)] (-> String)
   (cond (= harness "opencode")
           "--model, `model:` in the factory or station, or \"opencode_model\" in site.json"
         (= harness "codex")
@@ -194,7 +194,7 @@
         :else
           "--model, `model:` in the factory or station, or \"default_model\" in site.json"))
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -256,7 +256,7 @@
                                         (.workspace request)
                                         (.tools request)
                                         (.isolation config))
-                 (Some [problem] (AgentUnavailable problem))
+                 (Some [problem] (AgentUnavailable (cast String problem)))
                  (None []
                        (block :tools
                          (when (.finish request)
@@ -333,7 +333,7 @@
                                     (env-or a "HOME" "/")
                                     ".opencode/bin/opencode"))))))
 
-(defn has-group? [(a (dyn Allocator)) (tools (slice u8)) (group (slice u8))]
+(defn has-group? [(a (dyn Allocator)) (tools String) (group String)]
   (-> bool)
   (let [(mut found) false]
     (for name (iter (split-groups a tools))
@@ -347,7 +347,7 @@
 ;;; ("OpenCode's free tier can only be used from within OpenCode"), and a
 ;;; denied tool is removed from the request. They are refused by the guard
 ;;; plugin instead (`opencode-guard`), which keeps them offered.
-(defn opencode-permission [(a (dyn Allocator)) (tools (slice u8))] (-> JVal)
+(defn opencode-permission [(a (dyn Allocator)) (tools String)] (-> JVal)
   (let [permission (jv-object a)
         files (has-group? a tools "files")
         look (or files (has-group? a tools "read"))]
@@ -360,9 +360,9 @@
 
 ;;; The OpenCode tools a station may not call that permissions cannot remove
 ;;; (see `opencode-permission`), with the reason the agent is shown.
-(defn opencode-refusals [(a (dyn Allocator)) (tools (slice u8))]
-  (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn opencode-refusals [(a (dyn Allocator)) (tools String)]
+  (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (when (not (has-group? a tools "shell"))
       (push! (mut out) "bash")
       (push! (mut out)
@@ -382,14 +382,14 @@
     (load out)))
 
 ;;; A JSON string literal.
-(defn json-string [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn json-string [(a (dyn Allocator)) (text String)] (-> String)
   (jv-encode a (JStr text)))
 
 ;;; An OpenCode plugin that refuses calls to the tools in `refusals`
 ;;; (tool, reason, tool, reason, ...), keeping them offered to the model.
 (defn opencode-guard [(a (dyn Allocator))
-                      (station (slice u8))
-                      (refusals (slice (slice u8)))] (-> (slice u8))
+                      (station String)
+                      (refusals (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut i) 0]
     (push-str! (mut out) "// Generated by the factory for the station ")
@@ -410,8 +410,8 @@
                "};\nexport const FactoryGuard = async () => ({\n  \"tool.execute.before\": async (input) => {\n    const why = refused[input.tool];\n    if (why) throw new Error(why);\n  },\n});\n")
     (finish! (mut out))))
 
-(defn opencode-tools-note [(a (dyn Allocator)) (tools (slice u8))]
-  (-> (slice u8))
+(defn opencode-tools-note [(a (dyn Allocator)) (tools String)]
+  (-> String)
   (let [files (has-group? a tools "files")
         shell (has-group? a tools "shell")]
     (cond (and files shell)
@@ -423,8 +423,8 @@
           shell "OpenCode's bash; no file tools"
           :else "none")))
 
-(defn ensure-dirs! [(a (dyn Allocator)) (dirs (slice (slice u8)))]
-  (-> (slice u8))
+(defn ensure-dirs! [(a (dyn Allocator)) (dirs (slice String))]
+  (-> String)
   (let [(mut problem) ""]
     (for dir (iter dirs)
       (when (= (len (load problem)) 0)
@@ -440,24 +440,24 @@
 ;;; how OpenCode reaches the model). Empty without isolation.
 (defn opencode-launcher [(a (dyn Allocator))
                          (config (ptr SiteConfig))
-                         (workspace (slice u8))
-                         (writable (slice (slice u8)))]
-  (-> (Result (slice (slice u8)) (slice u8)))
+                         (workspace String)
+                         (writable (slice String))]
+  (-> (Result (slice String) (slice u8)))
   (if (= (.isolation config) "none")
-      (Ok (slice::new (primitive/cast (ptr (slice u8)) 0) 0))
+      (Ok (slice::new (primitive/cast (ptr String) 0) 0))
       (match (ws/workspace-open a workspace)
         (Err [message] (Err message))
         (Ok [opened]
             (match (sandbox/workspace-sandbox-options a opened true)
               (Err [message] (Err message))
               (Ok [base]
-                  (let [(mut paths) (ArrayList::new [(slice u8)] a)]
+                  (let [(mut paths) (ArrayList::new [String] a)]
                     (for path (iter (.extra-writable base))
                       (push! (mut paths) path))
                     (for path (iter writable)
                       ;; The macOS sandbox compares canonical paths.
                       (match (real-path a path)
-                        (Some [canonical] (push! (mut paths) canonical))
+                        (Some [canonical] (push! (mut paths) (cast String canonical)))
                         (None [] (push! (mut paths) path))))
                     (let [options
                             (sandbox/sandbox-options-with-paths true
@@ -465,12 +465,12 @@
                           policy (sandbox/sandbox-detect a options)]
                       (match policy
                         (sandbox/NoSandbox []
-                                           (Err "this site's isolation is \"sandbox\" but this machine has neither sandbox-exec nor bwrap"))
+                                           (Err (cast (slice u8) "this site's isolation is \"sandbox\" but this machine has neither sandbox-exec nor bwrap")))
                         (_ (let [(mut argv)
                                    (sandbox/sandbox-program-argv a
                                                                  policy
                                                                  (ws/workspace-root opened)
-                                                                 (slice::new (primitive/cast (ptr (slice u8))
+                                                                 (slice::new (primitive/cast (ptr String)
                                                                                              0)
                                                                              0))]
                              (Ok (slice argv)))))))))))))
@@ -529,7 +529,7 @@
                                            (path-join a (.run-dir request) "questions")])
                   (Ok [argv] argv)
                   (Err [message]
-                       (return-from :setup (AgentUnavailable message))))
+                       (return-from :setup (AgentUnavailable (cast String message)))))
               model (effective-model config "opencode" (.model request))
               ready-file
                 (path-join a root (cat a [(.station request) ".ready"]))
@@ -571,7 +571,7 @@
                         opencode/OpenCodeHarness
                         (opencode/opencode-new a
                                                (opencode/OpenCodeOptions :program
-                                                                         program
+                                                                         (cast String program)
                                                                          :launcher
                                                                          launcher
                                                                          :workdir
@@ -651,7 +651,7 @@
 
 ;;; Codex's home, where it keeps its threads' session logs: CODEX_HOME, else
 ;;; `~/.codex`.
-(defn codex-home [(a (dyn Allocator))] (-> (slice u8))
+(defn codex-home [(a (dyn Allocator))] (-> String)
   (let [given (env-or a "CODEX_HOME" "")]
     (if (> (len given) 0) given (path-join a (env-or a "HOME" "/") ".codex"))))
 
@@ -659,19 +659,19 @@
 ;;; patch tool and cannot take either away, so only two shapes fit: both
 ;;; groups (the workspace is writable), or none of them (read-only; `read`
 ;;; looks without changing anything). Anything else is refused, not widened.
-(defn codex-sandbox [(a (dyn Allocator)) (tools (slice u8))]
+(defn codex-sandbox [(a (dyn Allocator)) (tools String)]
   (-> (Result (slice u8) (slice u8)))
   (let [files (has-group? a tools "files")
         shell (has-group? a tools "shell")]
-    (cond (and files shell) (Ok "workspace-write")
-          (and (not files) (not shell)) (Ok "read-only")
+    (cond (and files shell) (Ok (cast (slice u8) "workspace-write"))
+          (and (not files) (not shell)) (Ok (cast (slice u8) "read-only"))
           :else
-            (Err (cat a
+            (Err (cast (slice u8) (cat a
                       ["the codex harness cannot give an agent only part of files and shell (its tools are: "
                        tools
-                       "): Codex always has both, so give it both, or neither (read-only), or use another harness"])))))
+                       "): Codex always has both, so give it both, or neither (read-only), or use another harness"]))))))
 
-(defn codex-tools-note [(sandbox (slice u8))] (-> (slice u8))
+(defn codex-tools-note [(sandbox String)] (-> String)
   (if (= sandbox "workspace-write")
       "Codex's shell and file editing; commands run in Codex's sandbox, which can write only inside the workspace"
       "Codex's shell, read-only: you can look at and run things, but nothing you run can change files"))
@@ -681,9 +681,9 @@
 ;;; agent gets none.
 (defn codex-settings [(a (dyn Allocator))
                       (config (ptr SiteConfig))
-                      (sandbox (slice u8))] (-> (slice (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
-        (mut roots) (ArrayList::new [(slice u8)] a)]
+                      (sandbox String)] (-> (slice String))
+  (let [(mut out) (ArrayList::new [String] a)
+        (mut roots) (ArrayList::new [String] a)]
     (push! (mut out)
            (if (= sandbox "workspace-write")
                "features.multi_agent=true"
@@ -700,7 +700,7 @@
                    (if (or (= path "~") (starts-with path "~/"))
                        (path-join a
                                   (env-or a "HOME" "/")
-                                  (subslice path
+                                  (String::sub path
                                             (if (= path "~") 1 2)
                                             (len path)))
                        path))
@@ -716,10 +716,10 @@
 
 (defn codex-tier-settings [(a (dyn Allocator))
                            (config (ptr SiteConfig))
-                           (sandbox (slice u8))
-                           (tier (slice u8))]
-  (-> (slice (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+                           (sandbox String)
+                           (tier String)]
+  (-> (slice String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for setting (iter (codex-settings a config sandbox))
       (push! (mut out) setting))
     (when (> (len tier) 0)
@@ -729,9 +729,9 @@
 ;;; Codex ends MCP calls after a minute by default; ask_user_and_wait holds
 ;;; its call open while the person decides.
 (defn codex-call-settings [(a (dyn Allocator))
-                           (settings (slice (slice u8)))
-                           (server bool)] (-> (slice (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
+                           (settings (slice String))
+                           (server bool)] (-> (slice String))
+  (let [(mut out) (ArrayList::new [String] a)
         (mut seconds) (StrBuf::new a)]
     (for setting (iter settings) (push! (mut out) setting))
     (when server
@@ -742,7 +742,7 @@
 
 ;;; The file a waiting question call keeps, which exempts the agent from its
 ;;; idle timeout; "" without persistent state.
-(defn wait-file [(a (dyn Allocator)) (request AgentRequest)] (-> (slice u8))
+(defn wait-file [(a (dyn Allocator)) (request AgentRequest)] (-> String)
   (if (= (len (.run-dir request)) 0)
       ""
       (questions/wait-file a (.run-dir request) (.station request))))
@@ -764,7 +764,7 @@
             sandbox
               (match (codex-sandbox a (.tools request))
                 (Ok [mode] mode)
-                (Err [message] (return-from :setup (AgentUnavailable message))))
+                (Err [message] (return-from :setup (AgentUnavailable (cast String message)))))
             root (path-join a (.run-dir request) "codex")
             problem (ensure-dirs! a [root])]
         (when (> (len problem) 0)
@@ -779,11 +779,11 @@
                         codex/CodexHarness
                         (codex/codex-new a
                                          (codex/CodexOptions
-                                           :program program
+                                           :program (cast String program)
                                            :workdir (.workspace request)
                                            :home (codex-home a)
                                            :model model
-                                           :sandbox sandbox
+                                           :sandbox (cast String sandbox)
                                            :stop-server "factory"
                                            :stop-command (slice command)
                                            :stop-tool stop
@@ -796,7 +796,7 @@
                                              (codex-call-settings a
                                                                   (codex-tier-settings a
                                                                                        config
-                                                                                       sandbox
+                                                                                       (cast String sandbox)
                                                                                        (.service-tier request))
                                                                   (> (len command) 0))
                                            :wait-file (wait-file a request)
@@ -811,9 +811,9 @@
                           :workspace-note
                             "Your shell starts in that directory. Keep every change inside it: Codex's sandbox refuses writes outside it."
                           :tools-note
-                            (context-note a request (codex-tools-note sandbox)))))))))
+                            (context-note a request (codex-tools-note (cast String sandbox))))))))))
 
-(defn claude-tools [(a (dyn Allocator)) (tools (slice u8))] (-> (slice u8))
+(defn claude-tools [(a (dyn Allocator)) (tools String)] (-> String)
   (let [files (has-group? a tools "files")
         shell (has-group? a tools "shell")
         look (or files (has-group? a tools "read"))
@@ -869,7 +869,7 @@
                                                       ".claude")])
                   (Ok [argv] argv)
                   (Err [message]
-                       (return-from :setup (AgentUnavailable message))))
+                       (return-from :setup (AgentUnavailable (cast String message)))))
               ready (path-join a root (cat a [(.station request) ".ready"]))
               command (tool-server a request (.home config) ready)
               stop (stop-name request)
@@ -893,7 +893,7 @@
                         claude/ClaudeHarness
                         (claude/claude-new a
                                            (claude/ClaudeOptions
-                                             :program program
+                                             :program (cast String program)
                                              :launcher launcher
                                              :workdir (.workspace request)
                                              :model model

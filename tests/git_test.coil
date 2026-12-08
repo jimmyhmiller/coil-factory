@@ -6,7 +6,7 @@
 (import "factory.git" :use *)
 (import "factory.proc" :use *)
 
-(defn temp-dir [(a (dyn Allocator)) (name (slice u8))] (-> (slice u8))
+(defn temp-dir [(a (dyn Allocator)) (name String)] (-> String)
   (let [(mut path) (StrBuf::new a)]
     (push-str! (mut path) "/tmp/factory-git-test-")
     (push-i64! (mut path) (pid))
@@ -17,7 +17,7 @@
       (capture a "mkdir" ["-p" p] "" 10000)
       p)))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle) (Some [at] true) (None [] false)))
 
 (deftest a-run-worktree-commits-on-its-own-branch
@@ -29,13 +29,13 @@
     (let [worktree (finish! (mut wt))]
       (capture a "rm" ["-rf" worktree] "" 10000)
       (assert (git-ok? (git-init-scratch a repo)))
-      (let [base (match (git-head a repo) (Some [h] h) (None [] ""))]
+      (let [base (match (git-head a repo) (Some [h] h) (None [] (cast (slice u8) "")))]
         (assert (= (len base) 40))
-        (assert (git-ok? (git-worktree-add a repo worktree "factory/test-run" base)))
+        (assert (git-ok? (git-worktree-add a repo worktree "factory/test-run" (cast String base))))
         (assert (not (git-dirty? a worktree)))
         (fs/write-file a (str-concat-or a worktree "/hello.txt") "hi\n")
         (assert (git-dirty? a worktree))
-        (assert (contains? (git-diff-stat a worktree base) "hello.txt"))
+        (assert (contains? (git-diff-stat a worktree (cast String base)) "hello.txt"))
         (let [commit (git-commit-all a worktree "implement: say hi")]
           (assert (git-ok? commit))
           (assert (= (git-output commit) "committed")))
@@ -48,5 +48,5 @@
         ;; The original checkout is untouched.
         (assert (not (git-dirty? a repo)))))))
 
-(defn str-concat-or [(a (dyn Allocator)) (x (slice u8)) (y (slice u8))] (-> (slice u8))
+(defn str-concat-or [(a (dyn Allocator)) (x String) (y String)] (-> String)
   (match (concat a x y) (Some [s] s) (None [] "")))

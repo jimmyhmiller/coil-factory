@@ -33,19 +33,19 @@
 ;;; an input and prints its results as JSON. None of them needs the hub.
 
 (defstruct AgentRunOptions
-  [(reference (slice u8))
+  [(reference String)
    ;;; Where to look for the project; "" is the current directory.
-   (project (slice u8))
+   (project String)
    ;;; The input, already gathered from words, --input, --input-file, or stdin.
-   (input (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
+   (input String)
+   (model String)
+   (harness String)
    ;;; Where an outside harness keeps the conversation; "" for a temporary
    ;;; directory.
-   (state-dir (slice u8))
+   (state-dir String)
    (verbose bool)])
 
-(defn start-dir [(project (slice u8))] (-> (slice u8))
+(defn start-dir [(project String)] (-> String)
   (if (> (len project) 0) project "."))
 
 (defn read-stdin [(a (dyn Allocator))] (-> (Option (slice u8)))
@@ -59,22 +59,22 @@
                     (break)
                     (do
                       (push-str! (mut out)
-                                 (slice::new (cast (ptr u8) (mut buffer)) n))
+                                 (cast String (slice::new (cast (ptr u8) (mut buffer)) n)))
                       0)))))
-    (if (load failed) (None) (Some (finish! (mut out))))))
+    (if (load failed) (None) (Some (cast (slice u8) (finish! (mut out)))))))
 
 ;;; The input for `agent run`: --input, --input-file, the words after the
 ;;; agent's name, or else stdin.
 (defn gather-input [(a (dyn Allocator))
-                    (text (slice u8))
-                    (file (slice u8))
-                    (words (slice u8))] (-> (Result (slice u8) (slice u8)))
-  (cond (> (len text) 0) (Ok text)
+                    (text String)
+                    (file String)
+                    (words String)] (-> (Result (slice u8) (slice u8)))
+  (cond (> (len text) 0) (Ok (cast (slice u8) text))
         (> (len file) 0)
           (match (read-text a file)
             (Some [t] (Ok t))
-            (None [] (Err (join a ["cannot read " file]))))
-        (> (len words) 0) (Ok words)
+            (None [] (Err (cast (slice u8) (join a ["cannot read " file])))))
+        (> (len words) 0) (Ok (cast (slice u8) words))
         :else
           (do
             (when (style/tty? (cast i32 0))
@@ -82,7 +82,7 @@
               0)
             (match (read-stdin a)
               (Some [t] (Ok t))
-              (None [] (Err "cannot read the input from stdin"))))))
+              (None [] (Err (cast (slice u8) "cannot read the input from stdin")))))))
 
 ;;; The agent a reference names, parsed, or the exit code after reporting why
 ;;; not.
@@ -90,7 +90,7 @@
   (LoadedOk [(entry AgentEntry) (spec AgentSpec)])
   (LoadedBad [(code i64)]))
 
-(defn load-agent [(ctx (ptr Ctx)) (reference (slice u8)) (project (slice u8))]
+(defn load-agent [(ctx (ptr Ctx)) (reference String) (project String)]
   (-> Loaded)
   (let [a (.allocator ctx)
         term (.err ctx)
@@ -124,7 +124,7 @@
                                                           "\n"])))
                                       (LoadedBad 1))))))))
 
-(defn where-text [(a (dyn Allocator)) (entry (ptr AgentEntry))] (-> (slice u8))
+(defn where-text [(a (dyn Allocator)) (entry (ptr AgentEntry))] (-> String)
   (if (> (len (.path entry)) 0)
       (join a [(.origin entry) " · " (.path entry)])
       (.origin entry)))
@@ -132,8 +132,8 @@
 ;;; What a person should know before running it.
 (defn cautions [(a (dyn Allocator))
                 (spec (ptr AgentSpec))
-                (default-harness (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
+                (default-harness String)] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)
         harness (if (> (len (.harness spec)) 0) (.harness spec) default-harness)]
     (when (and (= harness "codex") (= (len (.tools spec)) 0))
       (push! (mut out)
@@ -144,7 +144,7 @@
 ;;; The harness and model a run here would use, and where each comes from.
 (defn runs-on [(a (dyn Allocator))
                (config (ptr SiteConfig))
-               (spec (ptr AgentSpec))] (-> (slice u8))
+               (spec (ptr AgentSpec))] (-> String)
   (let [harness
           (if (> (len (.harness spec)) 0)
               (.harness spec)
@@ -163,8 +163,8 @@
                           " in ~/.factory/site.json"]))])))
 
 (defn cmd-agent-check [(ctx (ptr Ctx))
-                       (reference (slice u8))
-                       (project (slice u8))] (-> i64)
+                       (reference String)
+                       (project String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]
     (match (load-agent ctx reference project)
@@ -208,7 +208,7 @@
                           (push-str! (mut checks) ", ")
                           0)
                         (push-str! (mut checks) "verbatim ")
-                        (push-str! (mut checks) field-name))
+                        (push-str! (mut checks) (cast String field-name)))
                       (style/table-row! (mut table)
                                         [(style/strong a term (.name tool))
                                          (if (= (.kind tool) "collect")
@@ -251,7 +251,7 @@
                     (say (join a [(style/warn a term "! ") caution])))
                   0)))))
 
-(defn cmd-agents [(ctx (ptr Ctx)) (project (slice u8))] (-> i64)
+(defn cmd-agents [(ctx (ptr Ctx)) (project String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)
         root (project-agents-root a (start-dir project) (.home ctx))
@@ -307,7 +307,7 @@
                                     [(if ok
                                          (style/ok a term "✓ ")
                                          (style/err a term "✗ "))
-                                     summary
+                                     (cast String summary)
                                      (if ok
                                          ""
                                          (join a
@@ -394,7 +394,7 @@
                       0
                       (fail-with ctx (.failure result))))))))
 
-(defn agent-template [(a (dyn Allocator)) (name (slice u8))] (-> (slice u8))
+(defn agent-template [(a (dyn Allocator)) (name String)] (-> String)
   (join a
         ["---\nname: "
          name
@@ -409,10 +409,10 @@
 ;;; `factory agent new NAME`: write a starting agent to the project's
 ;;; `.factory/agents/` (or the site's, or `out`), then check it.
 (defn cmd-agent-new [(ctx (ptr Ctx))
-                     (name (slice u8))
-                     (project (slice u8))
+                     (name String)
+                     (project String)
                      (site bool)
-                     (out (slice u8))] (-> i64)
+                     (out String)] (-> i64)
   (block
     :new
       (let [a (.allocator ctx)

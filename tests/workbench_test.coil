@@ -25,7 +25,7 @@
 (import "factory.sidebar" :as context)
 (import "factory.sidebar-test" :use [json ok])
 
-(defn standalone [(a (dyn Allocator)) (tag (slice u8))] (-> (ptr Dash))
+(defn standalone [(a (dyn Allocator)) (tag String)] (-> (ptr Dash))
   (let [d (box! a Dash (zeroed Dash))]
     (dash-init! d a (Hub :base-url "http://127.0.0.1:1" :token ""))
     (workbench/init! (field d workbench) a (fresh-home a tag))
@@ -115,15 +115,15 @@
                                   (.home w)
                                   "Existing")
             (Ok [id] id)
-            (_ (do (assert false) "")))]
+            (_ (do (assert false) (cast (slice u8) ""))))]
     (ok (context/update! a
-                         (session/path a (.home w) id "")
+                         (session/path a (.home w) (cast String id) "")
                          "assistant"
                          2
                          (json a
                                "{\"section\":\"notes\",\"title\":\"Keep this context\",\"items\":[]}")))
     (set! (.now d) 1000)
-    (open-personal! d id)
+    (open-personal! d (cast String id))
     (dashboard-key! d (Paste "unsent draft"))
     (dashboard-key! d (Ctrl #\p))
     (dashboard-key! d (Paste "model"))
@@ -131,12 +131,15 @@
     (model-options! d)
     (dashboard-key! d (Paste "Test Codex"))
     (dashboard-key! d (Enter))
-    (assert (= (.session-id w) id))
-    (assert (= (session/str (session/info a (.home w) id) "harness") "codex"))
-    (assert (= (session/str (session/info a (.home w) id) "model") "test-codex"))
+    (assert (= (.session-id w) (cast String id)))
+    (assert (= (session/str (session/info a (.home w) (cast String id))
+                            "harness")
+               "codex"))
+    (assert (= (session/str (session/info a (.home w) (cast String id)) "model")
+               "test-codex"))
     (assert (= (input-text (field (field d personal) input)) "unsent draft"))
     (assert (= (jv-count (session/list-sessions a (.home w))) 1))
-    (open-personal! d id)
+    (open-personal! d (cast String id))
     (assert (str-contains? (app-snapshot d 120 30 0 a) "Keep this context"))
     (catalog/close! a (.model-job w))))
 
@@ -236,7 +239,9 @@
     (let [screen (app-snapshot d 110 32 0 a)]
       (assert (str-contains? screen "/settings"))
       (let [footer " /settings · Ctrl-G\n"]
-        (assert (= (subslice screen (- (len screen) (len footer)) (len screen))
+        (assert (= (String::sub screen
+                                (- (len screen) (len footer))
+                                (len screen))
                    footer))))
     (for size (iter [0 1 4 20]) (app-snapshot d size size 0 a))
     (dashboard-key! d (Enter))
@@ -306,8 +311,8 @@
                                   (.home w)
                                   "Benchmark session")
             (Ok [id] id)
-            (_ (do (assert false) "")))
-        root (session/path a (.home w) id "")]
+            (_ (do (assert false) (cast (slice u8) ""))))
+        root (session/path a (.home w) (cast String id) "")]
     (ok (context/update! a
                          root
                          "assistant"
@@ -315,7 +320,7 @@
                          (json a
                                "{\"section\":\"results\",\"title\":\"Benchmark\",\"items\":[{\"id\":\"latest\",\"text\":\"42 ms\"}]}")))
     (set! (.now d) 1000)
-    (open-personal! d id)
+    (open-personal! d (cast String id))
     (dashboard-key! d (Paste "my draft"))
     (let [screen (app-snapshot d 120 30 0 a)]
       (assert (str-contains? screen "Context"))
@@ -334,7 +339,7 @@
     (new-personal! d)
     (assert (not (str-contains? (app-snapshot d 120 30 0 a) "31 ms")))
     (set! (.now d) 1800)
-    (open-personal! d id)
+    (open-personal! d (cast String id))
     (assert (str-contains? (app-snapshot d 120 30 0 a) "31 ms"))
     (dashboard-key! d (Paste "/history"))
     (dashboard-key! d (Enter))
@@ -483,9 +488,9 @@
                                   (.home w)
                                   "Interrupt")
             (Ok [id] id)
-            (_ (do (assert false) "")))
-        cancel (session/path a (.home w) id "cancel")]
-    (own! d (field w session-id) id)
+            (_ (do (assert false) (cast (slice u8) ""))))
+        cancel (session/path a (.home w) (cast String id) "cancel")]
+    (own! d (field w session-id) (cast String id))
     (set! (.status w) "running")
     (dashboard-key! d (Paste "keep my draft"))
     (dashboard-key! d (Ctrl #\p))
@@ -693,15 +698,18 @@
                                          "Fast picker"
                                          (.service-tier w))
               (Ok [id] id)
-              (_ (do (assert false) "")))]
-      (set! (.session-id w) id)
+              (_ (do (assert false) (cast (slice u8) ""))))]
+      (set! (.session-id w) (cast String id))
       (set! (.models-open w) true)
       (palette-reset! (field w models))
       (dashboard-key! d (Enter))
-      (assert (= (session/str (session/info a (.home w) id) "service_tier") ""))
+      (assert (= (session/str (session/info a (.home w) (cast String id))
+                              "service_tier")
+                 ""))
       (assert (= (.service-tier w) ""))
       (set! (.models-open w) true)
       (dashboard-key! d (Paste "Fast"))
       (dashboard-key! d (Enter))
-      (assert (= (session/str (session/info a (.home w) id) "service_tier")
+      (assert (= (session/str (session/info a (.home w) (cast String id))
+                              "service_tier")
                  "priority")))))

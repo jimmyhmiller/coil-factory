@@ -9,9 +9,9 @@
 (import "durable.sys" :use *)
 (import "durable.test-support" :use *)
 
-(defn read-some [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+(defn read-some [(a (dyn Allocator)) (path String)] (-> String)
   (match (expect-ok a "read-file-if-exists" (read-file-if-exists a path))
-    (Some [bytes] bytes)
+    (Some [bytes] (cast String bytes))
     (None []
           (do
             (assert false)
@@ -33,7 +33,7 @@
            (None [] false)))
     (Ok [v] false)))
 
-(defn make-symlink [(a (dyn Allocator)) (target (slice u8)) (link (slice u8))]
+(defn make-symlink [(a (dyn Allocator)) (target String) (link String)]
   (-> i64)
   (let [ct (expect-ok a "cstr" (path-cstr a target))
         cl (expect-ok a "cstr" (path-cstr a link))]
@@ -63,7 +63,8 @@
     (assert (= (read-some a path) ""))
     (let [(mut names) (expect-ok a "list-dir" (list-dir a dir))]
       (assert-eq (len (load names)) 1)
-      (assert (= (get (load names) 0) "run.json"))
+      (assert (= (cast String (get (load names) 0))
+                 "run.json"))
       (list-dir-free! a (mut names)))
     ;; a directory path cannot be the target
     (assert (is-invalid? (write-file-atomic! a
@@ -140,10 +141,10 @@
     (expect-ok a "d" (ensure-dir! a (join a dir "alpha2") 493))
     (let [(mut names) (expect-ok a "list-dir" (list-dir a dir))]
       (assert-eq (len (load names)) 4)
-      (assert (= (get (load names) 0) "Alpha"))
-      (assert (= (get (load names) 1) "alpha2"))
-      (assert (= (get (load names) 2) "beta"))
-      (assert (= (get (load names) 3) "zeta"))
+      (assert (= (cast String (get (load names) 0)) "Alpha"))
+      (assert (= (cast String (get (load names) 1)) "alpha2"))
+      (assert (= (cast String (get (load names) 2)) "beta"))
+      (assert (= (cast String (get (load names) 3)) "zeta"))
       (list-dir-free! a (mut names)))
     (assert (is-os-error? (list-dir a (join a dir "missing")) SYS-ENOENT))
     (cleanup a dir)))

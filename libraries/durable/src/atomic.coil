@@ -21,7 +21,7 @@
 ;;; link) is there, `Directory`, or `NotDirectory` for anything else (regular file,
 ;;; socket, FIFO, device). Other failures, such as a permission error on a parent
 ;;; directory, are returned as errors rather than guessed.
-(defn path-kind [(a (dyn Allocator)) (path (slice u8))]
+(defn path-kind [(a (dyn Allocator)) (path String)]
   (-> (Result PathKind DurableError))
   (match (open-path a path (| SYS-O-RDONLY SYS-O-DIRECTORY SYS-O-CLOEXEC) 0)
     (Ok [fd]
@@ -37,7 +37,7 @@
            (None [] (Err e))))))
 
 ;;; True when `path` exists and is not a directory (following symbolic links).
-(defn file-exists? [(a (dyn Allocator)) (path (slice u8))]
+(defn file-exists? [(a (dyn Allocator)) (path String)]
   (-> (Result bool DurableError))
   (match (path-kind a path)
     (Err [e] (Err e))
@@ -47,7 +47,7 @@
               (_ false))))))
 
 ;;; True when `path` is a directory (following symbolic links).
-(defn dir-exists? [(a (dyn Allocator)) (path (slice u8))]
+(defn dir-exists? [(a (dyn Allocator)) (path String)]
   (-> (Result bool DurableError))
   (match (path-kind a path)
     (Err [e] (Err e))
@@ -57,7 +57,7 @@
               (_ false))))))
 
 ;;; `<dir>/.<base>.tmp-<pid>-<16 hex>`, owned by `a`.
-(defn atomic-temp-path [(a (dyn Allocator)) (path (slice u8))]
+(defn atomic-temp-path [(a (dyn Allocator)) (path String)]
   (-> (Result (slice u8) DurableError))
   (try (let [dir (parent-dir path)
              base (base-name path)
@@ -70,11 +70,11 @@
          (push-str! (mut sb) ".tmp-")
          (push-i64! (mut sb) (cast i64 (os/getpid)))
          (push-str! (mut sb) "-")
-         (push-str! (mut sb) token)
+         (push-str! (mut sb) (cast String token))
          (free-bytes a token 1)
-         (Ok (finish! (mut sb))))))
+         (Ok (cast (slice u8) (finish! (mut sb)))))))
 
-(defn unlink-path [(a (dyn Allocator)) (path (slice u8))]
+(defn unlink-path [(a (dyn Allocator)) (path String)]
   (-> (Result i64 DurableError))
   (try (let [cp (try! (path-cstr a path))
              rc (unlink cp)
@@ -85,7 +85,7 @@
          (path-cstr-free a path cp)
          err)))
 
-(defn rename-path [(a (dyn Allocator)) (from (slice u8)) (to (slice u8))]
+(defn rename-path [(a (dyn Allocator)) (from String) (to String)]
   (-> (Result i64 DurableError))
   (try (let [cf (try! (path-cstr a from))]
          (match (path-cstr a to)
@@ -104,8 +104,8 @@
                  result))))))
 
 (defn write-temp [(a (dyn Allocator))
-                  (temp (slice u8))
-                  (data (slice u8))
+                  (temp String)
+                  (data String)
                   (mode i64)] (-> (Result i64 DurableError))
   (try (let [fd
                (try! (open-path a
@@ -129,23 +129,23 @@
 ;;; bits (subject to the umask). On failure the temporary file is removed and `path`
 ;;; is untouched. Returns the number of bytes written.
 (defn write-file-atomic! [(a (dyn Allocator))
-                          (path (slice u8))
-                          (data (slice u8))
+                          (path String)
+                          (data String)
                           (mode i64)] (-> (Result i64 DurableError))
   (try
     (ensure! (> (len (base-name path)) 0)
              (Err (Invalid "write-file-atomic! needs a file path, not a directory path")))
     (let [temp (try! (atomic-temp-path a path))
           written
-            (match (write-temp a temp data mode)
+            (match (write-temp a (cast String temp) data mode)
               (Err [e] (Err [i64 DurableError] e))
-              (Ok [ignored] (rename-path a temp path)))]
+              (Ok [ignored] (rename-path a (cast String temp) path)))]
       (match written
         (Err [e]
              (do
                ;; The temporary may not exist (open failed); the write error is
                ;; what matters either way.
-               (unlink-path a temp)
+               (unlink-path a (cast String temp))
                (free-bytes a temp 1)
                (Err e)))
         (Ok [ignored]
@@ -156,7 +156,7 @@
 
 ;;; The whole content of `path` owned by `a` (free with `(free-bytes a bytes 1)`), or
 ;;; `None` when the file does not exist. A directory or unreadable file is an error.
-(defn read-file-if-exists [(a (dyn Allocator)) (path (slice u8))]
+(defn read-file-if-exists [(a (dyn Allocator)) (path String)]
   (-> (Result (Option (slice u8)) DurableError))
   (match (open-path a path (| SYS-O-RDONLY SYS-O-CLOEXEC) 0)
     (Err [e]
@@ -175,7 +175,7 @@
 ;; non-directory is EEXIST for the final component and ENOTDIR for a parent.
 (defn mkdir-one [(a (dyn Allocator))
                  (cp (ptr i8))
-                 (prefix (slice u8))
+                 (prefix String)
                  (mode i64)
                  (final bool)] (-> (Result i64 DurableError))
   (if (= (fs/make-dir cp mode) (cast i32 0))
@@ -198,7 +198,7 @@
 ;;; Create `path` and any missing parents (like `mkdir -p`) with permission bits
 ;;; `mode` (subject to the umask). Succeeds when the directory already exists; fails
 ;;; when `path` or a parent exists but is not a directory.
-(defn ensure-dir! [(a (dyn Allocator)) (path (slice u8)) (mode i64)]
+(defn ensure-dir! [(a (dyn Allocator)) (path String) (mode i64)]
   (-> (Result i64 DurableError))
   (try (let [cp (try! (path-cstr a path))
              n (len path)
@@ -217,7 +217,7 @@
                        (let [r
                                (mkdir-one a
                                           cp
-                                          (subslice [u8] path 0 (load i))
+                                          (cast String (subslice [u8] (cast (slice u8) path) 0 (load i)))
                                           mode
                                           at-end)]
                          (when at-slash
@@ -234,12 +234,12 @@
          (path-cstr-free a path cp)
          (load result))))
 
-(defn names-compare [(x (slice u8)) (y (slice u8))] (-> i64)
-  (cmp x y))
+(defn names-compare [(x (ref (slice u8))) (y (ref (slice u8)))] (-> i64)
+  (cmp (cast String (load x)) (cast String (load y))))
 
 ;;; The entry names of directory `path` (without `.` and `..`) sorted bytewise,
 ;;; each owned by `a`. Free the list with `list-dir-free!`.
-(defn list-dir [(a (dyn Allocator)) (path (slice u8))]
+(defn list-dir [(a (dyn Allocator)) (path String)]
   (-> (Result (ArrayList (slice u8)) DurableError))
   (try (let [fd
                (try! (open-path a
@@ -267,14 +267,14 @@
 ;;; path with fewer than two components (`/home`, `/tmp`). These guards stop the
 ;;; classic accidents (an empty variable, a truncated path, a parent reference); they
 ;;; cannot know which longer paths matter to you.
-(defn remove-tree-refusal [(path (slice u8))] (-> (Option (slice u8)))
+(defn remove-tree-refusal [(path String)] (-> (Option (slice u8)))
   (block :check
     (when (= (len path) 0)
-      (return-from :check (Some "refusing to remove an empty path"))
+      (return-from :check (Some (cast (slice u8) "refusing to remove an empty path")))
       0)
     (when (< (len path) REMOVE-TREE-MIN-LENGTH)
       (return-from
-        :check (Some "refusing to remove a path shorter than 8 bytes"))
+        :check (Some (cast (slice u8) "refusing to remove a path shorter than 8 bytes")))
       0)
     (let [n (len path)
           (mut i) 0
@@ -288,20 +288,20 @@
                                     (= (cast i64 (get path (load j))) 47))
                                 (break)
                                 (set! j (+ (load j) 1))))
-                      (let [part (subslice [u8] path (load i) (load j))]
-                        (when (or (= part ".") (= part ".."))
+                      (let [part (subslice [u8] (cast (slice u8) path) (load i) (load j))]
+                        (when (or (= (cast String part) ".") (= (cast String part) ".."))
                           (return-from
                             :check
-                              (Some "refusing to remove a path with a . or .. component"))
+                              (Some (cast (slice u8) "refusing to remove a path with a . or .. component")))
                           0)
                         (set! components (+ (load components) 1))
                         (set! i (load j)))))))
       (when (= (load components) 0)
-        (return-from :check (Some "refusing to remove the root directory"))
+        (return-from :check (Some (cast (slice u8) "refusing to remove the root directory")))
         0)
       (when (and (= (cast i64 (get path 0)) 47) (< (load components) 2))
         (return-from
-          :check (Some "refusing to remove a top-level directory"))
+          :check (Some (cast (slice u8) "refusing to remove a top-level directory")))
         0)
       (None))))
 
@@ -324,14 +324,14 @@
          (loop (if (>= (load i) count)
                    (break)
                    (let [name (get (load names) (load i))]
-                     (match (path-cstr a name)
+                     (match (path-cstr a (cast String name))
                        (Err [e]
                             (do
                               (set! failure (Some e))
                               (break)))
                        (Ok [cp]
                            (let [r (remove-entry a fd cp)]
-                             (path-cstr-free a name cp)
+                             (path-cstr-free a (cast String name) cp)
                              (match r
                                (Err [e]
                                     (do
@@ -378,11 +378,11 @@
 ;;; followed, at every level including `path` itself. Traversal uses descriptors
 ;;; (openat/unlinkat), so a directory renamed mid-walk cannot redirect it elsewhere.
 ;;; Refuses dangerous paths with `Invalid`; see `remove-tree-refusal`.
-(defn remove-tree! [(a (dyn Allocator)) (path (slice u8))]
+(defn remove-tree! [(a (dyn Allocator)) (path String)]
   (-> (Result i64 DurableError))
   (try
     (match (remove-tree-refusal path)
-      (Some [reason] (return-from :try (Err (Invalid reason))))
+      (Some [reason] (return-from :try (Err (Invalid (cast String reason)))))
       (None [] 0))
     (let [cp (try! (path-cstr a path))
           result (remove-entry a (cast i32 SYS-AT-FDCWD) cp)]

@@ -15,13 +15,13 @@
 (import "agent_tools.stream" :as stream)
 (import "durable.atomic" :as disk)
 
-(defn contains? [(text (slice u8)) (part (slice u8))] (-> bool)
+(defn contains? [(text String) (part String)] (-> bool)
   (match (find text part) (Some [_] true) (_ false)))
 
 ;;; Filter the model's origin, including versions sold through proxy providers.
-(defn native-vendor? [(a (dyn Allocator)) (name (slice u8))] (-> bool)
+(defn native-vendor? [(a (dyn Allocator)) (name String)] (-> bool)
   (let [(mut lowered) (StrBuf::new a)]
-    (for b (iter name)
+    (for b (iter (cast (slice u8) name))
       (push! (mut lowered) (if (and (>= b 65) (<= b 90)) (+ b 32) b)))
     (let [identity (finish! (mut lowered))]
       (or (contains? identity "anthropic")
@@ -52,7 +52,7 @@
         (add! a out "claude" id (jv-string-or (jv-get entry "displayName") id)))))
   0)
 
-(defn resolve-claude-id [(models JVal) (model (slice u8))] (-> (slice u8))
+(defn resolve-claude-id [(models JVal) (model String)] (-> String)
   (block :resolve
     (for i (range 0 (jv-count models))
       (let [entry (jv-nth models i)
@@ -61,13 +61,13 @@
           (return-from :resolve resolved))))
     model))
 
-(defn allowed-opencode? [(a (dyn Allocator)) (cache JVal) (model (slice u8))]
+(defn allowed-opencode? [(a (dyn Allocator)) (cache JVal) (model String)]
   (-> bool)
   (and (not (native-vendor? a model))
        (match (find model "/")
          (Some [slash]
-               (let [provider (subslice model 0 slash)
-                     id (subslice model (+ slash 1) (len model))
+               (let [provider (String::sub model 0 slash)
+                     id (String::sub model (+ slash 1) (len model))
                      entry (jv-get (jv-get (jv-get cache provider) "models") id)]
                  (and (not (native-vendor? a provider))
                       (not (native-vendor? a
@@ -78,8 +78,8 @@
 
 (defn add-configured! [(a (dyn Allocator))
                        (out JVal)
-                       (harness (slice u8))
-                       (model (slice u8))
+                       (harness String)
+                       (model String)
                        (models JVal)
                        (opencode-cache JVal)] (-> i64)
   (block :add
@@ -99,17 +99,17 @@
 ;;; OpenCode is distinct from the same API model run by the builtin agent.
 (defn add! [(a (dyn Allocator))
             (out JVal)
-            (harness (slice u8))
-            (model (slice u8))
-            (label (slice u8))] (-> i64)
+            (harness String)
+            (model String)
+            (label String)] (-> i64)
   (add-tier! a out harness model label ""))
 
 (defn add-tier! [(a (dyn Allocator))
                  (out JVal)
-                 (harness (slice u8))
-                 (model (slice u8))
-                 (label (slice u8))
-                 (tier (slice u8))] (-> i64)
+                 (harness String)
+                 (model String)
+                 (label String)
+                 (tier String)] (-> i64)
   (block :add
     (when (and (= harness "opencode") (native-vendor? a model))
       (return-from :add 0))
@@ -206,7 +206,7 @@
     (_ 0))
   0)
 
-(defn installed? [(a (dyn Allocator)) (configured (slice u8)) (name (slice u8))]
+(defn installed? [(a (dyn Allocator)) (configured String) (name String)]
   (-> bool)
   (or (> (len configured) 0)
       (match (proc/search-path a name) (Some [_] true) (_ false))))
@@ -215,9 +215,9 @@
 ;;; metadata refreshes separately in a worker, without running a model turn.
 ;;; Configured/current choices follow the same provider restrictions.
 (defn catalog-with-claude [(a (dyn Allocator))
-                           (home (slice u8))
-                           (current-harness (slice u8))
-                           (current-model (slice u8))
+                           (home String)
+                           (current-harness String)
+                           (current-model String)
                            (claude-models JVal)] (-> JVal)
   (let [out (jv-array a)
         c
@@ -273,9 +273,9 @@
     out))
 
 (defn catalog [(a (dyn Allocator))
-               (home (slice u8))
-               (current-harness (slice u8))
-               (current-model (slice u8))] (-> JVal)
+               (home String)
+               (current-harness String)
+               (current-model String)] (-> JVal)
   (catalog-with-claude a
                        home
                        current-harness
@@ -288,7 +288,7 @@
 
 ;;; Ask only for SDK initialization metadata. No user prompt is sent, so no
 ;;; model turn is run. Keep only the models, never account/command metadata.
-(defn parse-claude-models [(a (dyn Allocator)) (output (slice u8))]
+(defn parse-claude-models [(a (dyn Allocator)) (output String)]
   (-> (Result JVal (slice u8)))
   (block :parse
     (for line (iter (split a output "\n"))
@@ -305,12 +305,12 @@
                              (_ false)))
                   (return-from :parse (Ok models)))))
         (_ 0)))
-    (Err "Claude Code did not return its model list.")))
+    (Err (cast (slice u8) "Claude Code did not return its model list."))))
 
 (defstruct ModelSink [(allocator (dyn Allocator)) (models JVal)])
 
 (impl stream/LineSink ModelSink
-  (on-line [(self (ptr ModelSink)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr ModelSink)) (line String)] (-> bool)
     (match (parse-claude-models (.allocator self) line)
       (Ok [models] (do (set! (.models self) models) false))
       (_ true)))
@@ -318,8 +318,8 @@
     true))
 
 (defn discover-claude [(a (dyn Allocator))
-                       (program (slice u8))
-                       (cwd (slice u8))]
+                       (program String)
+                       (cwd String)]
   (-> (Result JVal (slice u8)))
   (let [(mut sink) (ModelSink :allocator a :models (JNull))
         result
@@ -351,17 +351,17 @@
                                (mut sink))]
     (if (not (jv-null? (.models sink)))
         (Ok (.models sink))
-        (Err "Could not read Claude Code's model list."))))
+        (Err (cast (slice u8) "Could not read Claude Code's model list.")))))
 
 (defstruct Job
   [(arena scratch/ScratchArena)
    (thread thread/Thread)
    (done i64)
-   (home (slice u8))
-   (program (slice u8))
-   (cwd (slice u8))
+   (home String)
+   (program String)
+   (cwd String)
    (models JVal)
-   (error (slice u8))])
+   (error String)])
 
 (defn run-discovery [(arg (ptr i8))] (-> (ptr i8))
   (let [job (cast (ptr Job) arg)
@@ -384,11 +384,11 @@
                 (_ (set! (.error job)
                          "Models loaded; could not save the model cache."))))
             0))
-      (Err [why] (set! (.error job) why)))
+      (Err [why] (set! (.error job) (cast String why))))
     (atomic/store (field job done) 1)
     (cast (ptr i8) 0)))
 
-(defn start-claude [(a (dyn Allocator)) (home (slice u8)) (cwd (slice u8))]
+(defn start-claude [(a (dyn Allocator)) (home String) (cwd String)]
   (-> (ptr Job))
   (block
     :start
@@ -399,9 +399,9 @@
             program
               (if (> (len (.claude c)) 0)
                   (.claude c)
-                  (match (proc/search-path a "claude")
+                  (cast String (match (proc/search-path a "claude")
                     (Some [p] p)
-                    (_ (return-from :start (cast (ptr Job) 0)))))
+                    (_ (return-from :start (cast (ptr Job) 0))))))
             job (box! a Job (zeroed Job))]
         (scratch/ScratchArena::init (field job arena) (malloc-allocator))
         (let [scratch (allocator (field job arena))]

@@ -11,7 +11,7 @@
 ;;; against stand-in compilers.
 
 ;; A stand-in compiler: `$COIL check-bug` fails while this build has the bug.
-(defn compiler-script [(code (slice u8))] (-> (slice u8))
+(defn compiler-script [(code String)] (-> String)
   (if (= code "0") "#!/bin/sh\n[ \"$1\" = check-bug ] && exit 0\nexit 0\n" "#!/bin/sh\n[ \"$1\" = check-bug ] && exit 1\nexit 0\n"))
 
 ;; A stand-in for the Coil repository's scripts/dev.py: a candidate is fixed
@@ -25,9 +25,9 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
     sys.exit(1 if pathlib.Path('src/breaks-suite').exists() else 0)
 ")
 
-(defstruct Fixture [(ws (slice u8)) (compiler (slice u8)) (base (slice u8))])
+(defstruct Fixture [(ws String) (compiler String) (base String)])
 
-(defn fixture [(a (dyn Allocator)) (label (slice u8))] (-> Fixture)
+(defn fixture [(a (dyn Allocator)) (label String)] (-> Fixture)
   (let [dir (temp-dir a label)
         ws (path-join a dir "ws")
         compiler (path-join a dir "base/coil")]
@@ -38,31 +38,31 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
     (sh! a ws "git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -q -m base")
     (Fixture :ws ws :compiler compiler :base (sh! a ws "git rev-parse HEAD"))))
 
-(defn set-compiler! [(a (dyn Allocator)) (f Fixture) (code (slice u8))] (-> i64)
+(defn set-compiler! [(a (dyn Allocator)) (f Fixture) (code String)] (-> i64)
   (write! a (.compiler f) (compiler-script code))
   (sh! a (.ws f) (join a ["chmod +x " (.compiler f)]))
   0)
 
-(defn commit! [(a (dyn Allocator)) (f Fixture) (message (slice u8))] (-> i64)
+(defn commit! [(a (dyn Allocator)) (f Fixture) (message String)] (-> i64)
   (sh! a (.ws f) (join a ["git add -A && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m '" message "'"]))
   0)
 
-(defn put! [(a (dyn Allocator)) (f Fixture) (path (slice u8)) (text (slice u8))] (-> i64)
+(defn put! [(a (dyn Allocator)) (f Fixture) (path String) (text String)] (-> i64)
   (write! a (path-join a (.ws f) path) text))
 
-(defn repro! [(a (dyn Allocator)) (f Fixture) (fields (slice u8))] (-> i64)
+(defn repro! [(a (dyn Allocator)) (f Fixture) (fields String)] (-> i64)
   (put! a f ".coil-bug/REPRO.json"
         (join a ["{\"bug\": \"b1\", \"summary\": \"found it\", \"attempts\": [{\"what\": \"ran\", \"command\": \"c\", \"result\": \"r\"}], " fields "}"])))
 
-(defn passes [(result (Result (slice u8) (slice u8))) (expected (slice u8))] (-> bool)
+(defn passes [(result (Result (slice u8) (slice u8))) (expected String)] (-> bool)
   (match result
-    (Ok [message] (if (contains? message expected) true (do (println "passed with: {s}" message) false)))
-    (Err [why] (do (println "failed: {s}" why) false))))
+    (Ok [message] (if (contains? (cast String message) expected) true (do (println "passed with: {s}" (cast String message)) false)))
+    (Err [why] (do (println "failed: {s}" (cast String why)) false))))
 
-(defn fails [(result (Result (slice u8) (slice u8))) (expected (slice u8))] (-> bool)
+(defn fails [(result (Result (slice u8) (slice u8))) (expected String)] (-> bool)
   (match result
-    (Ok [message] (do (println "unexpectedly passed: {s}" message) false))
-    (Err [why] (if (contains? why expected) true (do (println "failed with: {s}" why) false)))))
+    (Ok [message] (do (println "unexpectedly passed: {s}" (cast String message)) false))
+    (Err [why] (if (contains? (cast String why) expected) true (do (println "failed with: {s}" (cast String why)) false)))))
 
 (defn repro-gate [(a (dyn Allocator)) (f Fixture)] (-> (Result (slice u8) (slice u8)))
   (gate-repro a (.ws f) "b1" (.base f) (.compiler f)))
@@ -113,7 +113,7 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
     (repro! a f "\"verdict\": \"cannot_verify\", \"needs\": \"an arm64 Mac\"")
     (assert (passes (repro-gate a f) "cannot_verify: an arm64 Mac"))))
 
-(defn reproduced [(a (dyn Allocator)) (label (slice u8))] (-> Fixture)
+(defn reproduced [(a (dyn Allocator)) (label String)] (-> Fixture)
   (let [f (fixture a label)]
     (put! a f "tests/t.sh" "\"$COIL\" check-bug\n")
     (repro! a f "\"verdict\": \"reproduces\", \"check\": \"sh tests/t.sh\", \"tests\": [\"tests/t.sh\"]")
@@ -131,7 +131,7 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
     (put! a f "src/breaks-suite" "")
     (assert (fails (fix-gate a f) "focused gate exited 1"))))
 
-(defn long-fix [(a (dyn Allocator))] (-> (slice u8))
+(defn long-fix [(a (dyn Allocator))] (-> String)
   (let [(mut out) (StrBuf::new a) (mut i) 0]
     (loop (if (>= (load i) 30) (break) (do (push-str! (mut out) "explained ") (set! i (+ (load i) 1)))))
     (finish! (mut out))))
@@ -170,7 +170,7 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
     (put! a f "src/x" "")
     (assert (fails (fix-gate a f) "nothing should change"))))
 
-(defn triage-workspace [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn triage-workspace [(a (dyn Allocator)) (label String)] (-> String)
   (let [ws (temp-dir a label)]
     (write! a (path-join a ws "cells/0.md") "# heading")
     (write! a (path-join a ws "cells/1.md") "### A crash\nFIXED in 1234abcd")
@@ -181,12 +181,12 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
 
 (const HEADING "{\"id\": \"a\", \"cells\": [\"a\"], \"title\": \"t\", \"status\": \"not_a_bug\", \"reason\": \"heading\"}")
 
-(defn triage-with [(a (dyn Allocator)) (ws (slice u8)) (bugs (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn triage-with [(a (dyn Allocator)) (ws String) (bugs String)] (-> (Result (slice u8) (slice u8)))
   (write! a (path-join a ws "TRIAGE.json") (join a ["{\"bugs\": [" bugs "]}"]))
   (write! a (path-join a ws "../SCOPE.md") "# Rules\n\n## 1. No live coding in the core\n\nText.\n\n## 2. Another\n")
   (gate-triage a ws (path-join a ws "../SCOPE.md")))
 
-(defn fixed-entry [(a (dyn Allocator)) (cells (slice u8)) (status (slice u8)) (quote (slice u8))] (-> (slice u8))
+(defn fixed-entry [(a (dyn Allocator)) (cells String) (status String) (quote String)] (-> String)
   (join a ["{\"id\": \"b\", \"cells\": [" cells "], \"title\": \"A crash\", \"status\": \"" status "\", \"reason\": \"r\", \"quote\": \"" quote "\"}"]))
 
 (deftest triage-places-every-cell-once-and-quotes-from-the-cells
@@ -206,7 +206,7 @@ elif sys.argv[1:3] == ['test', 'modernize-fast']:
     (assert (fails (triage-with a ws (join a [HEADING ", " good])) "1 cells are in no entry: coil-bugs-factory-found-b"))
     (assert (passes (triage-with a ws (join a [HEADING ", " good ", {\"id\": \"coil-bugs-factory-found-b\", \"cells\": [\"coil-bugs-factory-found-b\"], \"title\": \"A crash\", \"status\": \"open\", \"reason\": \"r\", \"scope\": \"in\"}"])) "1 open"))))
 
-(defn open-entry [(a (dyn Allocator)) (scope-fields (slice u8))] (-> (slice u8))
+(defn open-entry [(a (dyn Allocator)) (scope-fields String)] (-> String)
   (join a ["{\"id\": \"b\", \"cells\": [\"b\"], \"title\": \"A crash\", \"status\": \"open\", \"reason\": \"r\"" scope-fields "}"]))
 
 (deftest an-open-bug-is-judged-in-or-out-of-scope-against-a-real-rule

@@ -27,7 +27,7 @@
 
 ;;; A message from outside the conversation. `ref` is an opaque identifier the
 ;;; control can use to acknowledge delivery.
-(defstruct Inbound [(from (slice u8)) (text (slice u8)) (ref i64)])
+(defstruct Inbound [(from String) (text String) (ref i64)])
 
 (defsum Control (Proceed) (Pause) (Cancel))
 
@@ -44,13 +44,13 @@
 (defsum AgentEvent
   (TurnStarted [(turn i64)])
   (MessageDelivered [(message Inbound)])
-  (Thought [(text (slice u8))])
-  (Said [(text (slice u8))])
+  (Thought [(text String)])
+  (Said [(text String)])
   ;;; The model is still producing a part: `chars` more characters of `part`
   ;;; ("reasoning", "text") since the last report. Progress only; the finished
   ;;; part arrives as `Thought` or `Said`. A model can reason for minutes, so
   ;;; this is what tells a working model from a stalled one.
-  (Streaming [(part (slice u8)) (chars i64)])
+  (Streaming [(part String) (chars i64)])
   ;;; `input-tokens` counts every input token; `cached-input-tokens` is the
   ;;; part of them served from the provider's prompt cache (0 when unknown).
   (UsageReported [(input-tokens i64)
@@ -58,12 +58,12 @@
                   (output-tokens i64)])
   ;;; Tokens were spent that no `UsageReported` counts, and the harness could
   ;;; not find out how many: totals that include this run are too low.
-  (UsageUnknown [(reason (slice u8))])
+  (UsageUnknown [(reason String)])
   (ToolStarted [(call ToolCall) (summary (slice u8))])
   (ToolEnded [(call ToolCall)
               (summary (slice u8))
               (ok bool)
-              (output (slice u8))
+              (output String)
               (elapsed-ms i64)])
   ;;; The model call failed and will be tried again after `delay-ms`.
   ;;; `action` is nonempty when the provider says a person must act first (an
@@ -71,7 +71,7 @@
   (ModelRetrying [(attempt i64)
                   (error chat/ChatError)
                   (delay-ms i64)
-                  (action (slice u8))])
+                  (action String)])
   (PausedEvent [])
   (ResumedEvent [])
   ;;; Older tool output and reasoning were elided to fit the context budget.
@@ -83,15 +83,15 @@
 ;;; Why `agent-run!` returned. `Finished` carries the stop-tool call (arguments
 ;;; copied into the agent's allocator) and the text the tool returned.
 (defsum AgentStop
-  (Finished [(call ToolCall) (result (slice u8))])
-  (Replied [(text (slice u8))])
+  (Finished [(call ToolCall) (result String)])
+  (Replied [(text String)])
   (Cancelled [])
   (Failed [(error chat/ChatError)]))
 
 (defstruct AgentConfig
-  [(model (slice u8))
+  [(model String)
    ;;; Name of the tool that ends a run of the loop, or "" for none.
-   (stop-tool (slice u8))
+   (stop-tool String)
    (timeout-ms i64)
    ;;; How many times a transient model failure is retried before `Failed`.
    (max-retries i64)
@@ -102,7 +102,7 @@
    ;;; The most recent messages compaction never touches.
    (keep-recent i64)])
 
-(defn agent-config [(model (slice u8)) (stop-tool (slice u8))] (-> AgentConfig)
+(defn agent-config [(model String) (stop-tool String)] (-> AgentConfig)
   (AgentConfig
     :model model
     :stop-tool stop-tool
@@ -172,25 +172,25 @@
     (load agent)))
 
 (defn agent-add-message! [(agent (ptr Agent))
-                          (role (slice u8))
-                          (text (slice u8))] (-> i64)
+                          (role String)
+                          (text String)] (-> i64)
   (jv-push! (.messages agent) (chat-message (.allocator agent) role text)))
 
-(defn agent-add-system! [(agent (ptr Agent)) (text (slice u8))] (-> i64)
+(defn agent-add-system! [(agent (ptr Agent)) (text String)] (-> i64)
   (agent-add-message! agent "system" text))
 
-(defn agent-add-user! [(agent (ptr Agent)) (text (slice u8))] (-> i64)
+(defn agent-add-user! [(agent (ptr Agent)) (text String)] (-> i64)
   (agent-add-message! agent "user" text))
 
 ;;; The whole conversation as JSON text, for a checkpoint.
 (defn agent-transcript-json [(agent (ptr Agent)) (a (dyn Allocator))]
-  (-> (slice u8))
+  (-> String)
   (jv-encode a (.messages agent)))
 
 ;;; Replace the conversation with one saved by `agent-transcript-json`.
 ;;; Returns false, leaving the agent unchanged, when the text is not a JSON
 ;;; array of messages.
-(defn agent-restore! [(agent (ptr Agent)) (transcript (slice u8))] (-> bool)
+(defn agent-restore! [(agent (ptr Agent)) (transcript String)] (-> bool)
   (match (jv-parse (.allocator agent) transcript)
     (Some [value]
           (match value
@@ -221,9 +221,9 @@
     (_ 0)))
 
 (defn elided [(a (dyn Allocator))
-              (text (slice u8))
+              (text String)
               (keep i64)
-              (what (slice u8))] (-> (slice u8))
+              (what String)] (-> String)
   (let [(mut end) (if (< keep (len text)) keep (len text))]
     ;; Never cut inside a UTF-8 sequence.
     (loop (if (or (<= (load end) 0)
@@ -232,7 +232,9 @@
               (break)
               (set! end (- (load end) 1))))
     (let [(mut out) (StrBuf::new a)]
-      (push-str! (mut out) (subslice [u8] text 0 (load end)))
+      (push-str! (mut out)
+                 (cast String
+                       (subslice [u8] (cast (slice u8) text) 0 (load end))))
       (push-str! (mut out) "\n[… ")
       (push-i64! (mut out) (- (len text) (load end)))
       (push-str! (mut out) " more bytes of ")
@@ -347,7 +349,7 @@
     (free! (mut messages))
     n))
 
-(defn mentions? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn mentions? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [at] true) (None [] false)))
 
 ;;; Failures worth trying again. A request body cut off in transit reaches the
@@ -424,8 +426,8 @@
       (_ false))))
 
 (defn validation-failure [(a (dyn Allocator))
-                          (schema-text (slice u8))
-                          (arguments-text (slice u8))] (-> (slice u8))
+                          (schema-text String)
+                          (arguments-text String)] (-> String)
   (match (json/parse a schema-text)
     (Err [failure] "the tool's schema could not be parsed")
     (Ok [schema-doc]
@@ -446,12 +448,12 @@
 ;;; a tool that checks its own arguments (`self-checked`).
 (defn arguments-problem [(a (dyn Allocator))
                          (spec ToolSpec)
-                         (arguments-text (slice u8))] (-> (slice u8))
+                         (arguments-text String)] (-> String)
   (if (.self-checked spec)
       ""
       (validation-failure a (.parameters spec) arguments-text)))
 
-(defstruct ToolRun [(ok bool) (output (slice u8))])
+(defstruct ToolRun [(ok bool) (output String)])
 
 ;;; Execute one call from the model. The returned text lives in `turn-allocator`.
 (defn run-one-tool [(agent (ptr Agent))
@@ -472,7 +474,8 @@
             (if (> (len problem) 0)
                 (ToolRun :ok false :output problem)
                 (match (tool-run tool turn-allocator call context)
-                  (ToolOk [output] (ToolRun :ok true :output output))
+                  (ToolOk [output]
+                          (ToolRun :ok true :output output))
                   (ToolFailed [message]
                               (let [(mut text) (StrBuf::new turn-allocator)]
                                 (push-str! (mut text) "error: ")
@@ -483,8 +486,8 @@
 (defn tool-summary-for [(agent (ptr Agent)) (a (dyn Allocator)) (call ToolCall)]
   (-> (slice u8))
   (match (registry-find (.tools agent) (.name call))
-    (Some [tool] (tool-summary tool a call))
-    (None [] (.name call))))
+    (Some [tool] (cast (slice u8) (tool-summary tool a call)))
+    (None [] (cast (slice u8) (.name call)))))
 
 ;;; Decode one entry of a message's `tool_calls`.
 (defn decode-call [(a (dyn Allocator)) (entry JVal)] (-> ToolCall)
@@ -501,8 +504,8 @@
                text)))
 
 (defn tool-result-message [(a (dyn Allocator))
-                           (call-id (slice u8))
-                           (output (slice u8))] (-> JVal)
+                           (call-id String)
+                           (output String)] (-> JVal)
   (let [message (jv-object a)]
     (jv-put! message "role" (JStr "tool"))
     (jv-put! message "tool_call_id" (JStr (copy-bytes a call-id)))

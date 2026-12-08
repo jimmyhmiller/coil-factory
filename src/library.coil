@@ -20,7 +20,7 @@
 
 (const BUNDLED-HAIKU (include-str "../factories/haiku.md"))
 
-(defstruct Bundled [(name (slice u8)) (text (slice u8))])
+(defstruct Bundled [(name String) (text String)])
 
 (const BUNDLED-JUDGE (include-str "../reviewers/judge.md"))
 
@@ -39,20 +39,23 @@
    (Bundled :name "haiku" :text BUNDLED-HAIKU)])
 
 (defstruct CatalogEntry
-  [(name (slice u8))
+  [(name String)
    ;;; "library" or "bundled"
-   (origin (slice u8))
-   (path (slice u8))
-   (text (slice u8))])
+   (origin String)
+   (path String)
+   (text String)])
 
-(defn path-like? [(reference (slice u8))] (-> bool)
+(defn path-like? [(reference String)] (-> bool)
   (or (match (find reference "/") (Some [at] true) (None [] false))
       (and (> (len reference) 3)
-           (= (subslice [u8] reference (- (len reference) 3) (len reference))
-              ".md"))))
+           (= (subslice [u8]
+                        (cast (slice u8) reference)
+                        (- (len reference) 3)
+                        (len reference))
+              (cast (slice u8) ".md")))))
 
-(defn library-file [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))]
-  (-> (slice u8))
+(defn library-file [(a (dyn Allocator)) (dir String) (name String)]
+  (-> String)
   (let [(mut file) (StrBuf::new a)]
     (push-str! (mut file) name)
     (push-str! (mut file) ".md")
@@ -60,11 +63,11 @@
 
 (defsum Resolved
   (Found [(entry CatalogEntry)])
-  (NotFound [(message (slice u8))]))
+  (NotFound [(message String)]))
 
 (defn resolve-factory [(a (dyn Allocator))
-                       (home (slice u8))
-                       (reference (slice u8))] (-> Resolved)
+                       (home String)
+                       (reference String)] (-> Resolved)
   (resolve-in a
               "factory"
               "`factory factories`"
@@ -74,8 +77,8 @@
 
 ;;; A summarizer: a path, `~/.factory/summarizers/NAME.md`, or a bundled one.
 (defn resolve-summarizer [(a (dyn Allocator))
-                          (home (slice u8))
-                          (reference (slice u8))] (-> Resolved)
+                          (home String)
+                          (reference String)] (-> Resolved)
   (resolve-in a
               "summarizer"
               "the bundled one is `summarizer`;"
@@ -84,8 +87,8 @@
               reference))
 
 (defn resolve-reviewer [(a (dyn Allocator))
-                        (home (slice u8))
-                        (reference (slice u8))] (-> Resolved)
+                        (home String)
+                        (reference String)] (-> Resolved)
   (resolve-in a
               "reviewer"
               "`factory reviewers`"
@@ -95,11 +98,11 @@
 
 ;;; `reference` as a path, a file in `dir`, or one of `bundled`.
 (defn resolve-in [(a (dyn Allocator))
-                  (kind (slice u8))
-                  (lister (slice u8))
-                  (dir (slice u8))
+                  (kind String)
+                  (lister String)
+                  (dir String)
                   (bundled (slice Bundled))
-                  (reference (slice u8))] (-> Resolved)
+                  (reference String)] (-> Resolved)
   (if (path-like? reference)
       (match (atomic/read-file-if-exists a reference)
         (Ok [found]
@@ -109,7 +112,7 @@
                              :name reference
                              :origin "file"
                              :path reference
-                             :text text)))
+                             :text (cast String text))))
               (None [] (NotFound (join a ["no " kind " file at " reference])))))
         (Err [failure] (NotFound (join a ["cannot read " reference]))))
       (let [path (library-file a dir reference)]
@@ -121,7 +124,7 @@
                                :name reference
                                :origin "library"
                                :path path
-                               :text text)))
+                               :text (cast String text))))
                 (None []
                       (let [(mut result)
                               (NotFound (join a
@@ -146,16 +149,16 @@
 
 ;;; Every factory available by name: the library, then bundled ones it does
 ;;; not shadow.
-(defn list-factories [(a (dyn Allocator)) (home (slice u8))]
+(defn list-factories [(a (dyn Allocator)) (home String)]
   (-> (ArrayList CatalogEntry))
   (list-in a (factories-dir a home) (bundled-factories)))
 
 ;;; Every reviewer available by name, the same way.
-(defn list-reviewers [(a (dyn Allocator)) (home (slice u8))]
+(defn list-reviewers [(a (dyn Allocator)) (home String)]
   (-> (ArrayList CatalogEntry))
   (list-in a (reviewers-dir a home) (bundled-reviewers)))
 
-(defn list-in [(a (dyn Allocator)) (dir (slice u8)) (bundled (slice Bundled))]
+(defn list-in [(a (dyn Allocator)) (dir String) (bundled (slice Bundled))]
   (-> (ArrayList CatalogEntry))
   (let [(mut out) (ArrayList::new [CatalogEntry] a)]
     (match (atomic/list-dir a dir)
@@ -164,10 +167,14 @@
           (do
             (for file (iter names)
               (when (and (> (len file) 3)
-                         (= (subslice [u8] file (- (len file) 3) (len file))
+                         (= (cast String
+                                  (subslice [u8]
+                                            file
+                                            (- (len file) 3)
+                                            (len file)))
                             ".md"))
                 (let [name (subslice [u8] file 0 (- (len file) 3))
-                      path (path-join a dir file)]
+                      path (path-join a dir (cast String file))]
                   (match (atomic/read-file-if-exists a path)
                     (Ok [found]
                         (match found
@@ -175,10 +182,10 @@
                                 (push! [CatalogEntry]
                                        (mut out)
                                        (CatalogEntry
-                                         :name name
+                                         :name (cast String name)
                                          :origin "library"
                                          :path path
-                                         :text text)))
+                                         :text (cast String text))))
                           (None [] 0)))
                     (Err [failure] 0))
                   0)
@@ -200,7 +207,7 @@
           0)))
     (load out)))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))

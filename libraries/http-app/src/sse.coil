@@ -23,7 +23,7 @@
 ;;; `Last-Event-ID`, or the application's starting cursor). It must not block.
 ;;; `sse-release` is called exactly once when the response ends for any reason.
 (deftrait SseSource [Self]
-  (sse-next [(self (ptr Self)) (allocator (dyn Allocator)) (cursor (slice u8))]
+  (sse-next [(self (ptr Self)) (allocator (dyn Allocator)) (cursor String)]
     (-> SseBatch))
   (sse-release [(self (ptr Self)) (reason StreamEndReason)] (-> i64)))
 
@@ -48,8 +48,8 @@
 (defn event-encodable? [(event sse/SseEvent)] (-> bool)
   (not (sse/sse-contains-byte? (.data event) 13)))
 
-(defn sse-cursor [(stream (ptr SseStream))] (-> (slice u8))
-  (slice (.cursor stream)))
+(defn sse-cursor [(stream (ptr SseStream))] (-> String)
+  (cast String (slice (.cursor stream))))
 
 (defn retry-into! [(stream (ptr SseStream)) (out (mut StrBuf))] (-> i64)
   (when (and (.retry-pending stream) (>= (.retry-ms (.options stream)) 0))
@@ -93,7 +93,7 @@
                     (do
                       (push-str! (mut out) encoded)
                       (when (or (.id-present event) (> (len (.id event)) 0))
-                        (set! last-id (Some (.id event)))
+                        (set! last-id (Some (cast (slice u8) (.id event))))
                         0)
                       (set! i (+ (load i) 1)))))))
     (if (not (load valid))
@@ -132,7 +132,7 @@
     (sse-release (.source self) reason)))
 
 ;;; The client's `Last-Event-ID` header, or "" when absent.
-(defn last-event-id [(ctx RequestContext)] (-> (slice u8))
+(defn last-event-id [(ctx RequestContext)] (-> String)
   (header ctx "Last-Event-ID"))
 
 ;;; A 200 `text/event-stream` response that delivers `source`'s events after
@@ -141,7 +141,7 @@
 ;;; the stream is released (the handler's allocator does). `source` must too.
 (defn sse-response [(a (dyn Allocator))
                     (source (dyn SseSource))
-                    (cursor (slice u8))
+                    (cursor String)
                     (options SseOptions)] (-> Response)
   (let [(mut initial) (zeroed SseStream)
         (mut headers) (ArrayList::new [ResponseHeader] a)
@@ -165,7 +165,7 @@
                        stream))))
 
 ;;; An `SseEvent` with data and optional id/name (empty = omitted).
-(defn sse-event [(name (slice u8)) (id (slice u8)) (data (slice u8))]
+(defn sse-event [(name String) (id String) (data String)]
   (-> sse/SseEvent)
   (sse/SseEvent
     :name name

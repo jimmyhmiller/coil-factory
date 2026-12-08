@@ -31,18 +31,18 @@
 ;;; that fails, or arguments that do not validate, produce a result with
 ;;; `isError` so the model can see what went wrong.
 
-(defstruct ServerInfo [(name (slice u8)) (version (slice u8))])
+(defstruct ServerInfo [(name String) (version String)])
 
 ;;; What a server's owner may want to know as it runs.
 (deftrait ServerHooks [Self]
   ;;; A client finished `initialize` (the reply is about to be sent).
-  (on-initialize [(self (ptr Self)) (client (slice u8)) (version (slice u8))]
+  (on-initialize [(self (ptr Self)) (client String) (version String)]
     (-> i64)))
 
 (defstruct NoHooks [(unused u8)])
 
 (impl ServerHooks NoHooks
-  (on-initialize [(self (ptr NoHooks)) (client (slice u8)) (version (slice u8))]
+  (on-initialize [(self (ptr NoHooks)) (client String) (version String)]
     (-> i64)
     0))
 
@@ -68,7 +68,7 @@
 (defn error-response [(a (dyn Allocator))
                       (id JVal)
                       (code i64)
-                      (message (slice u8))] (-> JVal)
+                      (message String)] (-> JVal)
   (let [out (jv-object a)
         error (jv-object a)]
     (jv-put! error "code" (JInt code))
@@ -78,7 +78,7 @@
     (jv-put! out "error" error)
     out))
 
-(defn negotiated-version [(requested (slice u8))] (-> (slice u8))
+(defn negotiated-version [(requested String)] (-> String)
   (let [(mut chosen) (get SUPPORTED_VERSIONS 0)]
     (for version (iter SUPPORTED_VERSIONS)
       (when (= version requested) (set! chosen version) 0))
@@ -127,12 +127,12 @@
                   (None [] (do (set! problem (.name spec)) 0)))
                 (set! i (+ (load i) 1)))))
     (if (> (len (load problem)) 0)
-        (Err (load problem))
+        (Err (cast (slice u8) (load problem)))
         (let [out (jv-object a)]
           (jv-put! out "tools" tools)
           (Ok out)))))
 
-(defn text-result [(a (dyn Allocator)) (text (slice u8)) (is-error bool)]
+(defn text-result [(a (dyn Allocator)) (text String) (is-error bool)]
   (-> JVal)
   (let [out (jv-object a)
         content (jv-array a)
@@ -224,7 +224,7 @@
                                                  -32603
                                                  (join a
                                                        ["the schema of tool "
-                                                        name
+                                                        (cast String name)
                                                         " is not valid JSON"])))))
                   (= method "tools/call")
                     (Some (call-tool a registry id params))
@@ -244,25 +244,25 @@
                       (registry (ptr ToolRegistry))
                       (info ServerInfo)
                       (hooks (dyn ServerHooks))
-                      (line (slice u8))] (-> (Option (slice u8)))
+                      (line String)] (-> (Option (slice u8)))
   (if (= (len (trim line)) 0)
       (None)
       (match (jv-parse a line)
         (None []
-              (Some (jv-encode a
+              (Some (cast (slice u8) (jv-encode a
                                (error-response a
                                                (JNull)
                                                PARSE_ERROR
-                                               "the message is not valid JSON"))))
+                                               "the message is not valid JSON")))))
         (Some [message]
               (match message
                 (JArr [items]
                       (if (= (len items) 0)
-                          (Some (jv-encode a
+                          (Some (cast (slice u8) (jv-encode a
                                            (error-response a
                                                            (JNull)
                                                            INVALID_REQUEST
-                                                           "an empty batch")))
+                                                           "an empty batch"))))
                           (let [replies (jv-array a)]
                             (for item (iter items)
                               (match (handle-one a registry info hooks item)
@@ -270,17 +270,17 @@
                                 (None [] 0)))
                             (if (= (jv-count replies) 0)
                                 (None)
-                                (Some (jv-encode a replies))))))
+                                (Some (cast (slice u8) (jv-encode a replies)))))))
                 (_ (match (handle-one a registry info hooks message)
-                     (Some [reply] (Some (jv-encode a reply)))
+                     (Some [reply] (Some (cast (slice u8) (jv-encode a reply))))
                      (None [] (None)))))))))
 
-(defn write-all [(fd i32) (bytes (slice u8))] (-> bool)
+(defn write-all [(fd i32) (bytes String)] (-> bool)
   (let [(mut offset) 0
         (mut ok) true]
     (loop (if (or (>= (load offset) (len bytes)) (not (load ok)))
               (break)
-              (let [rest (subslice bytes (load offset) (len bytes))
+              (let [rest (String::sub bytes (load offset) (len bytes))
                     n
                       (primitive/cast i64
                                       (io/write fd
@@ -335,12 +335,12 @@
                                                                      registry
                                                                      info
                                                                      hooks
-                                                                     (slice pending))
+                                                                     (cast String (slice pending)))
                                                 (Some [reply]
                                                       (when (not (write-all (primitive/cast i32
                                                                                             1)
                                                                             (join turn
-                                                                                  [reply
+                                                                                  [(cast String reply)
                                                                                    "\n"])))
                                                         (set! status 1)
                                                         0))
@@ -356,10 +356,10 @@
                                                      registry
                                                      info
                                                      hooks
-                                                     (slice pending))
+                                                     (cast String (slice pending)))
                                 (Some [reply]
                                       (write-all (primitive/cast i32 1)
-                                                 (join turn [reply "\n"])))
+                                                 (join turn [(cast String reply) "\n"])))
                                 (None [] true))
                               (set! status 0)
                               0)
@@ -369,7 +369,7 @@
     (when (> (len chunk) 0) (free [u8] a chunk) 0)
     (load status)))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))

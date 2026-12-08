@@ -14,9 +14,9 @@
 (import "factory.session-test" :use [fresh-home])
 
 (defn turn! [(a (dyn Allocator))
-             (home (slice u8))
-             (id (slice u8))
-             (message (slice u8))] (-> JVal)
+             (home String)
+             (id String)
+             (message String)] (-> JVal)
   (match (append-record! a
                          (session/path a home id "inbox.jsonl")
                          (ev-str! (ev a "message.sent") "text" message))
@@ -36,7 +36,7 @@
     (assert (= (session/str state "status") "idle"))
     state))
 
-(defn last-reply [(a (dyn Allocator)) (state JVal)] (-> (slice u8))
+(defn last-reply [(a (dyn Allocator)) (state JVal)] (-> String)
   (let [checkpoint
           (match (jv-parse a (session/str state "checkpoint"))
             (Some [v] v)
@@ -60,30 +60,34 @@
                                   home
                                   "Live model switching")
             (Ok [id] id)
-            (_ (do (assert false) "")))
+            (_ (do (assert false) (cast (slice u8) ""))))
         first
           (turn! a
                  home
-                 id
+                 (cast String id)
                  "Remember the private marker ORCHID-4927. Reply only with that marker. Do not use tools.")]
     (assert (= (last-reply a first) "ORCHID-4927"))
-    (assert (match (session/select-model! a home id "codex" "")
+    (assert (match (session/select-model! a home (cast String id) "codex" "")
               (Ok [_] true)
               (_ false)))
     (let [second
             (turn! a
                    home
-                   id
+                   (cast String id)
                    "What private marker did I ask you to remember? Reply only with it. Do not use tools.")]
       (assert (= (session/str second "harness") "codex"))
       (assert (= (last-reply a second) "ORCHID-4927")))
-    (assert (match (session/select-model! a home id "claude" "sonnet")
+    (assert (match (session/select-model! a
+                                          home
+                                          (cast String id)
+                                          "claude"
+                                          "sonnet")
               (Ok [_] true)
               (_ false)))
     (let [third
             (turn! a
                    home
-                   id
+                   (cast String id)
                    "Repeat the private marker from earlier. Reply only with it. Do not use tools.")]
       (assert (= (session/str third "harness") "claude"))
       (assert (= (session/str third "model") "sonnet"))
@@ -95,11 +99,14 @@
         program
           (match (proc/search-path a "claude")
             (Some [p] p)
-            (_ (do (assert false) "")))
+            (_ (do (assert false) (cast (slice u8) ""))))
         models
-          (match (catalog/discover-claude a program "/private/tmp")
+          (match (catalog/discover-claude a
+                                          (cast String program)
+                                          "/private/tmp")
             (Ok [models] models)
-            (Err [why] (do (println "{s}" why) (assert false) (JNull))))
+            (Err [why]
+                 (do (println "{s}" (cast String why)) (assert false) (JNull))))
         choices (jv-array a)]
     (catalog/add-claude! a choices models)
     (assert (> (jv-count choices) 0))

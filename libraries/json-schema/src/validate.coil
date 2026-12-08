@@ -9,7 +9,7 @@
 
 ;;; This is a deliberately bounded JSON Schema subset. Unknown validation
 ;;; keywords fail closed instead of silently accepting data they would reject.
-(defstruct Validation [(ok bool) (path (slice u8)) (message (slice u8))])
+(defstruct Validation [(ok bool) (path String) (message String)])
 
 (defn valid [] (-> Validation)
   (Validation
@@ -17,13 +17,13 @@
     :path "$"
     :message ""))
 
-(defn invalid [(path (slice u8)) (message (slice u8))] (-> Validation)
+(defn invalid [(path String) (message String)] (-> Validation)
   (Validation
     :ok false
     :path path
     :message message))
 
-(defn decoded [(a (dyn Allocator)) (doc json/Doc) (at i64)] (-> (slice u8))
+(defn decoded [(a (dyn Allocator)) (doc json/Doc) (at i64)] (-> String)
   (let [tok (json/token doc at)]
     (match (serde_json/jd-unescape a
                                    (json/string-text doc tok)
@@ -31,7 +31,7 @@
       (Ok [value] value)
       (Err [failure] ""))))
 
-(defn lookup [(a (dyn Allocator)) (doc json/Doc) (at i64) (name (slice u8))]
+(defn lookup [(a (dyn Allocator)) (doc json/Doc) (at i64) (name String)]
   (-> i64)
   (if (or (< at 0) (not (json/is-object? (json/token doc at))))
       -1
@@ -48,16 +48,16 @@
                         (set! i (+ (load i) 1))))))
         (load found))))
 
-(defn child-path [(a (dyn Allocator)) (path (slice u8)) (part (slice u8))]
-  (-> (slice u8))
+(defn child-path [(a (dyn Allocator)) (path String) (part String)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) path)
     (push-str! (mut out) ".")
     (push-str! (mut out) part)
     (finish! (mut out))))
 
-(defn index-path [(a (dyn Allocator)) (path (slice u8)) (index i64)]
-  (-> (slice u8))
+(defn index-path [(a (dyn Allocator)) (path String) (index i64)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) path)
     (push-str! (mut out) "[")
@@ -71,7 +71,7 @@
          (match (find number "e") (Some [p] false) (None [] true))
          (match (find number "E") (Some [p] false) (None [] true)))))
 
-(defn type-matches? [(name (slice u8)) (doc json/Doc) (at i64)] (-> bool)
+(defn type-matches? [(name String) (doc json/Doc) (at i64)] (-> bool)
   (let [tok (json/token doc at)]
     (cond (= name "null") (json/is-null? tok)
           (= name "boolean") (json/is-bool? tok)
@@ -149,7 +149,7 @@
                       (load same)))
               :else false))))
 
-(defn allowed-key? [(name (slice u8))] (-> bool)
+(defn allowed-key? [(name String)] (-> bool)
   (or (= name "type")
       (= name "properties")
       (= name "required")
@@ -165,7 +165,7 @@
                    (si i64)
                    (value json/Doc)
                    (vi i64)
-                   (path (slice u8))
+                   (path String)
                    (depth i64)] (-> Validation)
   (block :validation
     (if (> depth 64)
@@ -395,7 +395,7 @@
 (defn check-schema-at [(a (dyn Allocator))
                        (schema json/Doc)
                        (at i64)
-                       (path (slice u8))
+                       (path String)
                        (depth i64)] (-> Validation)
   (block :check
     (if (> depth 64)

@@ -17,26 +17,26 @@
 
 (defsum Appended
   (AppendedAt [(offset i64)])
-  (AppendFailed [(message (slice u8))]))
+  (AppendFailed [(message String)]))
 
 ;;; Append one record. Records are fsynced: they are the only copy of what
 ;;; happened.
-(defn append-record! [(a (dyn Allocator)) (path (slice u8)) (record JVal)]
+(defn append-record! [(a (dyn Allocator)) (path String) (record JVal)]
   (-> Appended)
   (match (jsonl/journal-append! a path (ev-line a record) true)
     (Ok [offset] (AppendedAt offset))
     (Err [failure] (AppendFailed (derr/error-describe a failure)))))
 
 (defn append-run-event! [(a (dyn Allocator))
-                         (home (slice u8))
-                         (run-id (slice u8))
+                         (home String)
+                         (run-id String)
                          (record JVal)] (-> Appended)
   (append-record! a (events-path a home run-id) record))
 
 ;;; Fold every complete record after the state's cursor into it. Parsing
 ;;; happens in a scratch arena; the state copies what it keeps. Returns the
 ;;; number of records folded, or -1 when the journal cannot be read.
-(defn catch-up! [(st (ptr RunState)) (path (slice u8))] (-> i64)
+(defn catch-up! [(st (ptr RunState)) (path String)] (-> i64)
   (let [(mut arena) (zeroed scratch/ScratchArena)
         (mut folded) 0
         (mut failed) false]
@@ -67,7 +67,7 @@
     (if (load failed) -1 (load folded))))
 
 ;;; Fold a whole journal from the beginning.
-(defn load-run-state [(a (dyn Allocator)) (home (slice u8)) (run-id (slice u8))]
+(defn load-run-state [(a (dyn Allocator)) (home String) (run-id String)]
   (-> RunState)
   (let [(mut st) (runstate-new a run-id)]
     (catch-up! (mut st) (events-path a home run-id))

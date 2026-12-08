@@ -81,18 +81,18 @@
 ;;; ASCII letter or 0 for none. A flag that `takes-value` shows `value-name` in
 ;;; help (`--project PATH`); otherwise it is a boolean switch.
 (defstruct Flag
-  [(long (slice u8))
+  [(long String)
    (short u8)
    (takes-value bool)
-   (value-name (slice u8))
-   (help (slice u8))])
+   (value-name String)
+   (help String)])
 
 ;;; A flag taking a value: `(flag "project" #\p "PATH" "Project directory")`.
 ;;; Pass 0 for no short form.
-(defn flag [(long (slice u8))
+(defn flag [(long String)
             (short i64)
-            (value-name (slice u8))
-            (help (slice u8))] (-> Flag)
+            (value-name String)
+            (help String)] (-> Flag)
   (Flag
     :long long
     :short (short-letter short)
@@ -101,7 +101,7 @@
     :help help))
 
 ;;; A boolean switch: `(switch "sandbox" 0 "Sandbox every shell command")`.
-(defn switch [(long (slice u8)) (short i64) (help (slice u8))] (-> Flag)
+(defn switch [(long String) (short i64) (help String)] (-> Flag)
   (Flag
     :long long
     :short (short-letter short)
@@ -116,7 +116,7 @@
           (and (>= short 48) (<= short 57)))
       (cast u8 short)
       (do
-        (cli-fail! "flag: a short flag must be an ASCII letter or digit, or 0 for none")
+        (cli-fail! (cast (slice u8) "flag: a short flag must be an ASCII letter or digit, or 0 for none"))
         (cast u8 0))))
 
 ;;; One subcommand. `name` may be several words ("site add") or "" for the root
@@ -124,19 +124,19 @@
 ;;; means "Commands"). `usage` replaces the synthesized usage line when
 ;;; non-empty; it is written without the program name ("start FACTORY [flags]").
 (defstruct Command
-  [(name (slice u8))
-   (group (slice u8))
-   (summary (slice u8))
-   (usage (slice u8))
+  [(name String)
+   (group String)
+   (summary String)
+   (usage String)
    (args (slice (slice u8)))
    (flags (slice Flag))])
 
 ;;; The whole command-line interface. `flags` are program-wide flags accepted
 ;;; with every command. An empty `version` disables `--version`.
 (defstruct Program
-  [(name (slice u8))
-   (summary (slice u8))
-   (version (slice u8))
+  [(name String)
+   (summary String)
+   (version String)
    (commands (slice Command))
    (flags (slice Flag))])
 
@@ -149,34 +149,34 @@
   (slice::new (cast (ptr Flag) 0) 0))
 
 ;;; A flag as given: its long name and its value ("" for a switch).
-(defstruct FlagValue [(long (slice u8)) (value (slice u8))])
+(defstruct FlagValue [(long String) (value String)])
 
 ;;; A parsed command line. `command` indexes `Program.commands`; `name` is that
 ;;; command's name. Flag values include program-wide flags.
 (defstruct Invocation
   [(command i64)
-   (name (slice u8))
-   (positionals (ArrayList (slice u8)))
+   (name String)
+   (positionals (ArrayList String))
    (flags (ArrayList FlagValue))
    (command-flags (slice Flag))
    (global-flags (slice Flag))])
 
 (defsum HelpTarget
   (ProgramHelp)
-  (GroupHelp [(prefix (slice u8))])
+  (GroupHelp [(prefix String)])
   (CommandHelp [(command i64)]))
 
 ;;; Why argv could not be parsed. `command` is the command index, or -1 when the
 ;;; error arose before a command was identified. A suggestion is "" when there
 ;;; is none close enough.
 (defsum ArgError
-  (UnknownCommand [(input (slice u8)) (suggestion (slice u8))])
-  (MissingSubcommand [(prefix (slice u8))])
-  (UnknownFlag [(command i64) (given (slice u8)) (suggestion (slice u8))])
-  (MissingValue [(command i64) (given (slice u8))])
-  (UnexpectedValue [(command i64) (given (slice u8))])
+  (UnknownCommand [(input String) (suggestion String)])
+  (MissingSubcommand [(prefix String)])
+  (UnknownFlag [(command i64) (given String) (suggestion String)])
+  (MissingValue [(command i64) (given String)])
+  (UnexpectedValue [(command i64) (given String)])
   (MissingArgument [(command i64) (name (slice u8))])
-  (UnexpectedArgument [(command i64) (value (slice u8))]))
+  (UnexpectedArgument [(command i64) (value String)]))
 
 (defsum Parsed
   (Run [(invocation Invocation)])
@@ -187,8 +187,8 @@
 ;;; Convert `main`'s `argc`/`argv` to byte slices, argv[0] included. The strings
 ;;; are borrowed from the process; only the outer slice is allocated.
 (defn argv-from-main [(a (dyn Allocator)) (argc i32) (argv (ptr (ptr i8)))]
-  (-> (slice (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
+  (-> (slice String))
+  (let [(mut out) (ArrayList::new [String] a)
         count (cast i64 argc)
         (mut i) 0]
     (loop (if (>= (load i) count)
@@ -199,7 +199,7 @@
     (into-slice (mut out))))
 
 ; ---- words -------------------------------------------------------------------
-(defn word-count [(name (slice u8))] (-> i64)
+(defn word-count [(name String)] (-> i64)
   (if (= (len name) 0)
       0
       (let [(mut count) 1
@@ -214,7 +214,7 @@
         (load count))))
 
 ;; Word `k` (0-based) of a space-separated command name.
-(defn word-at [(name (slice u8)) (k i64)] (-> (slice u8))
+(defn word-at [(name String) (k i64)] (-> String)
   (let [(mut word) 0
         (mut start) 0
         (mut i) 0
@@ -225,7 +225,7 @@
                       (= (cast i64 (get name (load i))) 32))
                   (if (= (load word) k)
                       (do
-                        (set! result (subslice name (load start) (load i)))
+                        (set! result (String::sub name (load start) (load i)))
                         (break))
                       (do
                         (set! word (+ (load word) 1))
@@ -234,12 +234,12 @@
                   (set! i (+ (load i) 1)))))
     (load result)))
 
-(defn word-token? [(token (slice u8))] (-> bool)
+(defn word-token? [(token String)] (-> bool)
   (or (= (len token) 0) (!= (cast i64 (get token 0)) 45) (= token "-")))
 
 ;; How many leading words of `name` equal tokens[at..], stopping at `limit`.
-(defn matching-words [(name (slice u8))
-                      (tokens (slice (slice u8)))
+(defn matching-words [(name String)
+                      (tokens (slice String))
                       (at i64)
                       (limit i64)] (-> i64)
   (let [(mut k) 0]
@@ -251,9 +251,9 @@
     (load k)))
 
 (defn join-words [(a (dyn Allocator))
-                  (tokens (slice (slice u8)))
+                  (tokens (slice String))
                   (from i64)
-                  (to i64)] (-> (slice u8))
+                  (to i64)] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut i) from]
     (loop (if (>= (load i) to)
@@ -264,8 +264,8 @@
                 (set! i (+ (load i) 1)))))
     (finish! (mut out))))
 
-(defn prefix-words [(a (dyn Allocator)) (name (slice u8)) (count i64)]
-  (-> (slice u8))
+(defn prefix-words [(a (dyn Allocator)) (name String) (count i64)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut k) 0]
     (loop (if (>= (load k) count)
@@ -291,7 +291,7 @@
 
 ;;; Optimal string alignment distance: insertions, deletions, substitutions, and
 ;;; transpositions of adjacent bytes each cost one.
-(defn edit-distance [(a (dyn Allocator)) (left (slice u8)) (right (slice u8))]
+(defn edit-distance [(a (dyn Allocator)) (left String) (right String)]
   (-> i64)
   (let [n (len left)
         m (len right)
@@ -366,12 +366,12 @@
 ;; Tracks the closest candidate seen so far.
 (defstruct Suggester
   [(allocator (dyn Allocator))
-   (typed (slice u8))
-   (best (slice u8))
+   (typed String)
+   (best String)
    (best-distance i64)
-   (prefix-match (slice u8))])
+   (prefix-match String)])
 
-(defn suggester-new [(a (dyn Allocator)) (typed (slice u8))] (-> Suggester)
+(defn suggester-new [(a (dyn Allocator)) (typed String)] (-> Suggester)
   (Suggester
     :allocator a
     :typed typed
@@ -380,8 +380,8 @@
     :prefix-match ""))
 
 (defn suggester-offer! [(s (mut Suggester))
-                        (candidate (slice u8))
-                        (shown (slice u8))] (-> i64)
+                        (candidate String)
+                        (shown String)] (-> i64)
   (let [distance (edit-distance (.allocator s) (.typed s) candidate)]
     (when (< distance (.best-distance s))
       (set! (.best-distance s) distance)
@@ -396,13 +396,13 @@
 
 ;; Close enough to be the likely intent: within a third of the typed length
 ;; (at least one edit), else a candidate the input is a prefix of.
-(defn suggester-result [(s Suggester)] (-> (slice u8))
+(defn suggester-result [(s Suggester)] (-> String)
   (let [limit (/ (+ (len (.typed s)) 2) 3)]
     (cond (and (> (len (.best s)) 0) (<= (.best-distance s) limit)) (.best s)
           :else (.prefix-match s))))
 
 ; ---- flags -------------------------------------------------------------------
-(defn find-long [(flags (slice Flag)) (name (slice u8))] (-> i64)
+(defn find-long [(flags (slice Flag)) (name String)] (-> i64)
   (let [(mut found) -1
         (mut k) 0]
     (loop (if (>= (load k) (len flags))
@@ -430,7 +430,7 @@
 
 (defn lookup-long [(command-flags (slice Flag))
                    (global-flags (slice Flag))
-                   (name (slice u8))] (-> FoundFlag)
+                   (name String)] (-> FoundFlag)
   (let [local (find-long command-flags name)]
     (if (>= local 0)
         (FoundFlag :found true :flag (get command-flags local))
@@ -453,7 +453,7 @@
 (defn flag-suggestion [(a (dyn Allocator))
                        (command-flags (slice Flag))
                        (global-flags (slice Flag))
-                       (typed (slice u8))] (-> (slice u8))
+                       (typed String)] (-> String)
   (let [(mut s) (suggester-new a typed)
         (mut k) 0]
     (loop (if (>= (load k) (len command-flags))
@@ -476,13 +476,13 @@
             (push-str! (mut out) found)
             (finish! (mut out)))))))
 
-(defn short-text [(a (dyn Allocator)) (letter u8)] (-> (slice u8))
+(defn short-text [(a (dyn Allocator)) (letter u8)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push! (mut out) 45)
     (push! (mut out) letter)
     (finish! (mut out))))
 
-(defn long-text [(a (dyn Allocator)) (name (slice u8))] (-> (slice u8))
+(defn long-text [(a (dyn Allocator)) (name String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "--")
     (push-str! (mut out) name)
@@ -501,10 +501,10 @@
         m (len inner)
         variadic
           (and (>= m 3)
-               (= (subslice inner (- m 3) m) "..."))
+               (= (cast String (subslice inner (- m 3) m)) "..."))
         name (if variadic (subslice inner 0 (- m 3)) inner)]
     (when (= (len name) 0)
-      (cli-fail! "command: a positional argument name is empty")
+      (cli-fail! (cast (slice u8) "command: a positional argument name is empty"))
       0)
     (ArgSpec
       :name name
@@ -522,7 +522,7 @@
 ;; Check positionals against the spec, returning the first problem if any.
 (defn check-positionals [(command-index i64)
                          (specs (slice (slice u8)))
-                         (given (slice (slice u8)))] (-> (Option ArgError))
+                         (given (slice String))] (-> (Option ArgError))
   (let [(mut required) 0
         (mut variadic) false
         (mut k) 0
@@ -531,7 +531,7 @@
               (break)
               (let [spec (arg-spec (get specs (load k)))]
                 (when (load variadic)
-                  (cli-fail! "command: a variadic argument must be the last one")
+                  (cli-fail! (cast (slice u8) "command: a variadic argument must be the last one"))
                   0)
                 (when (.variadic spec) (set! variadic true) 0)
                 (when (not (.optional spec)) (set! required (+ (load k) 1)) 0)
@@ -552,7 +552,7 @@
 ;; Mutable parse state shared by the flag scanner.
 (defstruct Scan
   [(allocator (dyn Allocator))
-   (tokens (slice (slice u8)))
+   (tokens (slice String))
    (at i64)
    (command i64)
    (command-flags (slice Flag))
@@ -571,7 +571,7 @@
     0)
   0)
 
-(defn record-flag! [(scan (mut Scan)) (long (slice u8)) (value (slice u8))]
+(defn record-flag! [(scan (mut Scan)) (long String) (value String)]
   (-> i64)
   (push! (mut (.flags scan)) (FlagValue :long long :value value)))
 
@@ -582,16 +582,16 @@
         token (get (.tokens scan) (.at scan))]
     (set! (.at scan) (+ (.at scan) 1))
     (if (starts-with token "--")
-        (let [body (subslice token 2 (len token))
+        (let [body (String::sub token 2 (len token))
               eq (find body "=")
               name
                 (match eq
-                  (Some [p] (subslice body 0 p))
+                  (Some [p] (String::sub body 0 p))
                   (None [] body))
               inline
                 (match eq
-                  (Some [p] (Some (subslice body (+ p 1) (len body))))
-                  (None [] (None [(slice u8)])))
+                  (Some [p] (Some (String::sub body (+ p 1) (len body))))
+                  (None [] (None [String])))
               has-inline
                 (match inline
                   (Some [_] true)
@@ -655,7 +655,7 @@
                                       (if (< (+ (load k) 1) (len token))
                                           (record-flag! (mut scan)
                                                         (.long f)
-                                                        (subslice token
+                                                        (String::sub token
                                                                   (+ (load k) 1)
                                                                   (len token)))
                                           (if (< (.at scan)
@@ -691,7 +691,7 @@
 
 (defn flag-declared? [(command-flags (slice Flag))
                       (global-flags (slice Flag))
-                      (long (slice u8))] (-> bool)
+                      (long String)] (-> bool)
   (let [found (lookup-long command-flags global-flags long)]
     (.found found)))
 
@@ -706,14 +706,14 @@
               (let [value (get given (load k))]
                 (if (flag-declared? command-flags global-flags (.long value))
                     (set! k (+ (load k) 1))
-                    (do (set! found (Some (.long value))) (break))))))
+                    (do (set! found (Some (cast (slice u8) (.long value)))) (break))))))
     (load found)))
 
-(defn flag-token? [(token (slice u8))] (-> bool)
+(defn flag-token? [(token String)] (-> bool)
   (not (word-token? token)))
 
 ;; The longest command whose words match tokens[at..], or -1.
-(defn match-command [(prog Program) (tokens (slice (slice u8))) (at i64)]
+(defn match-command [(prog Program) (tokens (slice String)) (at i64)]
   (-> i64)
   (let [(mut best) -1
         (mut best-words) 0
@@ -732,7 +732,7 @@
     (load best)))
 
 ;; The longest proper prefix of some multi-word command matched by tokens[at..].
-(defn match-group [(prog Program) (tokens (slice (slice u8))) (at i64)] (-> i64)
+(defn match-group [(prog Program) (tokens (slice String)) (at i64)] (-> i64)
   (let [(mut best) 0
         (mut c) 0]
     (loop (if (>= (load c) (len (.commands prog)))
@@ -750,10 +750,10 @@
 ;; the command path up to and including that word.
 (defn command-suggestion [(a (dyn Allocator))
                           (prog Program)
-                          (tokens (slice (slice u8)))
+                          (tokens (slice String))
                           (at i64)
                           (depth i64)
-                          (typed (slice u8))] (-> (slice u8))
+                          (typed String)] (-> String)
   (let [(mut s) (suggester-new a typed)
         (mut c) 0]
     (loop (if (>= (load c) (len (.commands prog)))
@@ -770,7 +770,7 @@
                 (set! c (+ (load c) 1)))))
     (suggester-result (load s))))
 
-(defn scan-new [(a (dyn Allocator)) (prog Program) (tokens (slice (slice u8)))]
+(defn scan-new [(a (dyn Allocator)) (prog Program) (tokens (slice String))]
   (-> Scan)
   (Scan
     :allocator a
@@ -787,7 +787,7 @@
     :error (MissingSubcommand "")))
 
 ;;; Parse `argv` (argv[0] is the program path and is skipped) against `prog`.
-(defn parse [(a (dyn Allocator)) (prog Program) (argv (slice (slice u8)))]
+(defn parse [(a (dyn Allocator)) (prog Program) (argv (slice String))]
   (-> Parsed)
   (let [tokens (if (> (len argv) 0) (subslice argv 1 (len argv)) argv)
         root (root-command prog)
@@ -834,12 +834,12 @@
                             :parsed
                               (Failed (UnknownFlag
                                         :command found
-                                        :given (long-text a long)
+                                        :given (long-text a (cast String long))
                                         :suggestion
                                           (flag-suggestion a
                                                            (.flags command)
                                                            (.flags prog)
-                                                           long)))))
+                                                           (cast String long))))))
                     (None [] 0)))
               (> group 0)
                 (let [next (+ at group)]
@@ -892,7 +892,7 @@
               :else (return-from :parsed (Help (ProgramHelp)))))
       ; The command's own flags and its positionals.
       (let [command (get (.commands prog) (.command scan))
-            (mut given) (ArrayList::new [(slice u8)] a)]
+            (mut given) (ArrayList::new [String] a)]
         (set! (.command-flags scan) (.flags command))
         (loop (if (>= (.at scan) (len tokens))
                   (break)
@@ -933,10 +933,10 @@
 ; ---- invocation accessors ------------------------------------------------------
 
 ;;; True when the invocation runs the command named `name`.
-(defn command-is? [(inv Invocation) (name (slice u8))] (-> bool)
+(defn command-is? [(inv Invocation) (name String)] (-> bool)
   (= (.name inv) name))
 
-(defn declared-flag [(inv Invocation) (long (slice u8)) (caller (slice u8))]
+(defn declared-flag [(inv Invocation) (long String) (caller String)]
   (-> Flag)
   (let [found (lookup-long (.command-flags inv) (.global-flags inv) long)]
     (if (.found found)
@@ -948,13 +948,13 @@
           (io/print-str (io/stderr) " is not declared by command '")
           (io/print-str (io/stderr) (.name inv))
           (io/print-str (io/stderr) "'\n")
-          (cli-fail! "undeclared flag lookup")
+          (cli-fail! (cast (slice u8) "undeclared flag lookup"))
           (.flag found)))))
 
 ;;; True when flag `long` was given at least once. The flag must be declared by
 ;;; the command or the program: asking about an undeclared flag is a bug and
 ;;; aborts rather than quietly answering false.
-(defn flag? [(inv Invocation) (long (slice u8))] (-> bool)
+(defn flag? [(inv Invocation) (long String)] (-> bool)
   (declared-flag inv long "flag?")
   (let [(mut found) false
         (mut k) 0]
@@ -967,10 +967,10 @@
     (load found)))
 
 ;;; The value of the last occurrence of value flag `long`, if given.
-(defn flag-value [(inv Invocation) (long (slice u8))] (-> (Option (slice u8)))
+(defn flag-value [(inv Invocation) (long String)] (-> (Option (slice u8)))
   (let [declared (declared-flag inv long "flag-value")]
     (when (not (.takes-value declared))
-      (cli-fail! "flag-value: the flag is a switch; use flag?")
+      (cli-fail! (cast (slice u8) "flag-value: the flag is a switch; use flag?"))
       0)
     (let [(mut found) (None [(slice u8)])
           (mut k) 0]
@@ -978,26 +978,26 @@
                 (break)
                 (let [given (get (.flags inv) (load k))]
                   (when (= (.long given) long)
-                    (set! found (Some (.value given)))
+                    (set! found (Some (cast (slice u8) (.value given))))
                     0)
                   (set! k (+ (load k) 1)))))
       (load found))))
 
 ;;; The value of value flag `long`, or `fallback` when it was not given.
-(defn flag-value-or [(inv Invocation) (long (slice u8)) (fallback (slice u8))]
-  (-> (slice u8))
+(defn flag-value-or [(inv Invocation) (long String) (fallback String)]
+  (-> String)
   (match (flag-value inv long)
-    (Some [value] value)
+    (Some [value] (cast String value))
     (None [] fallback)))
 
 ;;; Every value given for flag `long`, in order (for repeatable flags).
-(defn flag-values [(a (dyn Allocator)) (inv Invocation) (long (slice u8))]
-  (-> (slice (slice u8)))
+(defn flag-values [(a (dyn Allocator)) (inv Invocation) (long String)]
+  (-> (slice String))
   (let [declared (declared-flag inv long "flag-values")]
     (when (not (.takes-value declared))
-      (cli-fail! "flag-values: the flag is a switch; use flag?")
+      (cli-fail! (cast (slice u8) "flag-values: the flag is a switch; use flag?"))
       0)
-    (let [(mut out) (ArrayList::new [(slice u8)] a)
+    (let [(mut out) (ArrayList::new [String] a)
           (mut k) 0]
       (loop (if (>= (load k) (len (.flags inv)))
                 (break)
@@ -1014,19 +1014,19 @@
 ;;; Positional `i`, if present.
 (defn positional [(inv Invocation) (i i64)] (-> (Option (slice u8)))
   (if (and (>= i 0) (< i (len (.positionals inv))))
-      (Some (get (.positionals inv) i))
+      (Some (cast (slice u8) (get (.positionals inv) i)))
       (None)))
 
-(defn positionals [(inv Invocation)] (-> (slice (slice u8)))
+(defn positionals [(inv Invocation)] (-> (slice String))
   (slice (.positionals inv)))
 
 ; ---- help --------------------------------------------------------------------
-(defn heading! [(out (mut StrBuf)) (term style/Term) (title (slice u8))]
+(defn heading! [(out (mut StrBuf)) (term style/Term) (title String)]
   (-> i64)
   (style/paint-into! (mut out) term (style/strong-style) title)
   (push-str! (mut out) ":\n"))
 
-(defn flag-label [(a (dyn Allocator)) (f Flag)] (-> (slice u8))
+(defn flag-label [(a (dyn Allocator)) (f Flag)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (if (!= (.short f) 0)
         (do
@@ -1044,8 +1044,8 @@
 
 ;; A two-column listing ("  left  right") aligned on the widest left cell.
 (defn listing! [(out (mut StrBuf))
-                (lefts (slice (slice u8)))
-                (rights (slice (slice u8)))] (-> i64)
+                (lefts (slice String))
+                (rights (slice String))] (-> i64)
   (let [(mut width) 0
         (mut k) 0]
     (loop (if (>= (load k) (len lefts))
@@ -1077,12 +1077,12 @@
 (defn flags-section! [(a (dyn Allocator))
                       (out (mut StrBuf))
                       (term style/Term)
-                      (title (slice u8))
+                      (title String)
                       (flags (slice Flag))
-                      (help-line (slice u8))
+                      (help-line String)
                       (version-line bool)] (-> i64)
-  (let [(mut lefts) (ArrayList::new [(slice u8)] a)
-        (mut rights) (ArrayList::new [(slice u8)] a)
+  (let [(mut lefts) (ArrayList::new [String] a)
+        (mut rights) (ArrayList::new [String] a)
         (mut k) 0]
     (loop (if (>= (load k) (len flags))
               (break)
@@ -1108,14 +1108,14 @@
     0))
 
 ;; "NAME [FILE...]" from the positional names.
-(defn args-text [(a (dyn Allocator)) (args (slice (slice u8)))] (-> (slice u8))
+(defn args-text [(a (dyn Allocator)) (args (slice (slice u8)))] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut k) 0]
     (loop (if (>= (load k) (len args))
               (break)
               (do
                 (when (> (load k) 0) (push! (mut out) 32) 0)
-                (push-str! (mut out) (get args (load k)))
+                (push-str! (mut out) (cast String (get args (load k))))
                 (set! k (+ (load k) 1)))))
     (finish! (mut out))))
 
@@ -1147,10 +1147,10 @@
                          (out (mut StrBuf))
                          (term style/Term)
                          (prog Program)
-                         (prefix (slice u8))
+                         (prefix String)
                          (grouped bool)] (-> i64)
   (let [depth (word-count prefix)
-        (mut groups) (ArrayList::new [(slice u8)] a)
+        (mut groups) (ArrayList::new [String] a)
         (mut width) 0
         (mut c) 0]
     ; The name column is aligned across every section.
@@ -1211,7 +1211,7 @@
     0))
 
 ;; How many leading words of `name` equal the words of `prefix`.
-(defn matching-prefix-words [(name (slice u8)) (prefix (slice u8))] (-> i64)
+(defn matching-prefix-words [(name String) (prefix String)] (-> i64)
   (let [depth (word-count prefix)
         (mut k) 0]
     (loop (if (or (>= (load k) depth)
@@ -1221,7 +1221,7 @@
     (load k)))
 
 ;; The words of `name` after the first `depth`.
-(defn display-name [(name (slice u8)) (depth i64)] (-> (slice u8))
+(defn display-name [(name String) (depth i64)] (-> String)
   (let [(mut i) 0
         (mut skipped) 0]
     (loop (if (or (>= (load skipped) depth) (>= (load i) (len name)))
@@ -1231,11 +1231,11 @@
                   (set! skipped (+ (load skipped) 1))
                   0)
                 (set! i (+ (load i) 1)))))
-    (subslice name (load i) (len name))))
+    (String::sub name (load i) (len name))))
 
 ;;; Help for the whole program: summary, usage, grouped commands, flags.
 (defn render-program-help [(a (dyn Allocator)) (term style/Term) (prog Program)]
-  (-> (slice u8))
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         root (root-command prog)]
     (when (> (len (.summary prog)) 0)
@@ -1266,7 +1266,7 @@
 (defn render-group-help [(a (dyn Allocator))
                          (term style/Term)
                          (prog Program)
-                         (prefix (slice u8))] (-> (slice u8))
+                         (prefix String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (heading! (mut out) term "Usage")
     (push-str! (mut out) "  ")
@@ -1286,9 +1286,9 @@
 (defn render-command-help [(a (dyn Allocator))
                            (term style/Term)
                            (prog Program)
-                           (index i64)] (-> (slice u8))
+                           (index i64)] (-> String)
   (when (or (< index 0) (>= index (len (.commands prog))))
-    (cli-fail! "render-command-help: command index out of range")
+    (cli-fail! (cast (slice u8) "render-command-help: command index out of range"))
     0)
   (let [command (get (.commands prog) index)
         (mut out) (StrBuf::new a)]
@@ -1318,7 +1318,7 @@
 (defn render-help [(a (dyn Allocator))
                    (term style/Term)
                    (prog Program)
-                   (target HelpTarget)] (-> (slice u8))
+                   (target HelpTarget)] (-> String)
   (match target
     (ProgramHelp [] (render-program-help a term prog))
     (GroupHelp [prefix] (render-group-help a term prog prefix))
@@ -1336,12 +1336,12 @@
     0)
   0)
 
-(defn quoted! [(out (mut StrBuf)) (term style/Term) (text (slice u8))] (-> i64)
+(defn quoted! [(out (mut StrBuf)) (term style/Term) (text String)] (-> i64)
   (push! (mut out) 39)
   (style/paint-into! (mut out) term (style/accent-style) text)
   (push! (mut out) 39))
 
-(defn suggestion! [(out (mut StrBuf)) (term style/Term) (suggestion (slice u8))]
+(defn suggestion! [(out (mut StrBuf)) (term style/Term) (suggestion String)]
   (-> i64)
   (push-str! (mut out) "\n  Did you mean ")
   (quoted! (mut out) term suggestion)
@@ -1357,7 +1357,7 @@
 (defn render-error [(a (dyn Allocator))
                     (term style/Term)
                     (prog Program)
-                    (error ArgError)] (-> (slice u8))
+                    (error ArgError)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (style/paint-into! (mut out) term (style/err-style) "error:")
     (push! (mut out) 32)
@@ -1423,7 +1423,7 @@
                          (style/paint-into! (mut out)
                                             term
                                             (style/accent-style)
-                                            name)
+                                            (cast String name))
                          (push-str! (mut out) " for ")
                          (let [(mut path) (StrBuf::new a)]
                            (command-path! (mut path) prog command)
@@ -1472,5 +1472,5 @@
 ;;; `parse` followed by `handle-parsed`.
 (defn parse-standard [(a (dyn Allocator))
                       (prog Program)
-                      (argv (slice (slice u8)))] (-> (Result Invocation i64))
+                      (argv (slice String))] (-> (Result Invocation i64))
   (handle-parsed a prog (parse a prog argv)))

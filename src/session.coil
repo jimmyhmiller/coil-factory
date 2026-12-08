@@ -26,98 +26,98 @@
 ;;; directly in the chosen directory, persist under sessions/, and need no hub.
 ;;; One supervised worker owns each conversation; enqueue and retirement share
 ;;; a lock so a message racing with worker exit can never be stranded.
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
 (defn path [(a (dyn Allocator))
-            (home (slice u8))
-            (id (slice u8))
-            (file (slice u8))] (-> (slice u8))
+            (home String)
+            (id String)
+            (file String)] (-> String)
   (cat a [home "/sessions/" id "/" file]))
 
-(defn read-doc [(a (dyn Allocator)) (file (slice u8))] (-> JVal)
+(defn read-doc [(a (dyn Allocator)) (file String)] (-> JVal)
   (match (atomic/read-file-if-exists a file)
     (Ok [found]
         (match found
-          (Some [text] (match (jv-parse a text) (Some [v] v) (_ (JNull))))
+          (Some [text] (match (jv-parse a (cast String text)) (Some [v] v) (_ (JNull))))
           (_ (JNull))))
     (_ (JNull))))
 
-(defn write-doc! [(a (dyn Allocator)) (file (slice u8)) (doc JVal)] (-> bool)
+(defn write-doc! [(a (dyn Allocator)) (file String) (doc JVal)] (-> bool)
   (match (atomic/write-file-atomic! a file (jv-encode a doc) 384)
     (Ok [_] true)
     (_ false)))
 
-(defn str [(doc JVal) (key (slice u8))] (-> (slice u8))
+(defn str [(doc JVal) (key String)] (-> String)
   (jv-string-or (jv-get doc key) ""))
 
-(defn valid-id? [(id (slice u8))] (-> bool)
+(defn valid-id? [(id String)] (-> bool)
   (block :valid
     (when (!= (len id) 24) (return-from :valid false))
-    (for b (iter id)
+    (for b (iter (cast (slice u8) id))
       (when (not (or (and (>= b 48) (<= b 57)) (and (>= b 97) (<= b 102))))
         (return-from :valid false)))
     true))
 
-(defn valid-tier? [(harness (slice u8)) (tier (slice u8))] (-> bool)
+(defn valid-tier? [(harness String) (tier String)] (-> bool)
   (or (= tier "") (and (= harness "codex") (= tier "priority"))))
 
 (defn create! [(a (dyn Allocator))
-               (home (slice u8))
-               (harness (slice u8))
-               (model (slice u8))
-               (workdir (slice u8))
-               (title (slice u8))]
+               (home String)
+               (harness String)
+               (model String)
+               (workdir String)
+               (title String)]
   (-> (Result (slice u8) (slice u8)))
   (create-tier! a home harness model workdir title ""))
 
 (defn create-tier! [(a (dyn Allocator))
-                    (home (slice u8))
-                    (harness (slice u8))
-                    (model (slice u8))
-                    (workdir (slice u8))
-                    (title (slice u8))
-                    (tier (slice u8))] (-> (Result (slice u8) (slice u8)))
+                    (home String)
+                    (harness String)
+                    (model String)
+                    (workdir String)
+                    (title String)
+                    (tier String)] (-> (Result (slice u8) (slice u8)))
   (block :create
     (when (not (valid-tier? harness tier))
-      (return-from :create (Err "Invalid service tier for this harness.")))
+      (return-from :create (Err (cast (slice u8) "Invalid service tier for this harness."))))
     (when (not (or (= harness "claude")
                    (= harness "codex")
                    (= harness "builtin")
                    (= harness "opencode")))
-      (return-from :create (Err "Choose claude, codex, builtin, or opencode.")))
+      (return-from :create (Err (cast (slice u8) "Choose claude, codex, builtin, or opencode."))))
     (let [directory
             (match (real-path a workdir)
               (Some [p] p)
               (_ (return-from
-                   :create (Err "The conversation directory does not exist."))))
+                   :create (Err (cast (slice u8) "The conversation directory does not exist.")))))
           id
             (match (ids/random-hex a 12)
               (Ok [s] s)
-              (_ (return-from :create (Err "Could not allocate a session id."))))
-          root (path a home id "")
+              (_ (return-from :create (Err (cast (slice u8) "Could not allocate a session id.")))))
+          root (path a home (cast String id) "")
           meta (jv-object a)]
-      (when (not (match (atomic/dir-exists? a directory)
+      (when (not (match (atomic/dir-exists? a (cast String directory))
                    (Ok [exists] exists)
                    (_ false)))
         (return-from
-          :create (Err "The conversation project must be a directory.")))
+          :create (Err (cast (slice u8) "The conversation project must be a directory."))))
       (match (atomic/ensure-dir! a root 448)
         (Ok [_] 0)
         (_ (return-from
-             :create (Err "Could not create the conversation directory."))))
-      (jv-put! meta "id" (JStr id))
+             :create (Err (cast (slice u8) "Could not create the conversation directory.")))))
+      (jv-put! meta "id" (JStr (cast String id)))
       (jv-put! meta "harness" (JStr harness))
       (jv-put! meta "model" (JStr model))
       (jv-put! meta "service_tier" (JStr tier))
-      (jv-put! meta "workdir" (JStr directory))
+      (jv-put! meta "workdir" (JStr (cast String directory)))
       (jv-put! meta "title" (JStr title))
       (jv-put! meta "created" (JInt (wall-ms)))
-      (if (write-doc! a (path a home id "session.json") meta)
+      (if (write-doc! a (path a home (cast String id) "session.json") meta)
           (Ok id)
-          (Err "Could not persist the conversation.")))))
+          (Err (cast (slice u8) "Could not persist the conversation."))))))
 
 (defn same-selection? [(left JVal) (right JVal)] (-> bool)
   (and (= (str left "harness") (str right "harness"))
@@ -130,46 +130,46 @@
 ;;; active selection and stops accepting new inbox messages after this write;
 ;;; the next worker picks up the new selection at the turn boundary.
 (defn select-model! [(a (dyn Allocator))
-                     (home (slice u8))
-                     (id (slice u8))
-                     (harness (slice u8))
-                     (model (slice u8))]
+                     (home String)
+                     (id String)
+                     (harness String)
+                     (model String)]
   (-> (Result i64 (slice u8)))
   (select-model-tier! a home id harness model ""))
 
 (defn select-model-tier! [(a (dyn Allocator))
-                          (home (slice u8))
-                          (id (slice u8))
-                          (harness (slice u8))
-                          (model (slice u8))
-                          (tier (slice u8))]
+                          (home String)
+                          (id String)
+                          (harness String)
+                          (model String)
+                          (tier String)]
   (-> (Result i64 (slice u8)))
   (block :select
     (when (not (valid-tier? harness tier))
-      (return-from :select (Err "Invalid service tier for this harness.")))
+      (return-from :select (Err (cast (slice u8) "Invalid service tier for this harness."))))
     (when (not (and (valid-id? id)
                     (or (= harness "claude")
                         (= harness "codex")
                         (= harness "opencode")
                         (= harness "builtin"))))
-      (return-from :select (Err "Invalid conversation or harness.")))
+      (return-from :select (Err (cast (slice u8) "Invalid conversation or harness."))))
     (when (and (or (= harness "builtin") (= harness "opencode"))
                (= (len model) 0))
-      (return-from :select (Err "This harness requires a model.")))
+      (return-from :select (Err (cast (slice u8) "This harness requires a model."))))
     (let [(mut gate)
             (match (lock/lock-open! a (path a home id "queue.lock"))
               (Ok [l] l)
               (_ (return-from
-                   :select (Err "Could not open the conversation lock."))))]
+                   :select (Err (cast (slice u8) "Could not open the conversation lock.")))))]
       (match (lock/lock-wait! (mut gate))
         (Ok [_] 0)
         (_ (do
              (lock/lock-close! (mut gate))
-             (return-from :select (Err "Could not lock the conversation.")))))
+             (return-from :select (Err (cast (slice u8) "Could not lock the conversation."))))))
       (let [meta (read-doc a (path a home id "session.json"))]
         (when (jv-null? meta)
           (lock/lock-close! (mut gate))
-          (return-from :select (Err "The conversation no longer exists.")))
+          (return-from :select (Err (cast (slice u8) "The conversation no longer exists."))))
         (when (and (= (str meta "harness") harness)
                    (= (str meta "model") model)
                    (= (str meta "service_tier") tier))
@@ -183,41 +183,41 @@
                  (JInt (+ (jv-int (jv-get meta "selection_revision")) 1)))
         (let [ok (write-doc! a (path a home id "session.json") meta)]
           (lock/lock-close! (mut gate))
-          (if ok (Ok 0) (Err "Could not save the model selection.")))))))
+          (if ok (Ok 0) (Err (cast (slice u8) "Could not save the model selection."))))))))
 
-(defn worker-pid [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+(defn worker-pid [(a (dyn Allocator)) (home String) (id String)]
   (-> i64)
   (jv-int (jv-get (read-doc a (path a home id "worker.json")) "pid")))
 
-(defn set-pid! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8)) (pid i64)]
+(defn set-pid! [(a (dyn Allocator)) (home String) (id String) (pid i64)]
   (-> bool)
   (let [doc (jv-object a)]
     (jv-put! doc "pid" (JInt pid))
     (write-doc! a (path a home id "worker.json") doc)))
 
 (defn send! [(a (dyn Allocator))
-             (home (slice u8))
-             (id (slice u8))
-             (text (slice u8))] (-> (Result i64 (slice u8)))
+             (home String)
+             (id String)
+             (text String)] (-> (Result i64 (slice u8)))
   (block :send
     (when (or (not (valid-id? id)) (= (len (trim text)) 0))
-      (return-from :send (Err "The conversation or message is empty.")))
+      (return-from :send (Err (cast (slice u8) "The conversation or message is empty."))))
     (when (> (len text) 1048576)
       (return-from
         :send
-          (Err "The message exceeds 1 MiB; put large context in project files.")))
+          (Err (cast (slice u8) "The message exceeds 1 MiB; put large context in project files."))))
     (when (jv-null? (read-doc a (path a home id "session.json")))
-      (return-from :send (Err "The conversation no longer exists.")))
+      (return-from :send (Err (cast (slice u8) "The conversation no longer exists."))))
     (let [(mut gate)
             (match (lock/lock-open! a (path a home id "queue.lock"))
               (Ok [l] l)
               (_ (return-from
-                   :send (Err "Could not open the conversation lock."))))]
+                   :send (Err (cast (slice u8) "Could not open the conversation lock.")))))]
       (match (lock/lock-wait! (mut gate))
         (Ok [_] 0)
         (_ (do
              (lock/lock-close! (mut gate))
-             (return-from :send (Err "Could not lock the conversation.")))))
+             (return-from :send (Err (cast (slice u8) "Could not lock the conversation."))))))
       (when (and (process-alive? (worker-pid a home id))
                  (match (atomic/file-exists? a (path a home id "cancel"))
                    (Ok [exists] exists)
@@ -225,7 +225,7 @@
         (lock/lock-close! (mut gate))
         (return-from
           :send
-            (Err "The assistant is stopping. Your draft is kept; send it once stopping finishes.")))
+            (Err (cast (slice u8) "The assistant is stopping. Your draft is kept; send it once stopping finishes."))))
       (let [message (ev-str! (ev a "message.sent") "text" text)
             appended (append-record! a (path a home id "inbox.jsonl") message)
             process (worker-pid a home id)]
@@ -233,7 +233,7 @@
           (AppendFailed [why]
                         (do
                           (lock/lock-close! (mut gate))
-                          (return-from :send (Err why))))
+                          (return-from :send (Err (cast (slice u8) why)))))
           (_ 0))
         (when (not (process-alive? process))
           (atomic/unlink-path a (path a home id "cancel"))
@@ -243,23 +243,23 @@
               (lock/lock-close! (mut gate))
               (return-from
                 :send
-                  (Err "Message saved, but the conversation worker could not start. Reopen the conversation to retry.")))))
+                  (Err (cast (slice u8) "Message saved, but the conversation worker could not start. Reopen the conversation to retry."))))))
         (lock/lock-close! (mut gate))
         (match appended
           (AppendedAt [offset]
                       (Ok (+ offset (+ (len (jv-encode a message)) 1))))
-          (AppendFailed [why] (Err why)))))))
+          (AppendFailed [why] (Err (cast (slice u8) why))))))))
 
 ;;; Answer the assistant's open question `question`, or close it unanswered
 ;;; when `answers` is JNull. An assistant that ended its turn to wait gets the
 ;;; answers as the next message: the result then has its `ref` and `text`.
 (defn answer-question! [(a (dyn Allocator))
-                        (home (slice u8))
-                        (id (slice u8))
-                        (question (slice u8))
+                        (home String)
+                        (id String)
+                        (question String)
                         (answers JVal)] (-> (Result JVal (slice u8)))
   (if (not (valid-id? id))
-      (Err "The conversation no longer exists.")
+      (Err (cast (slice u8) "The conversation no longer exists."))
       (let [root (path a home id "")]
         (match (if (jv-null? answers)
                    (questions/dismiss! a root "assistant" question)
@@ -279,7 +279,7 @@
                               (Ok out)))))
                     (Ok out))))))))
 
-(defn cancel! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))] (-> bool)
+(defn cancel! [(a (dyn Allocator)) (home String) (id String)] (-> bool)
   (and (valid-id? id)
        (match (atomic/write-file-atomic! a
                                          (path a home id "cancel")
@@ -290,15 +290,15 @@
 
 (defstruct Worker
   [(allocator (dyn Allocator))
-   (home (slice u8))
-   (id (slice u8))
+   (home String)
+   (id String)
    (cursor i64)
    (read-cursor i64)
    (harness (Option (dyn Harness)))
    (selection JVal)
    (history JVal)
-   (status (slice u8))
-   (error (slice u8))
+   (status String)
+   (error String)
    (failed bool)])
 
 (defn record! [(w (ptr Worker)) (doc JVal)] (-> i64)
@@ -465,7 +465,7 @@
                                                          "tool"
                                                          (.name call))
                                                 "summary"
-                                                summary)
+                                                (cast String summary))
                                        "args"
                                        (.arguments-json call))))
         (ToolEnded [call summary ok output elapsed]
@@ -509,7 +509,7 @@
 (defn setup [(a (dyn Allocator))
              (config (ptr SiteConfig))
              (meta JVal)
-             (root (slice u8))
+             (root String)
              (observer (dyn AgentObserver))
              (control (dyn AgentControl))] (-> AgentSetup)
   (let [request
@@ -618,7 +618,7 @@
         (set! (.harness w) (Some h))
         true)))
 
-(defn worker-main [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+(defn worker-main [(a (dyn Allocator)) (home String) (id String)]
   (-> i64)
   (block :worker
     (when (not (valid-id? id)) (return-from :worker 1))
@@ -711,7 +711,7 @@
         (lock/lock-close! (mut gate))
         (if (= (.status w) "failed") 1 0)))))
 
-(defn events [(a (dyn Allocator)) (home (slice u8)) (id (slice u8)) (after i64)]
+(defn events [(a (dyn Allocator)) (home String) (id String) (after i64)]
   (-> JVal)
   (let [page (jv-object a)
         records (jv-array a)
@@ -733,7 +733,7 @@
     (jv-put! page "cursor" (JInt (load cursor)))
     page))
 
-(defn list-sessions [(a (dyn Allocator)) (home (slice u8))] (-> JVal)
+(defn list-sessions [(a (dyn Allocator)) (home String)] (-> JVal)
   (let [out (jv-array a)]
     (match (fs/Directory::list a (cat a [home "/sessions"]))
       (Ok [entries]
@@ -758,8 +758,8 @@
     out))
 
 (defn state-info [(a (dyn Allocator))
-                  (home (slice u8))
-                  (id (slice u8))
+                  (home String)
+                  (id String)
                   (checkpoint bool)] (-> JVal)
   (if (not (valid-id? id))
       (JNull)
@@ -791,15 +791,15 @@
           0)
         meta)))
 
-(defn info [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))] (-> JVal)
+(defn info [(a (dyn Allocator)) (home String) (id String)] (-> JVal)
   (state-info a home id true))
 
-(defn summary [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))] (-> JVal)
+(defn summary [(a (dyn Allocator)) (home String) (id String)] (-> JVal)
   (state-info a home id false))
 
 ;;; Older conversations may only have a checkpoint; new saves keep a small
 ;;; status index so history polling never reloads every provider transcript.
-(defn read-status [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+(defn read-status [(a (dyn Allocator)) (home String) (id String)]
   (-> JVal)
   (let [status (read-doc a (path a home id "status.json"))]
     (if (jv-null? status)

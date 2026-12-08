@@ -26,7 +26,7 @@
 
 ;;; Open (creating with mode 0600 if needed) the lock file at `path`. The lock is
 ;;; not taken yet; call `lock-try!` or `lock-wait!`.
-(defn lock-open! [(a (dyn Allocator)) (path (slice u8))]
+(defn lock-open! [(a (dyn Allocator)) (path String)]
   (-> (Result FileLock DurableError))
   (match (open-path a
                     path
@@ -78,7 +78,7 @@
       (close-fd fd))))
 
 ;;; Write `pid` followed by a newline to `path` atomically (mode 0644).
-(defn pid-write! [(a (dyn Allocator)) (path (slice u8)) (pid i64)]
+(defn pid-write! [(a (dyn Allocator)) (path String) (pid i64)]
   (-> (Result i64 DurableError))
   (try
     (ensure! (> pid 0) (Err (Invalid "a pid must be positive")))
@@ -87,17 +87,17 @@
       (push-str! (mut sb) "\n")
       (let [text (finish! (mut sb))
             result (write-file-atomic! a path text 420)]
-        (free-bytes a text 1)
+        (free-bytes a (cast (slice u8) text) 1)
         result))))
 
 ;;; The pid stored at `path`, or `None` when the file does not exist. Content that is
 ;;; not a positive decimal integer (surrounding whitespace allowed) is `Corrupt`.
-(defn pid-read [(a (dyn Allocator)) (path (slice u8))]
+(defn pid-read [(a (dyn Allocator)) (path String)]
   (-> (Result (Option i64) DurableError))
   (try (match (try! (read-file-if-exists a path))
          (None [] (Ok (None [i64])))
          (Some [bytes]
-               (let [text (trim bytes)
+               (let [text (trim (cast String bytes))
                      (mut value) 0
                      (mut ok) (> (len text) 0)
                      (mut i) 0]

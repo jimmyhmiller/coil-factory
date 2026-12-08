@@ -12,13 +12,13 @@
 (import "agent_tools.test-support" :use *)
 (import "json_schema.validate" :as schema)
 
-(defn open-ws [(a (dyn Allocator)) (root (slice u8))] (-> Workspace)
+(defn open-ws [(a (dyn Allocator)) (root String)] (-> Workspace)
   (match (workspace-open a root)
     (Ok [ws] ws)
     (Err [message]
          (do (println "{}" message) (assert false) (Workspace :root "")))))
 
-(defn tools-for [(a (dyn Allocator)) (ws Workspace) (groups (slice (slice u8)))]
+(defn tools-for [(a (dyn Allocator)) (ws Workspace) (groups (slice String))]
   (-> StandardTools)
   (match (standard-tools a ws (NoSandbox) groups)
     (Ok [tools] tools)
@@ -26,12 +26,12 @@
 
 (defn group-error [(a (dyn Allocator))
                    (ws Workspace)
-                   (groups (slice (slice u8)))] (-> (slice u8))
+                   (groups (slice String))] (-> String)
   (match (standard-tools a ws (NoSandbox) groups)
     (Ok [_] (do (assert false) ""))
-    (Err [m] m)))
+    (Err [m] (cast String m))))
 
-(defn names [(a (dyn Allocator)) (registry (ptr ToolRegistry))] (-> (slice u8))
+(defn names [(a (dyn Allocator)) (registry (ptr ToolRegistry))] (-> String)
   (let [(mut b) (StrBuf::new a)
         (mut i) 0]
     (loop (if (>= (load i) (registry-count registry))
@@ -90,7 +90,9 @@
                                     a
                                     (tool-call "c1" "shell" args "")
                                     never)
-                     (ToolOk [text] (assert (= text "written\nexit 0")))
+                     (ToolOk [text]
+                             (assert (= text
+                                        "written\nexit 0")))
                      (ToolFailed [m] (assert false)))))))
     (match (registry-find (mut (.registry tools)) "read_file")
       (None [] (assert false))
@@ -104,7 +106,9 @@
                                     a
                                     (tool-call "c2" "read_file" args "")
                                     never)
-                     (ToolOk [text] (assert (= text "    1\x2502; hello\n")))
+                     (ToolOk [text]
+                             (assert (= text
+                                        "    1\x2502; hello\n")))
                      (ToolFailed [m] (assert false)))))))
     (standard-tools-free! (mut tools))
     (remove-tree a dir)))
@@ -113,9 +117,9 @@
 ;;; representative argument object must validate against it.
 (defn check-schema [(a (dyn Allocator))
                     (registry (ptr ToolRegistry))
-                    (name (slice u8))
-                    (valid-args (slice u8))
-                    (invalid-args (slice u8))] (-> i64)
+                    (name String)
+                    (valid-args String)
+                    (invalid-args String)] (-> i64)
   (match (registry-find registry name)
     (None [] (do (println "no tool {}" name) (assert false) 0))
     (Some [tool]
