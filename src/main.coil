@@ -25,6 +25,7 @@
 (import "factory.cli.chat" :as chat)
 (import "factory.cli.agents" :as agents)
 (import "factory.agentkit" :as agentkit)
+(import "factory.flow.cli" :as flow)
 
 ;;; factory — run software factories anywhere, watch everything, talk to any agent.
 
@@ -132,6 +133,9 @@
                                                 (args/flag-value-or inv
                                                                     "state-dir"
                                                                     "")
+                                              :goal (args/flag-value-or inv "goal" "")
+                                              :goal-reviewers
+                                                (args/flag-value-or inv "goal-reviewers" "")
                                               :verbose
                                                 (args/flag? inv "verbose"))))))
           (args/command-is? inv "ps") (runs/cmd-ps ctx (args/flag? inv "all"))
@@ -173,6 +177,25 @@
               (sites/cmd-site-secrets ctx first (subslice all 1 (len all))))
           (args/command-is? inv "skills install")
             (design/cmd-skills-install ctx (args/flag-value-or inv "dir" ""))
+          (args/command-is? inv "flow check") (flow/cmd-check a first)
+          (args/command-is? inv "flow tick") (flow/cmd-tick a first)
+          (args/command-is? inv "flow status") (flow/cmd-status a first)
+          (args/command-is? inv "flow start") (flow/cmd-start a first)
+          (args/command-is? inv "flow stop")
+            (flow/cmd-stop a first (positional-or inv 1 ""))
+          (args/command-is? inv "flow resume")
+            (flow/cmd-resume a first (positional-or inv 1 ""))
+          (args/command-is? inv "flow reserve")
+            (let [all (args/positionals inv)]
+              (flow/cmd-reserve a first (subslice all 1 (len all))))
+          (args/command-is? inv "flow skip-requests")
+            (let [all (args/positionals inv)]
+              (flow/cmd-skip-requests a first (subslice all 1 (len all))))
+          (args/command-is? inv "flow gate")
+            (flow/cmd-gate a
+                           first
+                           (args/flag-value-or inv "step" "")
+                           (args/flag-value-or inv "base" ""))
           :else
             (fail-with ctx
                        (join a ["no handler for command `" (.name inv) "`"])))))
@@ -437,6 +460,14 @@
                                          0
                                          "DIR"
                                          "Keep an outside harness's state here (default: a temporary directory)")
+                              (args/flag "goal"
+                                         0
+                                         "OBJECTIVE"
+                                         "Keep working until a reviewer confirms this is achieved")
+                              (args/flag "goal-reviewers"
+                                         0
+                                         "NAMES"
+                                         "Who judges the goal (default: site.json goal_reviewers, else goal)")
                               (args/switch "verbose"
                                            #\v
                                            "Show each tool call on stderr")])
@@ -598,7 +629,72 @@
                              [(args/flag "dir"
                                          0
                                          "DIR"
-                                         "Skills directory (default ~/.claude/skills)")])])]
+                                         "Skills directory (default ~/.claude/skills)")])
+                         (args/Command
+                           :name "flow check"
+                           :group "Flows"
+                           :summary "Check that a flow file can run"
+                           :usage ""
+                           :args ["FLOW"]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow tick"
+                           :group "Flows"
+                           :summary "One heartbeat of a flow: start due runs, move the current one along"
+                           :usage ""
+                           :args ["FLOW"]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow status"
+                           :group "Flows"
+                           :summary "A flow's runs and what each is doing"
+                           :usage ""
+                           :args ["FLOW"]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow start"
+                           :group "Flows"
+                           :summary "Queue a run of a flow now"
+                           :usage ""
+                           :args ["FLOW"]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow stop"
+                           :group "Flows"
+                           :summary "Stop one of a flow's runs"
+                           :usage ""
+                           :args ["FLOW" "RUN"]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow resume"
+                           :group "Flows"
+                           :summary "Continue a stopped run where it was"
+                           :usage ""
+                           :args ["FLOW" "RUN"]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow reserve"
+                           :group "Flows"
+                           :summary "Run ids a flow must never use"
+                           :usage ""
+                           :args ["FLOW" "ID..."]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow skip-requests"
+                           :group "Flows"
+                           :summary "Request ids a flow must not queue"
+                           :usage ""
+                           :args ["FLOW" "ID..."]
+                           :flags (args/no-flags))
+                         (args/Command
+                           :name "flow gate"
+                           :group "Flows"
+                           :summary "Whether a step's work in this directory is acceptable (a station gate)"
+                           :usage ""
+                           :args ["FLOW"]
+                           :flags
+                             [(args/flag "step" 0 "NAME" "The step")
+                              (args/flag "base" 0 "SHA" "The commit the step started from")])])]
               (match (args/parse-standard a
                                           program
                                           (args/argv-from-main a argc argv))

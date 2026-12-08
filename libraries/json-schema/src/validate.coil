@@ -1,25 +1,30 @@
 (module json_schema.validate)
 (import "coil.alloc" :use *)
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.hashmap" :use *)
 (import "coil.json" :as json)
 (import "coil.match" :use *)
 (import "coil.result" :use *)
 (import "coil.serde.json" :as serde_json)
 (import "coil.slice" :use *)
 (import "coil.str" :use *)
+(import "json_schema.decimal" :as decimal)
 
 ;;; This is a deliberately bounded JSON Schema subset. Unknown validation
 ;;; keywords fail closed instead of silently accepting data they would reject.
-(defstruct Validation [(ok bool) (path (slice u8)) (message (slice u8))])
+(defstruct Validation [(ok bool) (path (slice u8)) (message (slice u8)) (fatal bool)])
 
 (defn valid [] (-> Validation)
   (Validation
     :ok true
+    :fatal false
     :path "$"
     :message ""))
 
 (defn invalid [(path (slice u8)) (message (slice u8))] (-> Validation)
   (Validation
     :ok false
+    :fatal false
     :path path
     :message message))
 
@@ -48,6 +53,143 @@
                         (set! i (+ (load i) 1))))))
         (load found))))
 
+(defn pointer-token [(a (dyn Allocator)) (reference (slice u8)) (start i64) (end i64)]
+  (-> (Option (slice u8)))
+  (block :decode
+    (let [(mut out) (StrBuf::new a)
+          (mut index) start]
+      (defer (free! (mut out)))
+      (while (< (load index) end)
+        (let [byte (get reference (load index))]
+          (set! index (+ (load index) 1))
+          (if (= byte 126)
+              (do
+                (when (>= (load index) end) (return-from :decode (None)))
+                (let [escaped (get reference (load index))]
+                  (cond (= escaped 48) (push! (mut out) 126)
+                        (= escaped 49) (push! (mut out) 47)
+                        :else (return-from :decode (None))))
+                (set! index (+ (load index) 1)))
+              (push! (mut out) byte))))
+      (Some (finish! (mut out))))))
+
+(defn pointer-child [(a (dyn Allocator)) (doc json/Doc) (at i64) (name (slice u8))] (-> i64)
+  (let [node (json/token doc at)]
+    (if (json/is-array? node)
+        (if (or (= name "") (and (> (len name) 1) (= (get name 0) 48))
+                (< (get name 0) 48) (> (get name 0) 57))
+            -1
+            (match (parse-int name)
+              (Some [index]
+                 (if (and (>= index 0) (< index (json/child-count node)))
+                     (json/array-nth doc at index)
+                     -1))
+              (None [] -1)))
+        (lookup a doc at name))))
+
+(defn anchor-name? [(name (slice u8))] (-> bool)
+  (block :name
+    (when (= (len name) 0) (return-from :name false))
+    (for [index 0 (len name)]
+      (let [byte (get name index)]
+        (unless (or (and (>= byte 65) (<= byte 90))
+                    (and (>= byte 97) (<= byte 122))
+                    (= byte 95)
+                    (and (> index 0)
+                         (or (and (>= byte 48) (<= byte 57)) (= byte 45) (= byte 46))))
+          (return-from :name false))))
+    true))
+
+;;; Traverse schema-valued locations only. A literal or annotation can contain
+;;; a property named $anchor without introducing a schema resource.
+(defn find-anchor [(a (dyn Allocator)) (doc json/Doc) (at i64)
+                   (name (slice u8)) (found (mut i64)) (depth i64)] (-> bool)
+  (block :walk
+    (when (> depth 64) (return-from :walk false))
+    (let [node (json/token doc at)]
+      (when (json/is-object? node)
+        (let [anchor (lookup a doc at "$anchor")]
+          (when (and (>= anchor 0) (json/is-string? (json/token doc anchor))
+                     (= name (decoded a doc anchor)))
+            (when (>= (load found) 0) (return-from :walk false))
+            (set! found at)))
+        (for key (iter ["$defs" "definitions" "properties" "dependentSchemas" "dependencies"])
+          (let [children (lookup a doc at key)]
+            (when (and (>= children 0) (json/is-object? (json/token doc children)))
+              (for [index 0 (json/child-count (json/token doc children))]
+                (unless (find-anchor a doc (json/object-value doc children index) name (mut found) (+ depth 1))
+                  (return-from :walk false))))))
+        (for key (iter ["allOf" "anyOf" "oneOf" "prefixItems" "items"])
+          (let [children (lookup a doc at key)]
+            (when (and (>= children 0) (json/is-array? (json/token doc children)))
+              (for [index 0 (json/child-count (json/token doc children))]
+                (unless (find-anchor a doc (json/array-nth doc children index) name (mut found) (+ depth 1))
+                  (return-from :walk false))))))
+        (for key (iter ["items" "additionalItems" "additionalProperties" "not" "if" "then" "else" "contains" "propertyNames"])
+          (let [child (lookup a doc at key)]
+            (when (and (>= child 0) (json/is-object? (json/token doc child)))
+              (unless (find-anchor a doc child name (mut found) (+ depth 1))
+                (return-from :walk false)))))))
+    true))
+
+(defn resolve-anchor [(a (dyn Allocator)) (doc json/Doc) (name (slice u8))] (-> i64)
+  (let [(mut found) -1]
+    (if (and (anchor-name? name) (find-anchor a doc 0 name (mut found) 0))
+        (load found)
+        -1)))
+
+(defn resolve-decoded-pointer [(a (dyn Allocator)) (doc json/Doc) (reference (slice u8))] (-> i64)
+  (block :resolve
+    (when (= reference "#") (return-from :resolve 0))
+    (unless (starts-with reference "#/")
+      (return-from :resolve (resolve-anchor a doc (subslice reference 1 (len reference)))))
+    (let [(mut start) 2
+          (mut target) 0]
+      (for [index 2 (+ (len reference) 1)]
+        (when (or (= index (len reference)) (= (get reference index) 47))
+          (match (pointer-token a reference (load start) index)
+            (None [] (return-from :resolve -1))
+            (Some [name]
+              (defer (free-bytes a name 1))
+              (set! target (pointer-child a doc (load target) name))
+              (when (< (load target) 0) (return-from :resolve -1))))
+          (set! start (+ index 1))))
+      (load target))))
+
+(defn hex-digit [(byte u8)] (-> i64)
+  (let [n (cast i64 byte)]
+    (cond (and (>= n 48) (<= n 57)) (- n 48)
+          (and (>= n 65) (<= n 70)) (- n 55)
+          (and (>= n 97) (<= n 102)) (- n 87)
+          :else -1)))
+
+;;; Decode the entire fragment before splitting on slash. A percent-encoded
+;;; slash is a pointer delimiter; a slash in a member name uses the ~1 escape.
+(defn resolve-local-reference [(a (dyn Allocator)) (doc json/Doc) (reference (slice u8))] (-> i64)
+  (block :fragment
+    (unless (starts-with reference "#") (return-from :fragment -1))
+    (match (find reference "%")
+      (None [] (return-from :fragment (resolve-decoded-pointer a doc reference)))
+      (Some [_] (do)))
+    (let [(mut decoded) (StrBuf::new a)
+          (mut index) 0]
+      (defer (free! (mut decoded)))
+      (while (< (load index) (len reference))
+        (let [at (load index)
+              byte (get reference at)]
+          (if (= byte 37)
+              (do
+                (when (>= (+ at 2) (len reference)) (return-from :fragment -1))
+                (let [hi (hex-digit (get reference (+ at 1)))
+                      lo (hex-digit (get reference (+ at 2)))]
+                  (when (or (< hi 0) (< lo 0)) (return-from :fragment -1))
+                  (push! (mut decoded) (cast u8 (+ (* hi 16) lo))))
+                (set! index (+ at 3)))
+              (do
+                (push! (mut decoded) byte)
+                (set! index (+ at 1))))))
+      (resolve-decoded-pointer a doc (str (load decoded))))))
+
 (defn child-path [(a (dyn Allocator)) (path (slice u8)) (part (slice u8))]
   (-> (slice u8))
   (let [(mut out) (StrBuf::new a)]
@@ -65,22 +207,49 @@
     (push-str! (mut out) "]")
     (finish! (mut out))))
 
-(defn integer? [(doc json/Doc) (at i64)] (-> bool)
-  (let [number (json/number-text doc (json/token doc at))]
-    (and (match (find number ".") (Some [p] false) (None [] true))
-         (match (find number "e") (Some [p] false) (None [] true))
-         (match (find number "E") (Some [p] false) (None [] true)))))
-
-(defn type-matches? [(name (slice u8)) (doc json/Doc) (at i64)] (-> bool)
+(defn type-matches? [(a (dyn Allocator)) (name (slice u8)) (doc json/Doc) (at i64)] (-> bool)
   (let [tok (json/token doc at)]
     (cond (= name "null") (json/is-null? tok)
           (= name "boolean") (json/is-bool? tok)
           (= name "number") (json/is-number? tok)
-          (= name "integer") (and (json/is-number? tok) (integer? doc at))
+          (= name "integer") (and (json/is-number? tok) (decimal/integral? a (json/number-text doc tok)))
           (= name "string") (json/is-string? tok)
           (= name "array") (json/is-array? tok)
           (= name "object") (json/is-object? tok)
           :else false)))
+
+(defn known-type? [(name (slice u8))] (-> bool)
+  (or (= name "null") (= name "boolean") (= name "number") (= name "integer")
+      (= name "string") (= name "array") (= name "object")))
+
+(defn matches-types? [(a (dyn Allocator)) (schema json/Doc) (at i64)
+                      (value json/Doc) (vi i64)] (-> bool)
+  (if (json/is-string? (json/token schema at))
+      (type-matches? a (decoded a schema at) value vi)
+      (block :match
+        (for [index 0 (json/child-count (json/token schema at))]
+          (when (type-matches? a (decoded a schema (json/array-nth schema at index)) value vi)
+            (return-from :match true)))
+        false)))
+
+(defn check-type-list [(a (dyn Allocator)) (schema json/Doc) (at i64) (path (slice u8))]
+  (-> Validation)
+  (block :types
+    (let [token (json/token schema at)]
+      (when (json/is-string? token)
+        (return-from :types
+          (if (known-type? (decoded a schema at)) (valid) (invalid path "unknown JSON type"))))
+      (unless (and (json/is-array? token) (> (json/child-count token) 0))
+        (return-from :types (invalid path "type must be a string or a nonempty array of strings")))
+      (for [index 0 (json/child-count token)]
+        (let [item (json/array-nth schema at index)
+              position (index-path a path index)]
+          (unless (and (json/is-string? (json/token schema item)) (known-type? (decoded a schema item)))
+            (return-from :types (invalid position "unknown JSON type")))
+          (for [prior 0 index]
+            (when (= (decoded a schema item) (decoded a schema (json/array-nth schema at prior)))
+              (return-from :types (invalid position "duplicate JSON type")))))))
+    (valid)))
 
 (defn equal-value? [(a (dyn Allocator))
                     (left json/Doc)
@@ -96,7 +265,7 @@
               (json/is-null? lt) true
               (json/is-bool? lt) (= (json/bool lt) (json/bool rt))
               (json/is-number? lt)
-                (= (json/number-text left lt) (json/number-text right rt))
+                (decimal/equal? a (json/number-text left lt) (json/number-text right rt))
               (json/is-string? lt) (= (decoded a left li) (decoded a right ri))
               (json/is-array? lt)
                 (if (!= (json/child-count lt) (json/child-count rt))
@@ -149,18 +318,245 @@
                       (load same)))
               :else false))))
 
+(defn numeric-bound-key? [(name (slice u8))] (-> bool)
+  (or (= name "minimum") (= name "maximum")
+      (= name "exclusiveMinimum") (= name "exclusiveMaximum")))
+
+(defn dependency-key? [(name (slice u8))] (-> bool)
+  (or (= name "dependentRequired") (= name "dependentSchemas") (= name "dependencies")))
+
+(defn property-dependency? [(key (slice u8)) (token json/Token)] (-> bool)
+  (or (= key "dependentRequired") (and (= key "dependencies") (json/is-array? token))))
+
 (defn allowed-key? [(name (slice u8))] (-> bool)
-  (or (= name "type")
+  (or (dependency-key? name) (numeric-bound-key? name) (bound-key? name) (= name "type")
+      (= name "$ref") (= name "$anchor") (= name "$defs") (= name "definitions")
       (= name "properties")
+      (= name "propertyNames")
       (= name "required")
       (= name "additionalProperties")
       (= name "items")
+      (= name "prefixItems")
+      (= name "additionalItems")
       (= name "enum")
+      (= name "const")
       (= name "anyOf")
+      (= name "allOf")
+      (= name "oneOf")
+      (= name "not")
+      (= name "if") (= name "then") (= name "else")
+      (= name "contains")
+      (= name "uniqueItems")
       (= name "description")
       (= name "title")))
 
-(defn validate-at [(a (dyn Allocator))
+(defn bound-key? [(name (slice u8))] (-> bool)
+  (or (= name "minItems")
+      (= name "maxItems")
+      (= name "minLength")
+      (= name "maxLength")
+      (= name "minProperties") (= name "maxProperties")
+      (= name "minContains") (= name "maxContains")))
+
+(defn count-bound [(a (dyn Allocator)) (doc json/Doc) (at i64)] (-> (Option i64))
+  (let [token (json/token doc at)]
+    (if (json/is-number? token)
+        (decimal/count-bound a (json/number-text doc token))
+        (None))))
+
+;;; The number of Unicode code points in UTF-8 `text`, as JSON Schema
+;;; measures a string's length.
+(defn code-points [(text (slice u8))] (-> i64)
+  (let [(mut n) 0]
+    (for byte (iter text)
+      (when (!= (& (cast i64 byte) 192) 128) (set! n (+ (load n) 1)) 0))
+    (load n)))
+
+;;; `minItems`/`maxItems` on an array and `minLength`/`maxLength` on a string;
+;;; other values are not constrained by them.
+(defn validate-bounds [(a (dyn Allocator))
+                       (schema json/Doc)
+                       (si i64)
+                       (value json/Doc)
+                       (vi i64)
+                       (path (slice u8))] (-> Validation)
+  (block :bounds
+    (let [tok (json/token value vi)
+          size
+            (cond (or (json/is-array? tok) (json/is-object? tok)) (json/child-count tok)
+                  (json/is-string? tok) (code-points (decoded a value vi))
+                  :else -1)]
+      (when (>= size 0)
+        (for key (iter (cond (json/is-array? tok) ["minItems" "maxItems"]
+                            (json/is-object? tok) ["minProperties" "maxProperties"]
+                            :else ["minLength" "maxLength"]))
+          (let [at (lookup a schema si key)]
+            (when (>= at 0)
+              (let [bound (match (count-bound a schema at) (Some [value] value) (None [] 0))
+                    minimum (starts-with key "min")]
+                (when (if minimum (< size bound) (> size bound))
+                  (return-from
+                    :bounds
+                      (invalid path
+                               (cond (json/is-array? tok) (if minimum "too few items" "too many items")
+                                     (json/is-object? tok) (if minimum "too few properties" "too many properties")
+                                     :else (if minimum "string is too short" "string is too long"))))
+                  0)
+                0)
+              0)
+            0))
+        0)
+      (valid))))
+
+(defn validate-numeric-bounds [(a (dyn Allocator)) (schema json/Doc) (si i64)
+                               (value json/Doc) (vi i64) (path (slice u8))] (-> Validation)
+  (block :bounds
+    (let [token (json/token value vi)]
+      (when (json/is-number? token)
+        (for key (iter ["minimum" "maximum" "exclusiveMinimum" "exclusiveMaximum"])
+          (let [at (lookup a schema si key)]
+            (when (>= at 0)
+              (let [order (decimal/compare a (json/number-text value token)
+                            (json/number-text schema (json/token schema at)))]
+                (when (cond (= key "minimum") (< order 0)
+                            (= key "maximum") (> order 0)
+                            (= key "exclusiveMinimum") (<= order 0)
+                            :else (>= order 0))
+                  (let [(mut detail) (StrBuf::new a)]
+                    (format! (mut detail) "number violates {s}" key)
+                    (return-from :bounds (invalid path (finish! (mut detail))))))))))))
+    (valid)))
+
+(defstruct ValidationFrame [(schema i64) (value i64)])
+
+(defn invalid-recursion [(path (slice u8)) (message (slice u8))] (-> Validation)
+  (Validation :ok false :fatal true :path path :message message))
+
+(defn collection-limit [(a (dyn Allocator)) (schema json/Doc) (si i64)
+                       (key (slice u8)) (fallback i64)] (-> i64)
+  (let [at (lookup a schema si key)]
+    (if (< at 0)
+        fallback
+        (match (count-bound a schema at)
+          (Some [bound] bound)
+          (None [] fallback)))))
+
+(defn validate-array-constraints [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame)))
+                                 (schema json/Doc) (si i64) (value json/Doc) (vi i64)
+                                 (path (slice u8)) (depth i64)] (-> Validation)
+  (block :array
+    (let [unique (lookup a schema si "uniqueItems")
+          contains (lookup a schema si "contains")
+          count (json/child-count (json/token value vi))]
+      (when (and (>= unique 0) (json/bool (json/token schema unique)))
+        (let [(mut cursor) (+ vi 1)]
+          (for [index 0 count]
+            (let [item (load cursor)
+                  (mut previous) (+ vi 1)]
+              (for [_ 0 index]
+                (when (equal-value? a value item value (load previous) 0)
+                  (return-from :array (invalid (index-path a path index) "array item is not unique")))
+                (set! previous (json/next-index value (load previous))))
+              (set! cursor (json/next-index value item))))))
+      (when (>= contains 0)
+        (let [minimum (collection-limit a schema si "minContains" 1)
+              maximum (collection-limit a schema si "maxContains" 9223372036854775807)
+              (mut matches) 0
+              (mut item) (+ vi 1)]
+          (for [index 0 count]
+            (let [checked (validate-at a (mut active) schema contains value
+                            (load item) (index-path a path index) (+ depth 1))]
+              (when (.fatal checked) (return-from :array checked))
+              (when (.ok checked) (set! matches (+ (load matches) 1)))
+              (set! item (json/next-index value (load item)))))
+          (cond (< (load matches) minimum)
+                  (return-from :array (invalid path "too few items match contains"))
+                (> (load matches) maximum)
+                  (return-from :array (invalid path "too many items match contains"))
+                :else (do)))))
+    (valid)))
+
+(defn validate-array-items [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame))) (schema json/Doc) (si i64)
+                             (value json/Doc) (vi i64) (path (slice u8)) (depth i64)]
+  (-> Validation)
+  (block :items
+    (let [items (lookup a schema si "items")
+          legacy (and (>= items 0) (json/is-array? (json/token schema items)))
+          prefix (if legacy items (lookup a schema si "prefixItems"))
+          count (if (< prefix 0) 0 (json/child-count (json/token schema prefix)))
+          tail (if legacy (lookup a schema si "additionalItems") items)]
+      (for [index 0 (json/child-count (json/token value vi))]
+        (let [child (if (< index count) (json/array-nth schema prefix index) tail)]
+          (when (>= child 0)
+            (let [position (index-path a path index)
+                  checked (validate-at a (mut active) schema child value (json/array-nth value vi index)
+                            position (+ depth 1))]
+              (unless (.ok checked) (return-from :items checked)))))))
+    (valid)))
+
+(defn validate-composition [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame))) (schema json/Doc) (si i64)
+                            (value json/Doc) (vi i64) (path (slice u8)) (depth i64)]
+  (-> Validation)
+  (block :composition
+    (for key (iter ["allOf" "anyOf" "oneOf"])
+      (let [at (lookup a schema si key)]
+        (when (>= at 0)
+          (let [(mut matches) 0]
+            (for [index 0 (json/child-count (json/token schema at))]
+              (let [result (validate-at a (mut active) schema (json/array-nth schema at index)
+                             value vi path (+ depth 1))]
+                (when (.fatal result) (return-from :composition result))
+                (cond (.ok result) (set! matches (+ (load matches) 1))
+                      (= key "allOf") (return-from :composition result)
+                      :else (do))))
+            (when (= (load matches) 0)
+              (return-from :composition (invalid path
+                (if (= key "anyOf") "no anyOf branch matched" "no oneOf branch matched"))))
+            (when (and (= key "oneOf") (> (load matches) 1))
+              (return-from :composition (invalid path "more than one oneOf branch matched")))))))
+    (let [at (lookup a schema si "not")]
+      (when (>= at 0)
+        (let [result (validate-at a (mut active) schema at value vi path (+ depth 1))]
+          (when (.fatal result) (return-from :composition result))
+          (when (.ok result)
+            (return-from :composition (invalid path "value matches the forbidden schema"))))))
+    (let [condition (lookup a schema si "if")]
+      (when (>= condition 0)
+        (let [matched (validate-at a (mut active) schema condition value vi path (+ depth 1))]
+          (when (.fatal matched) (return-from :composition matched))
+          (let [branch (lookup a schema si (if (.ok matched) "then" "else"))]
+            (when (>= branch 0)
+              (return-from :composition
+                (validate-at a (mut active) schema branch value vi path (+ depth 1))))))))
+    (valid)))
+
+(defn validate-required [(a (dyn Allocator)) (schema json/Doc) (required i64)
+                         (value json/Doc) (vi i64) (path (slice u8))] (-> Validation)
+  (block :required
+    (for [index 0 (json/child-count (json/token schema required))]
+      (let [name (decoded a schema (json/array-nth schema required index))]
+        (when (< (lookup a value vi name) 0)
+          (return-from :required (invalid (child-path a path name) "required property is missing")))))
+    (valid)))
+
+(defn validate-dependencies [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame)))
+                             (schema json/Doc) (si i64) (value json/Doc) (vi i64)
+                             (path (slice u8)) (depth i64)] (-> Validation)
+  (block :dependencies
+    (for key (iter ["dependentRequired" "dependentSchemas" "dependencies"])
+      (let [at (lookup a schema si key)]
+        (when (>= at 0)
+          (for [index 0 (json/child-count (json/token schema at))]
+            (let [name (decoded a schema (json/object-key schema at index))]
+              (when (>= (lookup a value vi name) 0)
+                (let [child (json/object-value schema at index)
+                      checked (if (property-dependency? key (json/token schema child))
+                                  (validate-required a schema child value vi path)
+                                  (validate-at a (mut active) schema child value vi path (+ depth 1)))]
+                  (unless (.ok checked) (return-from :dependencies checked)))))))))
+    (valid)))
+
+(defn validate-at [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame)))
                    (schema json/Doc)
                    (si i64)
                    (value json/Doc)
@@ -168,11 +564,17 @@
                    (path (slice u8))
                    (depth i64)] (-> Validation)
   (block :validation
-    (if (> depth 64)
-        (return-from
-          :validation (invalid path "schema nesting exceeds 64 levels"))
-        0)
+    (when (> depth 64)
+      (return-from :validation (invalid-recursion path "schema nesting exceeds 64 levels")))
+    (for [index 0 (len (load active))]
+      (let [frame (get (load active) index)]
+        (when (and (= si (.schema frame)) (= vi (.value frame)))
+          (return-from :validation (invalid-recursion path "schema reference recurs without descending into a value")))))
+    (push! (mut active) (ValidationFrame :schema si :value vi))
+    (defer (pop! (mut active)))
     (let [st (json/token schema si)]
+      (when (json/is-bool? st)
+        (return-from :validation (if (json/bool st) (valid) (invalid path "value is forbidden by schema"))))
       (if (not (json/is-object? st))
           (return-from
             :validation (invalid path "schema must be an object"))
@@ -191,26 +593,17 @@
                                      "unsupported schema keyword"))
                         (set! i (+ (load i) 1))))))))
     (let [type-at (lookup a schema si "type")]
-      (when (>= type-at 0)
-        (let [tok (json/token schema type-at)]
-          (if (not (json/is-string? tok))
-              (return-from
-                :validation (invalid path "type must be a string"))
-              (let [name (decoded a schema type-at)]
-                (if (not (or (= name "null")
-                             (= name "boolean")
-                             (= name "number")
-                             (= name "integer")
-                             (= name "string")
-                             (= name "array")
-                             (= name "object")))
-                    (return-from
-                      :validation (invalid path "unknown JSON type"))
-                    (if (not (type-matches? name value vi))
-                        (return-from
-                          :validation (invalid path "type mismatch"))
-                        0)))))
-        0))
+      (when (and (>= type-at 0) (not (matches-types? a schema type-at value vi)))
+        (return-from :validation (invalid path "type mismatch"))))
+    (let [reference (lookup a schema si "$ref")]
+      (when (>= reference 0)
+        (let [at (resolve-local-reference a schema (decoded a schema reference))]
+          (when (< at 0) (return-from :validation (invalid path "unresolved local schema reference")))
+          (let [checked (validate-at a (mut active) schema at value vi path (+ depth 1))]
+            (unless (.ok checked) (return-from :validation checked))))))
+    (let [literal (lookup a schema si "const")]
+      (when (and (>= literal 0) (not (equal-value? a schema literal value vi 0)))
+        (return-from :validation (invalid path "value does not match const"))))
     (let [enum-at (lookup a schema si "enum")]
       (when (>= enum-at 0)
         (let [tok (json/token schema enum-at)
@@ -239,39 +632,10 @@
                 :validation (invalid path "value is not in enum"))
               0))
         0))
-    (let [any-at (lookup a schema si "anyOf")]
-      (when (>= any-at 0)
-        (let [tok (json/token schema any-at)
-              (mut i) 0
-              (mut matched) false]
-          (if (or (not (json/is-array? tok)) (= (json/child-count tok) 0))
-              (return-from
-                :validation
-                  (invalid path
-                           "anyOf must be a nonempty array"))
-              0)
-          (loop (if (>= (load i) (json/child-count tok))
-                    (break)
-                    (let [branch
-                            (validate-at a
-                                         schema
-                                         (json/array-nth schema
-                                                         any-at
-                                                         (load i))
-                                         value
-                                         vi
-                                         path
-                                         (+ depth 1))]
-                      (when (.ok branch)
-                        (set! matched true)
-                        0)
-                      (set! i (+ (load i) 1)))))
-          (if (not (load matched))
-              (return-from
-                :validation (invalid path "no anyOf branch matched"))
-              0))
-        0))
+    (let [composition (validate-composition a (mut active) schema si value vi path depth)]
+      (unless (.ok composition) (return-from :validation composition)))
     (let [properties (lookup a schema si "properties")
+          names (lookup a schema si "propertyNames")
           required (lookup a schema si "required")
           additional (lookup a schema si "additionalProperties")]
       (when (>= properties 0)
@@ -280,129 +644,74 @@
               :validation (invalid path "properties must be an object"))
             0)
         0)
-      (when (>= required 0)
-        (let [rt (json/token schema required)]
-          (if (not (json/is-array? rt))
-              (return-from
-                :validation (invalid path "required must be an array"))
-              0)
-          (let [(mut i) 0]
-            (loop (if (>= (load i) (json/child-count rt))
-                      (break)
-                      (let [name-at (json/array-nth schema required (load i))]
-                        (if (not (json/is-string? (json/token schema
-                                                              name-at)))
-                            (return-from
-                              :validation
-                                (invalid path
-                                         "required entries must be strings"))
-                            (when (and (json/is-object? (json/token value
-                                                                    vi))
-                                       (< (lookup a
-                                                  value
-                                                  vi
-                                                  (decoded a
-                                                           schema
-                                                           name-at))
-                                          0))
-                              (return-from
-                                :validation
-                                  (invalid (child-path a
-                                                       path
-                                                       (decoded a
-                                                                schema
-                                                                name-at))
-                                           "required property is missing"))
-                              0))
-                        (set! i (+ (load i) 1)))))))
-        0)
-      (when (>= additional 0)
-        (if (not (json/is-bool? (json/token schema additional)))
-            (return-from
-              :validation
-                (invalid path
-                         "additionalProperties must be a boolean"))
-            0)
-        0)
       (when (json/is-object? (json/token value vi))
+        (when (>= required 0)
+          (let [checked (validate-required a schema required value vi path)]
+            (unless (.ok checked) (return-from :validation checked))))
+        (let [checked (validate-dependencies a (mut active) schema si value vi path depth)]
+          (unless (.ok checked) (return-from :validation checked)))
         (let [(mut i) 0
               count (json/child-count (json/token value vi))]
           (loop (if (>= (load i) count)
                     (break)
-                    (let [name
-                            (decoded a
-                                     value
-                                     (json/object-key value vi (load i)))
+                    (let [key (json/object-key value vi (load i))
+                          name (decoded a value key)
                           field-path (child-path a path name)
-                          field-schema
-                            (if (>= properties 0)
-                                (lookup a schema properties name)
-                                -1)]
-                      (if (>= field-schema 0)
-                          (let [result
-                                  (validate-at a
-                                               schema
-                                               field-schema
-                                               value
-                                               (json/object-value value
-                                                                  vi
-                                                                  (load i))
-                                               field-path
-                                               (+ depth 1))]
-                            (if (not (.ok result))
-                                (return-from :validation result)
-                                0))
-                          (when (and (>= additional 0)
-                                     (not (json/bool (json/token schema
-                                                                 additional))))
-                            (return-from
-                              :validation
-                                (invalid field-path
-                                         "additional property is forbidden"))
-                            0))
+                          named (if (>= properties 0) (lookup a schema properties name) -1)
+                          field-schema (if (>= named 0) named additional)]
+                      (when (>= names 0)
+                        (let [checked (validate-at a (mut active) schema names value key field-path (+ depth 1))]
+                          (unless (.ok checked) (return-from :validation checked))))
+                      (when (>= field-schema 0)
+                        (when (and (< named 0) (json/is-bool? (json/token schema field-schema))
+                                   (not (json/bool (json/token schema field-schema))))
+                          (return-from :validation (invalid field-path "additional property is forbidden")))
+                        (let [result (validate-at a (mut active) schema field-schema value
+                                       (json/object-value value vi (load i)) field-path (+ depth 1))]
+                          (unless (.ok result) (return-from :validation result))))
                       (set! i (+ (load i) 1))))))
         0))
-    (let [items (lookup a schema si "items")]
-      (when (>= items 0)
-        (if (not (json/is-object? (json/token schema items)))
-            (return-from
-              :validation (invalid path "items must be a schema object"))
-            0)
-        (when (json/is-array? (json/token value vi))
-          (let [(mut i) 0
-                count (json/child-count (json/token value vi))]
-            (loop (if (>= (load i) count)
-                      (break)
-                      (let [result
-                              (validate-at a
-                                           schema
-                                           items
-                                           value
-                                           (json/array-nth value
-                                                           vi
-                                                           (load i))
-                                           (index-path a path (load i))
-                                           (+ depth 1))]
-                        (if (not (.ok result))
-                            (return-from :validation result)
-                            (set! i (+ (load i) 1)))))))
-          0)))
-    (valid)))
+    (let [bounds (validate-numeric-bounds a schema si value vi path)]
+      (unless (.ok bounds) (return-from :validation bounds)))
+    (let [bounds (validate-bounds a schema si value vi path)]
+      (if (not (.ok bounds)) (return-from :validation bounds) 0))
+    (if (json/is-array? (json/token value vi))
+        (let [items (validate-array-items a (mut active) schema si value vi path depth)]
+          (if (.ok items)
+              (validate-array-constraints a (mut active) schema si value vi path depth)
+              items))
+        (valid))))
 
 ;;; Check the whole schema before looking at a value. Otherwise an unsupported
 ;;; keyword in an absent property or an unsuccessful `anyOf` branch could be
 ;;; silently ignored.
-(defn check-schema-at [(a (dyn Allocator))
+(defn check-required [(a (dyn Allocator)) (schema json/Doc) (at i64) (path (slice u8))]
+  (-> Validation)
+  (block :required
+    (let [token (json/token schema at)]
+      (unless (json/is-array? token)
+        (return-from :required (invalid path "required must be an array")))
+      (for [index 0 (json/child-count token)]
+        (let [item (json/array-nth schema at index)]
+          (unless (json/is-string? (json/token schema item))
+            (return-from :required (invalid (index-path a path index) "required entry must be a string"))))))
+    (valid)))
+
+(defn check-schema-at [(a (dyn Allocator)) (seen (mut (HashMap i64 bool)))
                        (schema json/Doc)
                        (at i64)
                        (path (slice u8))
                        (depth i64)] (-> Validation)
   (block :check
+    (match (get (load seen) at)
+      (Some [_] (return-from :check (valid)))
+      (None [] (set! (mut seen) at true)))
     (if (> depth 64)
         (return-from
           :check (invalid path "schema nesting exceeds 64 levels"))
         0)
     (let [node (json/token schema at)]
+      (when (json/is-bool? node) (return-from :check (valid)))
       (if (not (json/is-object? node))
           (return-from :check (invalid path "schema must be an object"))
           0)
@@ -422,25 +731,32 @@
                             (invalid field-path
                                      "unsupported schema keyword"))
                         0)
-                    (cond (= key "type")
-                            (if (not (json/is-string? value))
-                                (return-from
-                                  :check
-                                    (invalid field-path
-                                             "type must be a string"))
-                                (let [name (decoded a schema value-at)]
-                                  (if (not (or (= name "null")
-                                               (= name "boolean")
-                                               (= name "number")
-                                               (= name "integer")
-                                               (= name "string")
-                                               (= name "array")
-                                               (= name "object")))
-                                      (return-from
-                                        :check
-                                          (invalid field-path
-                                                   "unknown JSON type"))
-                                      0)))
+                    (cond (= key "$ref")
+                            (let [target (if (json/is-string? value)
+                                             (resolve-local-reference a schema (decoded a schema value-at))
+                                             -1)]
+                              (when (< target 0)
+                                (return-from :check (invalid field-path "unresolved local schema reference")))
+                              (let [checked (check-schema-at a (mut seen) schema target field-path (+ depth 1))]
+                                (unless (.ok checked) (return-from :check checked))))
+                          (= key "$anchor")
+                            (let [name (if (json/is-string? value) (decoded a schema value-at) "")]
+                              (unless (anchor-name? name)
+                                (return-from :check (invalid field-path "invalid schema anchor name")))
+                              (unless (= at (resolve-anchor a schema name))
+                                (return-from :check (invalid field-path "schema anchor is ambiguous or outside a schema location"))))
+                          (or (= key "$defs") (= key "definitions"))
+                            (do
+                              (unless (json/is-object? value)
+                                (return-from :check (invalid field-path "schema definitions must be an object")))
+                              (for [index 0 (json/child-count value)]
+                                (let [name (decoded a schema (json/object-key schema value-at index))
+                                      at (json/object-value schema value-at index)
+                                      result (check-schema-at a (mut seen) schema at (child-path a field-path name) (+ depth 1))]
+                                  (unless (.ok result) (return-from :check result)))))
+                          (= key "type")
+                            (let [checked (check-type-list a schema value-at field-path)]
+                              (unless (.ok checked) (return-from :check checked)))
                           (= key "properties")
                             (if (not (json/is-object? value))
                                 (return-from
@@ -462,7 +778,7 @@
                                                                        value-at
                                                                        (load j))
                                                   result
-                                                    (check-schema-at a
+                                                    (check-schema-at a (mut seen)
                                                                      schema
                                                                      child
                                                                      (child-path a
@@ -474,23 +790,25 @@
                                                   (return-from
                                                     :check result)
                                                   (set! j (+ (load j) 1))))))))
-                          (= key "items")
-                            (let [result
-                                    (check-schema-at a
-                                                     schema
-                                                     value-at
-                                                     field-path
-                                                     (+ depth 1))]
-                              (if (not (.ok result))
-                                  (return-from :check result)
-                                  0))
-                          (= key "anyOf")
+                          (or (= key "prefixItems") (and (= key "items") (json/is-array? value)))
+                            (do
+                              (unless (and (json/is-array? value) (> (json/child-count value) 0))
+                                (return-from :check (invalid field-path "tuple must be a nonempty schema array")))
+                              (for [index 0 (json/child-count value)]
+                                (let [result (check-schema-at a (mut seen) schema (json/array-nth schema value-at index)
+                                               (index-path a field-path index) (+ depth 1))]
+                                  (unless (.ok result) (return-from :check result)))))
+                          (or (= key "items") (= key "additionalItems") (= key "additionalProperties") (= key "not")
+                              (= key "if") (= key "then") (= key "else") (= key "contains") (= key "propertyNames"))
+                            (let [result (check-schema-at a (mut seen) schema value-at field-path (+ depth 1))]
+                              (unless (.ok result) (return-from :check result)))
+                          (or (= key "anyOf") (= key "allOf") (= key "oneOf"))
                             (if (or (not (json/is-array? value))
                                     (= (json/child-count value) 0))
                                 (return-from
                                   :check
                                     (invalid field-path
-                                             "anyOf must be a nonempty array"))
+                                             "composition must be a nonempty schema array"))
                                 (let [(mut j) 0]
                                   (loop (if (>= (load j)
                                                 (json/child-count value))
@@ -500,7 +818,7 @@
                                                                     value-at
                                                                     (load j))
                                                   result
-                                                    (check-schema-at a
+                                                    (check-schema-at a (mut seen)
                                                                      schema
                                                                      child
                                                                      (index-path a
@@ -513,28 +831,20 @@
                                                     :check result)
                                                   (set! j (+ (load j) 1))))))))
                           (= key "required")
-                            (if (not (json/is-array? value))
-                                (return-from
-                                  :check
-                                    (invalid field-path
-                                             "required must be an array"))
-                                (let [(mut j) 0]
-                                  (loop (if (>= (load j)
-                                                (json/child-count value))
-                                            (break)
-                                            (let [item
-                                                    (json/token schema
-                                                                (json/array-nth schema
-                                                                                value-at
-                                                                                (load j)))]
-                                              (if (not (json/is-string? item))
-                                                  (return-from
-                                                    :check
-                                                      (invalid (index-path a
-                                                                           field-path
-                                                                           (load j))
-                                                               "required entry must be a string"))
-                                                  (set! j (+ (load j) 1))))))))
+                            (let [checked (check-required a schema value-at field-path)]
+                              (unless (.ok checked) (return-from :check checked)))
+                          (dependency-key? key)
+                            (do
+                              (unless (json/is-object? value)
+                                (return-from :check (invalid field-path "dependencies must be an object")))
+                              (for [index 0 (json/child-count value)]
+                                (let [name (decoded a schema (json/object-key schema value-at index))
+                                      child (json/object-value schema value-at index)
+                                      position (child-path a field-path name)
+                                      checked (if (property-dependency? key (json/token schema child))
+                                                  (check-required a schema child position)
+                                                  (check-schema-at a (mut seen) schema child position (+ depth 1)))]
+                                  (unless (.ok checked) (return-from :check checked)))))
                           (= key "enum")
                             (if (or (not (json/is-array? value))
                                     (= (json/child-count value) 0))
@@ -543,12 +853,18 @@
                                     (invalid field-path
                                              "enum must be a nonempty array"))
                                 0)
-                          (= key "additionalProperties")
-                            (if (not (json/is-bool? value))
+                          (= key "uniqueItems")
+                            (unless (json/is-bool? value)
+                              (return-from :check (invalid field-path "uniqueItems must be a boolean")))
+                          (numeric-bound-key? key)
+                            (unless (json/is-number? value)
+                              (return-from :check (invalid field-path "numeric bound must be a number")))
+                          (bound-key? key)
+                            (if (match (count-bound a schema value-at) (None [] true) (Some [_] false))
                                 (return-from
                                   :check
                                     (invalid field-path
-                                             "additionalProperties must be a boolean"))
+                                             "a length bound must be a nonnegative integer"))
                                 0)
                           (or (= key "description") (= key "title"))
                             (if (not (json/is-string? value))
@@ -564,7 +880,11 @@
 ;;; The caller owns and keeps both Doc values alive during validation.
 (defn validate [(a (dyn Allocator)) (schema json/Doc) (value json/Doc)]
   (-> Validation)
-  (let [checked (check-schema-at a schema 0 "$" 0)]
-    (if (.ok checked)
-        (validate-at a schema 0 value 0 "$" 0)
-        checked)))
+  (let [(mut seen) (HashMap::new [i64 bool] a (i64-keyops))
+        (mut active) (ArrayList::new [ValidationFrame] a)]
+    (defer (free! (mut seen)))
+    (defer (free! (mut active)))
+    (let [checked (check-schema-at a (mut seen) schema 0 "$" 0)]
+      (if (.ok checked)
+          (validate-at a (mut active) schema 0 value 0 "$" 0)
+          checked))))

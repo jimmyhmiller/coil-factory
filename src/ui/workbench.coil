@@ -1,6 +1,7 @@
 (module factory.ui.workbench)
 (import "coil.alloc" :use *)
 (import "coil.slice" :use *)
+(import "coil.str" :use [trim])
 (import "coil.os" :as os)
 (import "coil.serde.value" :use *)
 (import "tui.widgets" :use *)
@@ -67,8 +68,21 @@
    (question-cursor i64)
    (question-picks (array bool 32))
    (question-others (array TextInput 4))
+   ;; the panel's rect, the screen rows each option (and the own-answer row
+   ;; last) covers, and how far its wrapped body is scrolled; `question-follow`
+   ;; asks the next draw to scroll the cursor into view
    (question-r Rect)
-   (question-rows-y i64)
+   (question-row-top (array i64 9))
+   (question-row-end (array i64 9))
+   (question-scroll i64)
+   (question-follow bool)
+   ;; the agent's goal (factory.ui.goal): a factory agent's is fetched into
+   ;; `goal`; changes asked for here wait in `goal-outbox` for `goal-outbox-scope`
+   (goal Snap)
+   (goal-job (ptr network/Job))
+   (goal-polled i64)
+   (goal-outbox (slice u8))
+   (goal-outbox-scope (slice u8))
    (workspace-r Rect)
    (history-r Rect)
    (history ListView)
@@ -113,6 +127,10 @@
   (set! (.question-closed w) "")
   (for i (range 0 4)
     (set! (index (field w question-others) i) (text-input-new a false)))
+  (snap-init! (field w goal) a)
+  (set! (.goal-job w) (cast (ptr network/Job) 0))
+  (set! (.goal-outbox w) "")
+  (set! (.goal-outbox-scope w) "")
   (snap-init! (field w actions) a)
   (snap-init! (field w action-hits) a)
   (snap-init! (field w action-edit-doc) a)
@@ -186,6 +204,18 @@
 
 (defn value [(w (ptr Workbench)) (i i64)] (-> (slice u8))
   (input-text (index (field w settings) i)))
+
+;;; Make a conversation on the chosen directory, harness and model, titled
+;;; `title`; its id.
+(defn create-session [(w (ptr Workbench)) (a (dyn Allocator)) (title (slice u8))]
+  (-> (Result (slice u8) (slice u8)))
+  (session/create-tier! a
+                        (.home w)
+                        (trim (value w 1))
+                        (trim (value w 2))
+                        (value w 0)
+                        title
+                        (if (= (trim (value w 1)) "codex") (.service-tier w) "")))
 
 (defn connection-value [(w (ptr Workbench)) (i i64)] (-> (slice u8))
   (input-text (index (field w connection) i)))

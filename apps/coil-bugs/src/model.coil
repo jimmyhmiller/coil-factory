@@ -1,11 +1,12 @@
 (module coilbugs.model)
 (import "coil.alloc" :use *)
 (import "coil.arraylist" :use *)
-(import "coil.str" :use [starts-with])
+(import "coil.str" :use *)
+(import "coil.slice" :use *)
 (import "coil.serde" :use *)
 (import "coil.serde.derive" :use *)
 (import "coil.serde.json" :use *)
-(import "coilbugs.text" :use *)
+(import "factory.text" :use *)
 
 ;;; Every record the coil-bugs factory keeps or exchanges, as JSON through
 ;;; serde. Field names are snake_case on disk and on the wire.
@@ -123,13 +124,14 @@
 (derive Serialize Deserialize SnapshotRecord)
 
 (defstruct MacState
-  [(last-snapshot-day (slice u8))
+  [(content-digest (slice u8))
+   (last-snapshot-day (slice u8))
    (last-heartbeat (slice u8))
    ;;; The latest thirty.
    (snapshots (ArrayList SnapshotRecord))])
 
 (derive (Serialize (rename-all (SnakeCase)))
-        (Deserialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)) (field content-digest (default "")))
         MacState)
 
 ;; ---------------------------------------------------------------------------
@@ -260,6 +262,7 @@
   (Queued)
   (Preparing)
   (Running)
+  (Revalidating)
   (Publishing)
   (Done)
   (Skipped)
@@ -367,9 +370,11 @@
 
 (derive Serialize Deserialize Base)
 
-(defstruct Halt [(reason (slice u8)) (time (slice u8))])
+(defstruct Halt [(reason (slice u8)) (time (slice u8)) (retry-at i64) (attempts i64)])
 
-(derive Serialize Deserialize Halt)
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)) (field retry-at (default 0)) (field attempts (default 0)))
+        Halt)
 
 (defstruct ServerState
   ;;; id "" before the first snapshot.
@@ -432,7 +437,7 @@
     :broken-main ""
     :triaged-digest ""
     :notes 0
-    :halted (Halt :reason "" :time "")
+    :halted (Halt :reason "" :time "" :retry-at 0 :attempts 0)
     :status-summary ""))
 
 ;; ---------------------------------------------------------------------------
@@ -472,3 +477,18 @@
                                        (value T)
                                        (mode i64)] (-> (Result i64 (slice u8)))
   (write-text a path (join a [(encode a value) "\n"]) mode))
+
+;;; Content identity shared by the Mac publisher and controller. Outcome notes
+;;; do not turn a completed attempt into new source work.
+(defn report-digest [(a (dyn Allocator)) (cells (ArrayList Cell))]
+  (-> (slice u8))
+  (let [(mut text) (StrBuf::new a)]
+    (for cell (iter cells)
+      (when (not (outcome-note? (.id cell)))
+        (push-str! (mut text) (.id cell))
+        (push-str! (mut text) "\x00;")
+        (push-str! (mut text) (.source cell))
+        (push-str! (mut text) "\x00;")
+        0))
+    (let [all (finish! (mut text))]
+      (join a [(hex64 a (hash all)) "-" (int-text a (len all))]))))

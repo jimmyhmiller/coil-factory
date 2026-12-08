@@ -1,0 +1,428 @@
+(module factory.goals-test)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.serde.value" :use *)
+(import "ai.chat" :as chat)
+(import "agent.harness" :use *)
+(import "agent.json" :use *)
+(import "agent.loop" :use *)
+(import "agent.tool" :use *)
+(import "durable.atomic" :as disk)
+(import "factory.config" :use [SiteConfig])
+(import "factory.proc" :as proc)
+(import "factory.goals" :as goals)
+(import "factory.goal-loop" :as goal-loop)
+(import "factory.questions" :as questions)
+(import "factory.session-test" :use [fresh-home])
+(import "factory.sidebar-test" :use [json ok])
+
+(defn failed [(r (Result JVal (slice u8)))] (-> (slice u8))
+  (match r (Ok [_] (do (assert false) "")) (Err [why] why)))
+
+(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+  (match (find hay needle) (Some [_] true) (None [] false)))
+
+(defn status [(a (dyn Allocator)) (root (slice u8))] (-> (slice u8))
+  (goals/text (goals/view a root "assistant") "status"))
+
+(deftest goals-move-through-their-statuses
+  (let [a (malloc-allocator)
+        root (fresh-home a "goals-status")]
+    (assert (jv-null? (goals/view a root "assistant")))
+    (assert (> (len (failed (goals/set-goal! a root "assistant" "  " "you" ""))) 0))
+    (assert (> (len (failed (goals/claim! a root "assistant" "done"))) 0))
+    (let [doc (ok (goals/set-goal! a root "assistant" " Make the tests pass. " "you" ""))
+          id (goals/text doc "id")]
+      (assert (= (goals/text doc "objective") "Make the tests pass."))
+      (assert (= (status a root) "active"))
+      ;; A claim needs evidence, and waits for review.
+      (assert (> (len (failed (goals/claim! a root "assistant" " "))) 0))
+      (ok (goals/claim! a root "assistant" "coil test: 12 passed"))
+      (assert (= (status a root) "reviewing"))
+      (assert (contains? (failed (goals/claim! a root "assistant" "again")) "already waiting"))
+      ;; A rejected claim goes back to work with the reasons.
+      (let [back (ok (goals/judged! a root "assistant" id false "- goal (not_achieved): one test is skipped"))]
+        (assert (= (goals/text back "status") "active"))
+        (assert-eq (jv-int (jv-get back "round")) 1)
+        (assert (contains? (goals/continuation-message a back true) "one test is skipped")))
+      ;; Judging only applies to a goal under review.
+      (assert (> (len (failed (goals/judged! a root "assistant" id true "ok"))) 0))
+      (ok (goals/claim! a root "assistant" "all 12 pass, none skipped"))
+      (let [done (ok (goals/judged! a root "assistant" id true "- goal (achieved): verified"))]
+        (assert (= (goals/text done "status") "complete"))
+        (assert-eq (jv-int (jv-get done "round")) 2))
+      (assert (> (len (failed (goals/resume! a root "assistant"))) 0))
+      (assert (> (len (failed (goals/pause! a root "assistant" "" "You paused it."))) 0)))
+    ;; Blocked waits for the person; their message resumes it.
+    (ok (goals/set-goal! a root "assistant" "Ship it." "agent" ""))
+    (assert (> (len (failed (goals/block! a root "assistant" ""))) 0))
+    (ok (goals/block! a root "assistant" "Which branch?"))
+    (assert (= (status a root) "blocked"))
+    (assert (goals/unblock! a root "assistant"))
+    (assert (= (status a root) "active"))
+    (assert (not (goals/unblock! a root "assistant")))
+    ;; Paused stays paused until resumed; a message does not resume it.
+    (ok (goals/pause! a root "assistant" "" "You paused it."))
+    (assert (not (goals/unblock! a root "assistant")))
+    (assert (= (goals/text (goals/view a root "assistant") "reason") "You paused it."))
+    (let [resumed (ok (goals/resume! a root "assistant"))]
+      (assert (= (goals/text resumed "status") "active"))
+      (assert (= (goals/text resumed "reason") "")))
+    ;; Changes about a replaced goal are refused.
+    (assert (> (len (failed (goals/pause! a root "assistant" "g-gone" "x"))) 0))
+    ;; Turns count progress; the base is the first one recorded.
+    (let [id (goals/text (goals/view a root "assistant") "id")]
+      (ok (goals/turned! a root "assistant" id false "abc"))
+      (let [doc (ok (goals/turned! a root "assistant" id false "def"))]
+        (assert-eq (jv-int (jv-get doc "stalled")) 2)
+        (assert-eq (jv-int (jv-get doc "turns")) 2)
+        (assert (= (goals/text doc "base") "abc"))
+        (assert (contains? (goals/continuation-message a doc false) "changed nothing")))
+      (assert-eq (jv-int (jv-get (ok (goals/turned! a root "assistant" id true "")) "stalled")) 0))
+    (assert (jv-null? (goals/view a root "build")))
+    (ok (goals/clear! a root "assistant"))
+    (assert (jv-null? (goals/view a root "assistant")))
+    (assert (> (len (failed (goals/clear! a root "assistant"))) 0))))
+
+(defn run-tool [(a (dyn Allocator))
+                (registry (ptr ToolRegistry))
+                (name (slice u8))
+                (args (slice u8))] (-> ToolOutcome)
+  (match (registry-find registry name)
+    (Some [tool]
+          (tool-run tool
+                    a
+                    (ToolCall :id "c1" :name name :arguments (json a args) :arguments-json args)
+                    (box! a NeverCancelled (NeverCancelled :unused 0))))
+    (None [] (do (assert false) (ToolFailed "missing")))))
+
+(defn outcome-ok? [(o ToolOutcome)] (-> bool)
+  (match o (ToolOk [_] true) (ToolFailed [_] false)))
+
+(deftest the-agent-sets-claims-and-blocks-with-tools
+  (let [a (malloc-allocator)
+        root (fresh-home a "goals-tools")
+        registry (box! a ToolRegistry (registry-new a))]
+    (goals/register! a registry root "assistant")
+    (assert-eq (registry-count registry) 4)
+    (match (run-tool a registry "goal_get" "{}")
+      (ToolOk [text] (assert (= text "No goal is set.")))
+      (_ (assert false)))
+    (assert (not (outcome-ok? (run-tool a registry "goal_done" "{\"evidence\":\"done\"}"))))
+    (assert (outcome-ok? (run-tool a registry "goal_set" "{\"objective\":\"Port the parser.\"}")))
+    (assert (= (goals/text (goals/view a root "assistant") "set_by") "agent"))
+    (match (run-tool a registry "goal_get" "{}")
+      (ToolOk [text] (assert (contains? text "Port the parser.")))
+      (_ (assert false)))
+    (assert (outcome-ok? (run-tool a registry "goal_done" "{\"evidence\":\"parser.coil, 40 tests pass\"}")))
+    (assert (= (status a root) "reviewing"))
+    (assert (outcome-ok? (run-tool a registry "goal_blocked" "{\"reason\":\"Need the grammar file.\"}")))
+    (assert (= (status a root) "blocked"))))
+
+;; ---------------------------------------------------------------------------
+;; The loop, with a harness and a judge that follow a script
+
+(defsum Step (Talk) (Touch) (Claim) (Block) (Ask) (Stop) (Break))
+
+(defstruct Scripted
+  [(a (dyn Allocator))
+   (root (slice u8))
+   (workspace (slice u8))
+   (observer (dyn AgentObserver))
+   (steps (ArrayList Step))
+   (at i64)
+   (users (ArrayList (slice u8)))])
+
+(defn tool-started! [(h (ptr Scripted)) (name (slice u8))] (-> i64)
+  (observe (.observer h)
+           (ToolStarted (ToolCall :id "t" :name name :arguments (JNull) :arguments-json "{}") name)))
+
+(impl Harness Scripted
+  (harness-add-system! [(self (ptr Scripted)) (text (slice u8))] (-> i64) 0)
+  (harness-add-context! [(self (ptr Scripted)) (text (slice u8))] (-> i64) 0)
+  (harness-add-user! [(self (ptr Scripted)) (text (slice u8))] (-> i64)
+    (push! (mut (.users self)) (copy-bytes (.a self) text))
+    0)
+  (harness-run! [(self (ptr Scripted))] (-> AgentStop)
+    (let [a (.a self)]
+      (assert (< (.at self) (len (.steps self))))
+      (let [step (get (.steps self) (.at self))]
+        (set! (.at self) (+ (.at self) 1))
+        (match step
+          (Talk [] (Replied "Working on it."))
+          (Touch []
+                 (do
+                   (tool-started! self "write")
+                   (let [(mut name) (StrBuf::new a)]
+                     (push-str! (mut name) (.workspace self))
+                     (push-str! (mut name) "/step-")
+                     (push-i64! (mut name) (.at self))
+                     (disk/write-file-atomic! a (finish! (mut name)) "x" 420))
+                   (Replied "Wrote a file.")))
+          (Claim []
+                 (do
+                   (tool-started! self "mcp__factory__goal_done")
+                   (ok (goals/claim! a (.root self) "assistant" "Everything is done."))
+                   (Replied "Claimed.")))
+          (Block []
+                 (do
+                   (tool-started! self "goal_blocked")
+                   (ok (goals/block! a (.root self) "assistant" "Need a key."))
+                   (Replied "Blocked.")))
+          (Ask []
+                 (do
+                   (tool-started! self "ask_user")
+                   (ok (questions/ask! a
+                                       (.root self)
+                                       "assistant"
+                                       (json a "{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
+                                       "turn"
+                                       (proc/pid)))
+                   (Replied "Asked.")))
+          (Stop [] (Cancelled))
+          (Break [] (Failed (chat/chat-error "http" 500 "the provider is down")))))))
+  (harness-checkpoint [(self (ptr Scripted)) (a (dyn Allocator))] (-> (slice u8)) "")
+  (harness-restore! [(self (ptr Scripted)) (checkpoint (slice u8))] (-> bool) false))
+
+(defstruct Quiet [(unused u8)])
+
+(impl AgentObserver Quiet
+  (observe [(self (ptr Quiet)) (event AgentEvent)] (-> i64) 0))
+
+(defstruct Steady [(unused u8)])
+
+(impl AgentControl Steady
+  (control-check [(self (ptr Steady))] (-> Control) (Proceed))
+  (control-inbox [(self (ptr Steady)) (a (dyn Allocator))] (-> (ArrayList Inbound))
+    (ArrayList::new [Inbound] a))
+  (control-idle [(self (ptr Steady))] (-> i64) 0))
+
+(defstruct Recorder [(a (dyn Allocator)) (kinds (ArrayList (slice u8)))])
+
+(impl goal-loop/GoalHost Recorder
+  (goal-record! [(self (ptr Recorder)) (record JVal)] (-> i64)
+    (push! (mut (.kinds self)) (copy-bytes (.a self) (jv-string-or (jv-get record "kind") "")))
+    0))
+
+(defstruct Verdicts [(results (ArrayList goal-loop/Judgment)) (at i64) (seen (ArrayList JVal))])
+
+(impl goal-loop/GoalJudge Verdicts
+  (goal-judge! [(self (ptr Verdicts))
+                (a (dyn Allocator))
+                (scope goal-loop/GoalScope)
+                (doc JVal)
+                (control (dyn AgentControl))
+                (host (dyn goal-loop/GoalHost))] (-> goal-loop/Judgment)
+    (assert (< (.at self) (len (.results self))))
+    (push! (mut (.seen self)) (jv-clone a doc))
+    (set! (.at self) (+ (.at self) 1))
+    (get (.results self) (- (.at self) 1))))
+
+(defstruct Bench
+  [(root (slice u8))
+   (workspace (slice u8))
+   (harness (ptr Scripted))
+   (watching (ptr goal-loop/GoalWatch))
+   (recorder (ptr Recorder))
+   (verdicts (ptr Verdicts))])
+
+(defn bench [(a (dyn Allocator))
+             (tag (slice u8))
+             (git bool)
+             (steps (slice Step))
+             (judgments (slice goal-loop/Judgment))] (-> Bench)
+  (let [root (fresh-home a tag)
+        workspace (goals/cat a [root "/work"])
+        watching (box! a goal-loop/GoalWatch (goal-loop/watch (box! a Quiet (Quiet :unused 0))))
+        (mut script) (ArrayList::new [Step] a)
+        (mut results) (ArrayList::new [goal-loop/Judgment] a)]
+    (disk/ensure-dir! a workspace 448)
+    (when git
+      (proc/capture a "git" ["init" "-q"] workspace 10000)
+      (proc/capture a
+                    "git"
+                    ["-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "--allow-empty" "-m" "start"]
+                    workspace
+                    10000)
+      0)
+    (for step (iter steps) (push! (mut script) step))
+    (for j (iter judgments) (push! (mut results) j))
+    (Bench
+      :root root
+      :workspace workspace
+      :harness
+        (box! a
+              Scripted
+              (Scripted
+                :a a
+                :root root
+                :workspace workspace
+                :observer watching
+                :steps (load script)
+                :at 0
+                :users (ArrayList::new [(slice u8)] a)))
+      :watching watching
+      :recorder (box! a Recorder (Recorder :a a :kinds (ArrayList::new [(slice u8)] a)))
+      :verdicts
+        (box! a
+              Verdicts
+              (Verdicts :results (load results) :at 0 :seen (ArrayList::new [JVal] a))))))
+
+(defn pursue [(a (dyn Allocator)) (b Bench)] (-> AgentStop)
+  (goal-loop/pursue! a
+                     (goal-loop/GoalScope
+                       :config (box! a SiteConfig (zeroed SiteConfig))
+                       :root (.root b)
+                       :agent "assistant"
+                       :workspace (.workspace b)
+                       :harness ""
+                       :model "")
+                     (.harness b)
+                     (.watching b)
+                     (box! a Steady (Steady :unused 0))
+                     (.recorder b)
+                     (.verdicts b)))
+
+(defn kinds-are? [(b Bench) (expected (slice (slice u8)))] (-> bool)
+  (let [kinds (.kinds (.recorder b))]
+    (block :same
+      (when (!= (len kinds) (len expected))
+        (for k (iter kinds) (println "recorded {s}" k))
+        (return-from :same false))
+      (for i (range 0 (len kinds))
+        (when (not (= (get kinds i) (get expected i))) (return-from :same false)))
+      true)))
+
+(defn users [(b Bench)] (-> i64)
+  (len (.users (.harness b))))
+
+(defn replied? [(stop AgentStop)] (-> bool)
+  (match stop (Replied [_] true) (_ false)))
+
+(deftest without-a-goal-the-agent-runs-once
+  (let [a (malloc-allocator)
+        b (bench a "goals-none" true [(Talk)] [])]
+    (assert (replied? (pursue a b)))
+    (assert-eq (.at (.harness b)) 1)
+    (assert-eq (users b) 0)))
+
+(deftest turns-that-change-nothing-pause-the-goal
+  (let [a (malloc-allocator)
+        b (bench a "goals-stall" true [(Talk) (Touch) (Talk) (Talk) (Talk)] [])]
+    (ok (goals/set-goal! a (.root b) "assistant" "Keep going." "you" ""))
+    (assert (replied? (pursue a b)))
+    ;; The write in the second run resets the count; three idle runs follow.
+    (assert-eq (.at (.harness b)) 5)
+    (assert-eq (users b) 4)
+    (assert (= (status a (.root b)) "paused"))
+    (assert (starts-with (goals/text (goals/view a (.root b) "assistant") "reason") "No progress"))
+    (assert (kinds-are? b ["goal.continued" "goal.continued" "goal.continued" "goal.continued" "goal.paused"]))))
+
+(deftest only-the-judge-completes-a-goal
+  (let [a (malloc-allocator)
+        b (bench a
+                 "goals-judge"
+                 true
+                 [(Touch) (Claim) (Touch) (Claim)]
+                 [(goal-loop/Rejected "- goal (not_achieved): the docs are missing")
+                  (goal-loop/Approved "- goal (achieved): verified")])]
+    (ok (goals/set-goal! a (.root b) "assistant" "Write the docs." "you" ""))
+    (assert (replied? (pursue a b)))
+    (assert-eq (.at (.harness b)) 4)
+    (assert (= (status a (.root b)) "complete"))
+    (assert-eq (jv-int (jv-get (goals/view a (.root b) "assistant") "round")) 2)
+    ;; The rejection's reasons are in the next turn's message.
+    (assert-eq (users b) 3)
+    (assert (contains? (get (.users (.harness b)) 1) "the docs are missing"))
+    (assert (not (contains? (get (.users (.harness b)) 2) "the docs are missing")))
+    ;; The judge saw the claim, and the base the goal started from.
+    (let [seen (get (.seen (.verdicts b)) 0)]
+      (assert (= (goals/text seen "evidence") "Everything is done."))
+      (assert (= (len (goals/text seen "base")) 40)))
+    (assert (kinds-are? b ["goal.continued" "goal.rejected" "goal.continued" "goal.continued" "goal.complete"]))))
+
+(deftest a-claim-without-a-verdict-pauses-the-goal
+  (let [a (malloc-allocator)
+        b (bench a "goals-unjudged" false [(Claim)] [(goal-loop/Unjudged "no model is chosen for review-goal")])]
+    (ok (goals/set-goal! a (.root b) "assistant" "Do it." "you" ""))
+    (assert (replied? (pursue a b)))
+    (assert (= (status a (.root b)) "paused"))
+    (assert (= (goals/text (goals/view a (.root b) "assistant") "reason") "no model is chosen for review-goal"))
+    (assert (kinds-are? b ["goal.paused"]))))
+
+(deftest questions-blocks-stops-and-failures-end-the-loop
+  (let [a (malloc-allocator)]
+    ;; The agent asked: the answer arrives as a message and continues it.
+    (let [b (bench a "goals-ask" true [(Ask)] [])]
+      (ok (goals/set-goal! a (.root b) "assistant" "Do it." "you" ""))
+      (assert (replied? (pursue a b)))
+      (assert (= (status a (.root b)) "active"))
+      (assert-eq (users b) 0))
+    (let [b (bench a "goals-block" true [(Block)] [])]
+      (ok (goals/set-goal! a (.root b) "assistant" "Do it." "you" ""))
+      (assert (replied? (pursue a b)))
+      (assert (= (status a (.root b)) "blocked"))
+      (assert-eq (users b) 0))
+    (let [b (bench a "goals-stop" true [(Touch) (Stop)] [])]
+      (ok (goals/set-goal! a (.root b) "assistant" "Do it." "you" ""))
+      (match (pursue a b) (Cancelled [] 0) (_ (assert false)))
+      (assert (= (status a (.root b)) "paused"))
+      (assert (= (goals/text (goals/view a (.root b) "assistant") "reason") "You stopped the assistant.")))
+    (let [b (bench a "goals-break" true [(Break)] [])]
+      (ok (goals/set-goal! a (.root b) "assistant" "Do it." "you" ""))
+      (match (pursue a b) (Failed [_] 0) (_ (assert false)))
+      (assert (= (status a (.root b)) "paused"))
+      (assert (contains? (goals/text (goals/view a (.root b) "assistant") "reason") "the provider is down")))))
+
+(deftest outside-git-any-tool-call-counts-as-progress
+  (let [a (malloc-allocator)
+        b (bench a "goals-plain" false [(Touch) (Touch) (Touch) (Talk) (Talk) (Talk)] [])]
+    (ok (goals/set-goal! a (.root b) "assistant" "Keep going." "you" ""))
+    (assert (replied? (pursue a b)))
+    (assert-eq (.at (.harness b)) 6)
+    (assert (= (status a (.root b)) "paused"))
+    (assert (= (goals/text (goals/view a (.root b) "assistant") "base") ""))))
+
+(deftest reviewers-must-exist-and-give-a-verdict
+  (let [a (malloc-allocator)
+        root (fresh-home a "goals-reviewers")
+        config (box! a SiteConfig (zeroed SiteConfig))
+        recorder (box! a Recorder (Recorder :a a :kinds (ArrayList::new [(slice u8)] a)))
+        scope (goal-loop/GoalScope
+                :config config
+                :root root
+                :agent "assistant"
+                :workspace root
+                :harness "builtin"
+                :model "")]
+    (set! (.home config) root)
+    (set! (.default-harness config) "builtin")
+    (set! (.goal-reviewers config) "goal")
+    (for choice (iter ["none" "no-such-reviewer"])
+      (ok (goals/set-goal! a root "assistant" "Do it." "you" choice))
+      (ok (goals/claim! a root "assistant" "done"))
+      (match (goal-loop/judge! a scope (goals/view a root "assistant") (box! a Steady (Steady :unused 0)) recorder)
+        (goal-loop/Unjudged [message]
+                            (assert (if (= choice "none")
+                                        (contains? message "\"none\" is not allowed")
+                                        (contains? message "could not be loaded"))))
+        (_ (assert false))))
+    ;; The site's choice, here the bundled reviewer with no model to run on.
+    (ok (goals/set-goal! a root "assistant" "Do it." "you" ""))
+    (ok (goals/claim! a root "assistant" "done"))
+    (match (goal-loop/judge! a scope (goals/view a root "assistant") (box! a Steady (Steady :unused 0)) recorder)
+      (goal-loop/Unjudged [message]
+                          (do
+                            (assert (contains? message "reviewer goal gave no verdict"))
+                            (assert (contains? message "no model is chosen"))))
+      (_ (assert false)))
+    (assert (kinds-are-in? recorder ["goal.review" "goal.verdict"]))))
+
+(defn kinds-are-in? [(r (ptr Recorder)) (expected (slice (slice u8)))] (-> bool)
+  (block :same
+    (when (!= (len (.kinds r)) (len expected)) (return-from :same false))
+    (for i (range 0 (len expected))
+      (when (not (= (get (.kinds r) i) (get expected i))) (return-from :same false)))
+    true))

@@ -1,0 +1,104 @@
+(module factory.agentkit-goal-test)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "agent.json" :use *)
+(import "agent.loop" :use *)
+(import "agent.tool" :use *)
+(import "factory.agentkit" :use *)
+(import "factory.agentspec" :use *)
+(import "factory.agenttools" :use *)
+(import "factory.config" :use [SiteConfig])
+(import "factory.goals" :as goals)
+(import "factory.goal-loop" :as goal-loop)
+(import "factory.agentkit-test" :use [script calls says grammar scratch place-in tool-list contains? INPUT Script])
+(import "factory.goals-test" :use [Verdicts])
+(import "factory.sidebar-test" :use [ok])
+
+;; The grammar agent over INPUT in the builtin loop with a goal set in `dir`,
+;; answering with `model`; `judgments` decide its claims.
+(defn pursue-with [(a (dyn Allocator))
+                   (dir (slice u8))
+                   (model (ptr Script))
+                   (judgments (slice goal-loop/Judgment))] (-> AgentResult)
+  (let [spec (box! a AgentSpec (grammar a))
+        place (place-in dir)
+        sink (box! a Collected (collected-new a))
+        (mut tools) (tool-list a spec place sink)
+        registry (box! a ToolRegistry (registry-new a))
+        watching (box! a goal-loop/GoalWatch (goal-loop/watch (box! a Unobserved (Unobserved :unused 0))))
+        control (box! a Unattended (Unattended :unused 0))
+        (mut results) (ArrayList::new [goal-loop/Judgment] a)]
+    (for j (iter judgments) (push! (mut results) j))
+    (for tool (iter (.tools tools)) (registry-add! registry tool))
+    (for tool (iter (goals/tools a dir (.name spec))) (registry-add! registry tool))
+    (ok (goals/set-goal! a dir (.name spec) "Find every mistake in the input." "you" ""))
+    (let [agent
+            (box! a
+                  Agent
+                  (agent-new a model (agent-config "test-model" DONE-TOOL) registry watching control))
+          result
+            (converse! a
+                       agent
+                       spec
+                       INPUT
+                       (agent-system-prompt a spec "" "" "")
+                       sink
+                       (box! a NoGate (NoGate :unused 0))
+                       ""
+                       (Some (GoalRun
+                               :scope
+                                 (goal-loop/GoalScope
+                                   :config (box! a SiteConfig (zeroed SiteConfig))
+                                   :root dir
+                                   :agent (.name spec)
+                                   :workspace dir
+                                   :harness "builtin"
+                                   :model "")
+                               :watching watching
+                               :control control
+                               :host (box! a Unrecorded (Unrecorded :unused 0))
+                               :judge
+                                 (box! a
+                                       Verdicts
+                                       (Verdicts :results (load results) :at 0 :seen (ArrayList::new [JVal] a)))
+                               :prefix "")))]
+      (agent-tools-close! (mut tools))
+      result)))
+
+(defn seen [(model (ptr Script)) (i i64)] (-> (slice u8))
+  (get (.seen model) i))
+
+(deftest done-waits-until-a-reviewer-accepts-the-goal
+  (let [a (malloc-allocator)
+        dir (scratch a "goal-accepted")
+        model (script a
+                      [(calls a ["done" "{\"summary\":\"early\"}"])
+                       (calls a ["goal_done" "{\"evidence\":\"Both mistakes are reported.\"}"])
+                       (says a "Claimed; ending my turn.")
+                       (calls a ["done" "{\"summary\":\"Reported both.\"}"])])
+        result (pursue-with a dir model [(goal-loop/Approved "- goal (achieved): both found")])]
+    (assert (.ok result))
+    (assert (= (.summary result) "Reported both."))
+    (assert (= (goals/text (.goal result) "status") "complete"))
+    ;; The early `done` was refused, and the acceptance was announced.
+    (assert (contains? (seen model 1) "[goal] The goal is active"))
+    (assert (contains? (seen model 3) "[goal] A reviewer accepted your claim"))))
+
+(deftest a-goal-that-stops-progressing-fails-the-call
+  (let [a (malloc-allocator)
+        dir (scratch a "goal-stalled")
+        model (script a [(says a "Thinking.") (says a "Still thinking.") (says a "Hmm.")])
+        result (pursue-with a dir model [])]
+    (assert (not (.ok result)))
+    (assert (contains? (.failure result) "the goal is paused: No progress"))
+    (assert (= (goals/text (.goal result) "status") "paused"))))
+
+(deftest a-goal-needs-a-directory
+  (let [a (malloc-allocator)
+        spec (box! a AgentSpec (grammar a))
+        (mut call) (agent-call INPUT "" "")]
+    (set! (.goal call) "Fix it.")
+    (assert (contains? (goal-problem a spec (load call) "/tmp") "needs a directory"))))

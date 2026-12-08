@@ -9,6 +9,7 @@
 (import "tui.canvas" :use *)
 (import "tui.keys" :use *)
 (import "tui.widgets" :use *)
+(import "tui.width" :use [text-width])
 (import "factory.client" :use [reply-ok? reply-body reply-error])
 (import "tui.app" :use [AppFlow Continue])
 (import "factory.session" :as session)
@@ -96,6 +97,8 @@
     (own! d (field w question-id) id)
     (set! (.question-index w) 0)
     (set! (.question-cursor w) 0)
+    (set! (.question-scroll w) 0)
+    (set! (.question-follow w) true)
     (for slot (range 0 (* MAX-QUESTIONS MAX-OPTIONS))
       (set! (index (field w question-picks) slot) false))
     (for q (range 0 MAX-QUESTIONS) (input-clear! (other d q)))
@@ -267,6 +270,14 @@
 (defn go-to! [(d (ptr Dash)) (q i64)] (-> i64)
   (set! (.question-index (.workbench d)) q)
   (set! (.question-cursor (.workbench d)) 0)
+  (set! (.question-scroll (.workbench d)) 0)
+  (set! (.question-follow (.workbench d)) true)
+  0)
+
+;;; Put the cursor on row `o` and keep it in view.
+(defn point! [(d (ptr Dash)) (o i64)] (-> i64)
+  (set! (.question-cursor (.workbench d)) o)
+  (set! (.question-follow (.workbench d)) true)
   0)
 
 ;;; Enter: settle the current question, then move on or send.
@@ -302,7 +313,7 @@
 (defn type! [(d (ptr Dash)) (key Key)] (-> i64)
   (let [w (field d workbench)
         q (.question-index w)]
-    (set! (.question-cursor w) (option-count d))
+    (point! d (option-count d))
     (input-handle-key! (other d q) key)
     ;; A single choice is either an option or one's own answer.
     (when (and (not (multi? d)) (> (len (trim (input-text (other d q)))) 0))
@@ -317,19 +328,17 @@
       (Escape [] (send! d true))
       (Tab [] (go-to! d (% (+ (.question-index w) 1) n)))
       (BackTab [] (go-to! d (% (+ (.question-index w) (- n 1)) n)))
-      (Up []
-          (when (> (.question-cursor w) 0)
-            (set! (.question-cursor w) (- (.question-cursor w) 1))))
+      (Up [] (when (> (.question-cursor w) 0) (point! d (- (.question-cursor w) 1))))
       (Down []
             (when (< (.question-cursor w) (- rows 1))
-              (set! (.question-cursor w) (+ (.question-cursor w) 1))))
+              (point! d (+ (.question-cursor w) 1))))
       (Enter [] (confirm! d))
       (Char [ch]
             (cond (typing? d) (type! d key)
                   (= ch 32) (toggle! d (.question-cursor w))
                   (and (>= ch #\1) (< (- ch #\1) (option-count d)))
                     (do
-                      (set! (.question-cursor w) (- ch #\1))
+                      (point! d (- ch #\1))
                       (if (multi? d) (toggle! d (- ch #\1)) (confirm! d)))
                   :else (type! d key)))
       (_ (if (or (typing? d) (match key (Paste [_] true) (_ false)))
@@ -339,23 +348,107 @@
 
 ;;; A click on an option picks it; true when the click was on the panel.
 (defn click! [(d (ptr Dash)) (x i64) (y i64)] (-> bool)
-  (let [w (field d workbench)
-        row (- y (.question-rows-y w))]
+  (let [w (field d workbench)]
     (if (not (and (active? d) (rect-contains? (.question-r w) x y)))
         false
         (do
-          (when (and (>= row 0) (<= row (option-count d)))
-            (set! (.question-cursor w) row)
-            (when (< row (option-count d)) (toggle! d row)))
+          (for o (range 0 (+ (option-count d) 1))
+            (when (and (>= y (load (index (field w question-row-top) o)))
+                       (< y (load (index (field w question-row-end) o))))
+              (point! d o)
+              (when (< o (option-count d)) (toggle! d o))))
+          true))))
+
+;;; The mouse wheel over the panel scrolls its body; true when it was there.
+(defn wheel! [(d (ptr Dash)) (rows i64) (x i64) (y i64)] (-> bool)
+  (let [w (field d workbench)]
+    (if (not (and (active? d) (rect-contains? (.question-r w) x y)))
+        false
+        (do
+          (set! (.question-scroll w) (+ (.question-scroll w) rows))
           true))))
 
 ;; ---------------------------------------------------------------------------
 ;; Drawing
 
+;;; The panel's body is the question, a blank row, each option and the row
+;;; for one's own answer, all wrapped to the panel and scrolled as one. An
+;;; option is "N. ● label": its label wraps under itself, and its description
+;;; follows on the same row when both fit, else on rows of its own below.
+
+(defn lead [(a (dyn Allocator)) (o i64) (multi bool) (picked bool)] (-> (slice u8))
+  (concat a
+          [(int-text a (+ o 1))
+           ". "
+           (if multi (if picked "[x] " "[ ] ") (if picked "● " "○ "))]))
+
+;;; The width an option's label and description wrap to, right of its lead.
+(defn text-room [(a (dyn Allocator)) (inner-w i64) (o i64) (multi bool)] (-> i64)
+  (let [room (- (- inner-w 2) (text-width (lead a o multi false)))]
+    (if (> room 1) room 1)))
+
+(defn one-row? [(option JVal) (room i64)] (-> bool)
+  (let [description (js option "description")]
+    (or (= (len description) 0)
+        (<= (+ (+ (text-width (js option "label")) 2) (text-width description)) room))))
+
+(defn label-lines [(a (dyn Allocator)) (option JVal) (room i64)]
+  (-> (ArrayList (slice u8)))
+  (if (one-row? option room)
+      (let [(mut lines) (ArrayList::new [(slice u8)] a)]
+        (push! (mut lines) (js option "label"))
+        (load lines))
+      (wrap-text a (js option "label") room)))
+
+(defn description-lines [(a (dyn Allocator)) (option JVal) (room i64)]
+  (-> (ArrayList (slice u8)))
+  (if (one-row? option room)
+      (ArrayList::new [(slice u8)] a)
+      (wrap-text a (js option "description") room)))
+
+(defn option-rows [(a (dyn Allocator)) (option JVal) (room i64)] (-> i64)
+  (let [n (+ (len (label-lines a option room)) (len (description-lines a option room)))]
+    (if (> n 0) n 1)))
+
+;;; Draw one option whose first row is screen row `y`.
+(defn draw-option! [(d (ptr Dash))
+                    (c (ptr Canvas))
+                    (a (dyn Allocator))
+                    (inner Rect)
+                    (o i64)
+                    (y i64)] (-> i64)
+  (let [w (field d workbench)
+        theme (.theme d)
+        option (jv-nth (jv-get (question-at d) "options") o)
+        here (and (active? d) (= (.question-cursor w) o))
+        picked (load (pick-slot d (.question-index w) o))
+        room (text-room a (.w inner) o (multi? d))
+        x (+ (+ (.x inner) 2) (text-width (lead a o (multi? d) false)))
+        style (if (or here picked) (bold (.text theme)) (.text theme))
+        labels (label-lines a option room)
+        descriptions (description-lines a option room)]
+    (put-text! c inner (.x inner) y (if here "❯ " "  ") (bold (.accent theme)))
+    (put-text! c inner (+ (.x inner) 2) y (lead a o (multi? d) picked) style)
+    (for i (range 0 (len labels))
+      (put-text! c inner x (+ y i) (get labels i) style))
+    (if (one-row? option room)
+        (put-text-ellipsis! c
+                            inner
+                            (+ (+ x (text-width (js option "label"))) 2)
+                            y
+                            (js option "description")
+                            (.muted theme))
+        (for i (range 0 (len descriptions))
+          (put-text! c inner x (+ (+ y (len labels)) i) (get descriptions i) (.muted theme))))
+    0))
+
 (defn draw! [(d (ptr Dash)) (c (ptr Canvas)) (a (dyn Allocator))] (-> i64)
   (let [w (field d workbench)
         q (current d)]
     (set! (.question-r w) (rect 0 0 0 0))
+    (for o (range 0 (+ MAX-OPTIONS 1))
+      (set! (index (field w question-row-top) o) 0)
+      (set! (index (field w question-row-end) o) 0))
     (when (and (conversation? d) (not (jv-null? q)) (not (rect-empty? (.transcript-r w))))
       (let [theme (.theme d)
             area (.transcript-r w)
@@ -363,72 +456,92 @@
             at (.question-index w)
             question (question-at d)
             options (jv-get question "options")
-            inner-w (- (.w area) 4)
-            lines (wrap-text a (js question "question") (if (> inner-w 1) inner-w 1))
-            text-rows (if (> (len lines) 4) 4 (len lines))
-            want (+ (+ text-rows (jv-count options)) 4)
-            h (if (> want (.h area)) (.h area) want)
-            r (rect (.x area) (- (rect-bottom area) h) (.w area) h)
-            focused (active? d)
-            (mut opts)
-              (panel-opts theme
-                          (concat a
-                                  [(if (= (js q "mode") "wait")
-                                       "The agent is waiting · question "
-                                       "Question ")
-                                   (int-text a (+ at 1))
-                                   " of "
-                                   (int-text a n)
-                                   (if (> (len (js question "header")) 0)
-                                       (concat a [" · " (js question "header")])
-                                       "")])
-                          focused)]
-        (set! (.footer opts)
-              (if (multi? d)
-                  "↑↓ · Space toggle · Enter confirm · Tab next · Esc close"
-                  "↑↓ · Enter choose · Tab next · Esc close"))
-        (fill! c r 32 (style-default))
-        (let [inner (rect-inset-xy (draw-box! c r opts) 1 0)
-              rows-y (+ (.y inner) (+ text-rows 1))]
-          (set! (.question-r w) r)
-          (set! (.question-rows-y w) rows-y)
-          (for i (range 0 text-rows)
-            (put-text-ellipsis! c inner (.x inner) (+ (.y inner) i) (get lines i) (bold (.text theme))))
-          (for o (range 0 (jv-count options))
-            (let [option (jv-nth options o)
-                  y (+ rows-y o)
-                  here (and focused (= (.question-cursor w) o))
-                  picked (load (pick-slot d at o))
-                  mark (if (multi? d)
-                           (if picked "[x] " "[ ] ")
-                           (if picked "● " "○ "))
-                  ;; Clipped to the panel when it is shorter than its options.
-                  row (rect-intersect (rect (.x inner) y (.w inner) 1) inner)
-                  x (span! c row (.x inner) (if here "❯ " "  ") (bold (.accent theme)))
-                  x2 (span! c
-                            row
-                            x
-                            (concat a [(int-text a (+ o 1)) ". " mark (js option "label")])
-                            (if (or here picked) (bold (.text theme)) (.text theme)))]
-              (when (< y (rect-bottom inner))
-                (put-text-ellipsis! c
-                                    (rect x2 y (- (rect-right inner) x2) 1)
-                                    (+ x2 2)
-                                    y
-                                    (js option "description")
-                                    (.muted theme)))))
-          (let [y (+ rows-y (jv-count options))
-                here (and focused (= (.question-cursor w) (jv-count options)))
-                row (rect-intersect (rect (.x inner) y (.w inner) 1) inner)
-                x (span! c row (.x inner) (if here "❯ " "  ") (bold (.accent theme)))
-                x2 (span! c row x "Your own answer: " (if here (bold (.text theme)) (.muted theme)))]
-            (when (< y (rect-bottom inner))
-              (draw-input! c
-                           (rect x2 y (- (rect-right inner) x2) 1)
-                           (other d at)
-                           (.text theme)
-                           "type to answer in your own words"
-                           (.subtle theme)
-                           here)))))
+            count (jv-count options)
+            inner-w (if (> (- (.w area) 4) 1) (- (.w area) 4) 1)
+            lines (wrap-text a (js question "question") inner-w)
+            ;; Body rows where each option starts; the own-answer row follows.
+            first-row (+ (len lines) 1)
+            (mut total) first-row
+            (mut cursor-top) 0
+            (mut cursor-end) 0]
+        (for o (range 0 count)
+          (let [rows (option-rows a (jv-nth options o) (text-room a inner-w o (multi? d)))]
+            (when (= o (.question-cursor w))
+              ;; The first option brings the question into view with it.
+              (set! cursor-top (if (= o 0) 0 (load total)))
+              (set! cursor-end (+ (load total) rows)))
+            (set! total (+ (load total) rows))))
+        (when (= (.question-cursor w) count)
+          (set! cursor-top (load total))
+          (set! cursor-end (+ (load total) 1)))
+        (set! total (+ (load total) 1))
+        (let [want (+ (load total) 2)
+              h (if (> want (.h area)) (.h area) want)
+              r (rect (.x area) (- (rect-bottom area) h) (.w area) h)
+              body-h (if (> h 2) (- h 2) 0)
+              overflow (> (load total) body-h)
+              (mut opts)
+                (panel-opts theme
+                            (concat a
+                                    [(if (= (js q "mode") "wait")
+                                         "The agent is waiting · question "
+                                         "Question ")
+                                     (int-text a (+ at 1))
+                                     " of "
+                                     (int-text a n)
+                                     (if (> (len (js question "header")) 0)
+                                         (concat a [" · " (js question "header")])
+                                         "")])
+                            (active? d))]
+          (when (.question-follow w)
+            (when (> (load cursor-end) (+ (.question-scroll w) body-h))
+              (set! (.question-scroll w) (- (load cursor-end) body-h)))
+            (when (< (load cursor-top) (.question-scroll w))
+              (set! (.question-scroll w) (load cursor-top)))
+            (set! (.question-follow w) false))
+          (when (> (.question-scroll w) (- (load total) body-h))
+            (set! (.question-scroll w) (- (load total) body-h)))
+          (when (< (.question-scroll w) 0) (set! (.question-scroll w) 0))
+          (set! (.footer opts)
+                (concat a
+                        [(if overflow "wheel scrolls · " "")
+                         (if (multi? d)
+                             "↑↓ · Space toggle · Enter confirm · Tab next · Esc close"
+                             "↑↓ · Enter choose · Tab next · Esc close")]))
+          (fill! c r 32 (style-default))
+          (let [inner (rect-inset-xy (draw-box! c r opts) 1 0)
+                top (- (.y inner) (.question-scroll w))
+                (mut y) (+ top first-row)]
+            (set! (.question-r w) r)
+            (for i (range 0 (len lines))
+              (put-text! c inner (.x inner) (+ top i) (get lines i) (bold (.text theme))))
+            (for o (range 0 count)
+              (let [rows (option-rows a (jv-nth options o) (text-room a inner-w o (multi? d)))]
+                (draw-option! d c a inner o (load y))
+                (set! (index (field w question-row-top) o)
+                      (if (< (load y) (.y inner)) (.y inner) (load y)))
+                (set! (index (field w question-row-end) o)
+                      (if (> (+ (load y) rows) (rect-bottom inner))
+                          (rect-bottom inner)
+                          (+ (load y) rows)))
+                (set! y (+ (load y) rows))))
+            (let [here (and (active? d) (= (.question-cursor w) count))
+                  row (rect (.x inner) (load y) (.w inner) 1)]
+              (when (and (>= (load y) (.y inner)) (< (load y) (rect-bottom inner)))
+                (set! (index (field w question-row-top) count) (load y))
+                (set! (index (field w question-row-end) count) (+ (load y) 1))
+                (let [x (span! c row (.x inner) (if here "❯ " "  ") (bold (.accent theme)))
+                      x2 (span! c
+                                row
+                                x
+                                "Your own answer: "
+                                (if here (bold (.text theme)) (.muted theme)))]
+                  (draw-input! c
+                               (rect x2 (load y) (- (rect-right inner) x2) 1)
+                               (other d at)
+                               (.text theme)
+                               "type to answer in your own words"
+                               (.subtle theme)
+                               here)))))))
       0)
     0))

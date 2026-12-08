@@ -23,6 +23,7 @@
 (import "factory.toolkit" :use *)
 (import "factory.sidebar" :as sidebar)
 (import "factory.questions" :as questions)
+(import "factory.goals" :as goals)
 
 ;;; A station's agent in the harness the station asks for (see `HARNESSES` in
 ;;; factory.spec). The worker drives the result only through `Harness`.
@@ -90,7 +91,10 @@
    (agent-server (slice (slice u8)))
    ;;; The name of the extra tool that ends a run, when `finish` is false; ""
    ;;; for none.
-   (stop-tool (slice u8))])
+   (stop-tool (slice u8))
+   ;;; Whether the agent has the goal tools (factory.goals): its host keeps
+   ;;; running it while its goal is live (factory.goal-loop). Needs `run-dir`.
+   (goals bool)])
 
 ;;; No tools of an agent's own, for stations and reviewers.
 (defn no-extra-tools [] (-> (slice (dyn Tool)))
@@ -107,7 +111,10 @@
       tools
       (cat a
            [tools
-            ". Persistent context: use sidebar_read, sidebar_section and sidebar_item (with the harness's MCP prefix when present) to keep the latest results, todos and important working context visible beside the conversation. Use stable section/item ids and update them in place. The tools save automatically; this board is separate from the transcript. Project actions: use project_actions_list and project_action_set to add command buttons shared across conversations in the workspace. Adding a button does not run it. Use project_action_start/status/logs/stop to manage supervised applications, which survive a turn ending. Read the token before editing or starting an action. Questions: when a decision is the user's to make, ask it with ask_user_and_wait, which waits for their pick and returns it, or ask_user, after which you end your turn and their answer arrives as the next message. Offer 2-8 concrete options; the user can always write their own answer."])))
+            ". Persistent context: use sidebar_read, sidebar_section and sidebar_item (with the harness's MCP prefix when present) to keep the latest results, todos and important working context visible beside the conversation. Use stable section/item ids and update them in place. Section titles are optional; use untitled sections for freeform notes, and add headings only when useful. The tools save automatically; this board is separate from the transcript. Project actions: use project_actions_list and project_action_set to add command buttons shared across conversations in the workspace. Adding a button does not run it. Use project_action_start/status/logs/stop to manage supervised applications, which survive a turn ending. Read the token before editing or starting an action. Questions: when a decision is the user's to make, ask it with ask_user_and_wait, which waits for their pick and returns it, or ask_user, after which you end your turn and their answer arrives as the next message. Offer 2-8 concrete options; the user can always write their own answer."
+            (if (.goals request)
+                " Goals: when the user wants you to keep going until something is done, set it with goal_set; goal_get reads the current goal. You are continued turn after turn while a goal is active. Only a reviewer completes it: call goal_done with the evidence when it is achieved, or goal_blocked when you cannot go on without the user."
+                "")])))
 
 ;;; Persistent harnesses expose the context board and, for stations, finish.
 ;;; A standalone agent's custom server also receives its context scope.
@@ -128,6 +135,7 @@
                 (for word (iter ["--project" (.workspace request) "--home" home])
                   (push! (mut command) word)))
               (when (.finish request) (push! (mut command) "--finish") 0)
+              (when (.goals request) (push! (mut command) "--goals") 0)
               (when (> (len (.gate request)) 0)
                 (push! (mut command) "--gate")
                 0)
@@ -276,6 +284,11 @@
                                               registry
                                               (.run-dir request)
                                               (.station request))
+                         (when (.goals request)
+                           (goals/register! a
+                                            registry
+                                            (.run-dir request)
+                                            (.station request)))
                          (for tool (iter (.extra-tools request))
                            (when (not (registry-add! registry tool))
                              (return-from
@@ -513,7 +526,8 @@
                              config-home
                              cache-dir
                              (path-join a (.run-dir request) "sidebar")
-                             (path-join a (.run-dir request) "questions")])]
+                             (path-join a (.run-dir request) "questions")
+                             (path-join a (.run-dir request) "goals")])]
         (when (> (len problem) 0)
           (return-from :setup (AgentUnavailable problem)))
         (let [launcher
@@ -526,7 +540,12 @@
                                            (path-join a
                                                       (.run-dir request)
                                                       "sidebar")
-                                           (path-join a (.run-dir request) "questions")])
+                                           (path-join a
+                                                      (.run-dir request)
+                                                      "questions")
+                                           (path-join a
+                                                      (.run-dir request)
+                                                      "goals")])
                   (Ok [argv] argv)
                   (Err [message]
                        (return-from :setup (AgentUnavailable message))))
@@ -618,7 +637,8 @@
                                                                          :stop-tool-as
                                                                          stop
                                                                          :wait-file
-                                                                         (wait-file a request)
+                                                                         (wait-file a
+                                                                                    request)
                                                                          :idle-timeout-ms
                                                                          1800000)
                                                observer
@@ -737,7 +757,9 @@
     (when server
       (push-i64! (mut seconds) (/ questions/CALL-LIMIT-MS 1000))
       (push! (mut out)
-             (cat a ["mcp_servers.factory.tool_timeout_sec=" (finish! (mut seconds))])))
+             (cat a
+                  ["mcp_servers.factory.tool_timeout_sec="
+                   (finish! (mut seconds))])))
     (slice out)))
 
 ;;; The file a waiting question call keeps, which exempts the agent from its
@@ -798,14 +820,18 @@
                                                                                        config
                                                                                        sandbox
                                                                                        (.service-tier request))
-                                                                  (> (len command) 0))
+                                                                  (> (len command)
+                                                                     0))
                                            :wait-file (wait-file a request)
                                            :idle-timeout-ms 1800000)
                                          observer
                                          control))]
             (AgentReady (StationAgent
                           :harness harness
-                          :label (cat a [model " via codex"])
+                          :label
+                            (cat a
+                                 [(if (> (len model) 0) model "default model")
+                                  " via codex"])
                           :finish-tool (if (> (len stop) 0) stop "finish")
                           :tool-prefix ""
                           :workspace-note
@@ -851,7 +877,8 @@
                             [root
                              action-root
                              (path-join a (.run-dir request) "sidebar")
-                             (path-join a (.run-dir request) "questions")])]
+                             (path-join a (.run-dir request) "questions")
+                             (path-join a (.run-dir request) "goals")])]
         (when (> (len problem) 0)
           (return-from :setup (AgentUnavailable problem)))
         (let [launcher
@@ -863,7 +890,12 @@
                                            (path-join a
                                                       (.run-dir request)
                                                       "sidebar")
-                                           (path-join a (.run-dir request) "questions")
+                                           (path-join a
+                                                      (.run-dir request)
+                                                      "questions")
+                                           (path-join a
+                                                      (.run-dir request)
+                                                      "goals")
                                            (path-join a
                                                       (env-or a "HOME" "/")
                                                       ".claude")])
@@ -914,7 +946,10 @@
                                            control))]
             (AgentReady (StationAgent
                           :harness harness
-                          :label (cat a [model " via claude"])
+                          :label
+                            (cat a
+                                 [(if (> (len model) 0) model "default model")
+                                  " via claude"])
                           :finish-tool
                             (if (> (len stop) 0)
                                 (cat a ["mcp__factory__" stop])

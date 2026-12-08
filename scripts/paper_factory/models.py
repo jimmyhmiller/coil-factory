@@ -1,6 +1,6 @@
 """The free-model registry: discover, research, test and rank free models.
 
-One bounded heartbeat, like the paper controller, with its own lock and state.
+One bounded heartbeat, like the paper flow's, with its own lock and state.
 Its native runs share the factory daemon with the other workflows.
 
 - Discovery refreshes OpenCode's catalogue and keeps every model offered at zero
@@ -17,13 +17,15 @@ Its native runs share the factory daemon with the other workflows.
   each new model: what it is, parameter counts, a published capability score,
   with sources. It informs the page and breaks ties only; measured results
   decide.
-- A model whose free attempt fails in a real paper run is out for a while.
+- A model whose free attempt fails in a real paper run is out for a while: the
+  flow engine's state (`flow_state` in the config) records every attempt.
 - When the provider refuses until a person acts (the free quota is spent), no
   model is to blame: probes and free paper attempts pause until the retry time
   the provider gave, and the refused probe does not count.
 
-The ranking (state/models.json) is what the paper controller's `free_model:
-"auto"` uses (controller.chosen_free_model); models.html in the library shows every model and why it is in or out.
+The ranking (state/models.json) is what the paper flow's `free` model source
+reads (a `Ranked` pick in flows/papers/papers.flow); models.html in the library
+shows every model and why it is in or out.
 """
 from __future__ import annotations
 
@@ -45,8 +47,8 @@ import tempfile
 import uuid
 
 from . import probe_tasks
-from .controller import (TERMINAL, APIError, NativeAPI, atomic_json, free_pause, later_pause, pause_text,
-                         read_json, refusal)
+from .common import (TERMINAL, APIError, NativeAPI, atomic_json, free_pause, later_pause, pause_text,
+                     read_json, refusal)
 
 LOG = logging.getLogger("paper-models")
 PROGRESS_KINDS = {"agent.turn", "agent.streaming", "agent.text", "agent.thought", "tool.started", "tool.finished",
@@ -190,7 +192,7 @@ class Registry:
     def start_next(self):
         candidates = [m for m, r in self.state["models"].items() if r.get("listed") and not self.denied(m)]
         # Research runs on the paid model, so only probes wait out a pause.
-        paused = free_pause(self.root, self.timestamp)
+        paused = free_pause(self.root, self.timestamp, self.config.get("flow_state"))
         never = [m for m in candidates if "probe" not in self.record(m)]
         if never and not paused:
             return self.start("probe", min(never, key=lambda m: self.record(m)["first_seen"]))
@@ -206,7 +208,7 @@ class Registry:
         if stale and not paused:
             return self.start("probe", min(stale, key=lambda m: self.record(m)["probe"]["checked"]))
 
-    def start(self, kind, model):
+    def start(self, kind, model, infrastructure_attempts=0):
         key = f"{kind}-{uuid.uuid4().hex[:12]}"
         tag = f"paper-models/{kind}/{model}/{key}"
         project = self.root / "model-runs" / key
@@ -227,8 +229,9 @@ class Registry:
         brief = tag + "\n" + json.dumps({"kind": kind, "model": model}, indent=2)
         self.state["active"] = {"kind": kind, "model": model, "tag": tag, "project": str(project), "seed": seed,
                                 "key": answers, "status": "submitting", "created": self.timestamp,
+                                "infrastructure_attempts": infrastructure_attempts,
                                 "request": {"factory_text": text, "brief": brief, "project": str(project),
-                                            "model": run_model, "harness": harness, "reviewers": "none"}}
+                                            "model": run_model, "harness": harness, "reviewers": "none", "recovery": "controller"}}
         self.note(f"Prepared {kind} of {model}")
         self.submit()
 
@@ -277,6 +280,24 @@ class Registry:
 
     def monitor(self):
         active = self.state["active"]
+        current = self.record(active["model"]).get("listed") and not self.denied(active["model"])
+        if not current or active["status"] == "retiring":
+            active["status"] = "retiring"
+            self.save()  # Persist ownership before cancellation.
+            run_id = active.get("run_id") or self.api.reconcile(active["tag"])
+            if run_id:
+                run = self.api.request("GET", "/v1/runs/" + run_id)
+                if run["status"] not in TERMINAL:
+                    self.api.request("POST", "/v1/runs/" + run_id + "/cancel", {})
+                if run.get("alive", False):
+                    return self.save()
+            self.state["active"] = None
+            self.note(f'Retired {active["kind"]} of {active["model"]}: no longer eligible')
+            return
+        if active["status"] == "retrying":
+            if self.timestamp < active["retry_at"]:
+                return self.save()
+            return self.start(active["kind"], active["model"], active["infrastructure_attempts"])
         if active["status"] == "submitting":
             return self.submit()
         run = self.api.request("GET", "/v1/runs/" + active["run_id"])
@@ -291,6 +312,14 @@ class Registry:
             if run.get("alive", False):
                 return self.save()  # The journal can finish before the worker exits.
             return self.finish(None, run)
+        if run["status"] == "lost":
+            if run.get("alive", False):
+                return self.save()
+            count = active.get("infrastructure_attempts", 0)
+            active.update(status="retrying", infrastructure_attempts=count + 1,
+                          retry_at=self.timestamp + min(60 * 2 ** min(count, 6), 3600))
+            self.note(f'Interrupted {active["kind"]} of {active["model"]}; retry scheduled without model penalty')
+            return
         if run["status"] in TERMINAL:
             # Blocked (a failed gate, or the agent stopped to ask) still holds a
             # live worker; there is no person to answer a probe, so stop it.
@@ -375,18 +404,23 @@ class Registry:
     # Ranking -----------------------------------------------------------------
 
     def incidents(self):
-        """Free attempts that failed in real paper runs, by model."""
-        path = self.root / "state.json"
-        if not path.exists():
+        """Free attempts that ended badly in real paper runs, by model: the
+        flow engine's attempts on the "free" source that stalled, blocked,
+        failed or left work the step rejected. A provider's refusal blames no
+        model, and neither does a person's stop."""
+        path = self.config.get("flow_state")
+        if not path or not Path(path).exists():
             return {}
         found = {}
-        for job in read_json(path)["jobs"].values():
-            for attempt in job.get("attempts", []):
-                failure = attempt.get("failure") or ""
-                when = attempt.get("finished") or attempt.get("stop_started") or 0
-                if attempt.get("tier") == "free" and attempt.get("model") and failure and not attempt.get("refusal") and \
-                        self.timestamp - when < self.settings["incident_seconds"]:
-                    found.setdefault(attempt["model"], []).append(f'{job.get("id", job["date"])}: {failure}')
+        for run in read_json(path)["runs"]:
+            for step in run.get("steps", []):
+                for attempt in step.get("attempts", []):
+                    when = (attempt.get("finished") or attempt.get("stop_started") or 0) / 1000
+                    if attempt.get("source") == "free" and attempt.get("model") \
+                            and attempt.get("outcome") in ("stalled", "blocked", "failed", "lost", "rejected") \
+                            and self.timestamp - when < self.settings["incident_seconds"]:
+                        found.setdefault(attempt["model"], []).append(
+                            f'{run["id"]} {step["name"]}: {attempt["outcome"]}: {attempt.get("failure", "")[:300]}')
         return found
 
     def verdict(self, model, incidents):
@@ -427,7 +461,7 @@ class Registry:
         self.state["out"] = {r["model"]: r["reason"] for r in rows if r["reason"] is not None}
         self.state["ranked"] = self.timestamp
         self.save()
-        write_page(self.config, self.state, free_pause(self.root, self.timestamp))
+        write_page(self.config, self.state, free_pause(self.root, self.timestamp, self.config.get("flow_state")))
 
 
 def make_repository(path, files):

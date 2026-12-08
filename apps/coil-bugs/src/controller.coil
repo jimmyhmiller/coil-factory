@@ -16,7 +16,9 @@
 (import "coilbugs.checks" :use *)
 (import "coilbugs.model" :use *)
 (import "coilbugs.services" :use *)
-(import "coilbugs.text" :use *)
+(import "factory.flow.native" :use *)
+(import "factory.text" :use *)
+(import "factory.recovery" :use [backoff])
 
 ;;; The server's half of the coil-bugs factory: one bounded heartbeat.
 ;;;
@@ -100,6 +102,7 @@
     (Queued [] "queued")
     (Preparing [] "preparing")
     (Running [] "running")
+    (Revalidating [] "revalidating")
     (Publishing [] "publishing")
     (Done [] "done")
     (Skipped [] "skipped")
@@ -119,6 +122,7 @@
   (match (.status bug)
     (Preparing [] true)
     (Running [] true)
+    (Revalidating [] true)
     (Publishing [] true)
     (_ false)))
 
@@ -169,8 +173,10 @@
 (defn halt! [(ctl (ptr Ctl)) (reason (slice u8))] (-> (Result i64 (slice u8)))
   (do
     (set! (.halted (field ctl state))
-          (Halt :reason reason :time (utc-stamp (.a ctl) (.now ctl))))
-    (println "coil-bugs: halted: {s}" reason)
+          (Halt :reason reason :time (utc-stamp (.a ctl) (.now ctl))
+                :retry-at (+ (.now ctl) (backoff (.attempts (field (field ctl state) halted)) 60000 3600000))
+                :attempts (+ (.attempts (field (field ctl state) halted)) 1)))
+    (println "coil-bugs: retry scheduled: {s}" reason)
     0)
   (save ctl))
 
@@ -181,6 +187,23 @@
   (try
     (try! (native-check (.native ctl) (.a ctl)))
     (try! (ingest-snapshot ctl))
+    (try! (reconcile-source! ctl))
+    (let [halt (field (field ctl state) halted)]
+      (when (and (= (len (.reason halt)) 0) (> (.retry-at halt) 0))
+        (set! (.retry-at halt) 0)
+        (try! (save ctl))
+        0)
+      (when (and (> (len (.reason halt)) 0) (.enabled (field ctl config)))
+        (if (= (.retry-at halt) 0)
+            ;; Old versions persisted permanent infrastructure halts. Migrate
+            ;; them into the same durable retry policy, without replaying work.
+            (do (set! (.retry-at halt) (+ (.now ctl) 60000)) (try! (save ctl)) 0)
+            (when (>= (.now ctl) (.retry-at halt))
+              (set! (.reason halt) "")
+              (set! (.retry-at halt) 0)
+              (try! (save ctl))
+              0))
+        0))
     (try! (advance-scope-reviews ctl))
     (let [triage (field (field ctl state) triage)
           active (active-bug ctl)
@@ -192,11 +215,7 @@
                     (Ok [i64 (slice u8)] 0)
                   (and (> (len (.id snapshot)) 0)
                        (!= (.digest snapshot)
-                           (.triaged-digest (field ctl state)))
-                       (not (and (match (.phase triage)
-                                   (TriageFailed [] true)
-                                   (_ false))
-                                 (= (.snapshot triage) (.id snapshot)))))
+                           (.triaged-digest (field ctl state))))
                     (start-triage ctl)
                   :else (start-next-bug ctl)))
       (write-status ctl))))
@@ -228,18 +247,6 @@
   (outcome-note? id))
 
 ;;; What triage depends on: the cells people wrote, not the factory's notes.
-(defn cells-digest [(a (dyn Allocator)) (cells (ArrayList Cell))]
-  (-> (slice u8))
-  (let [(mut text) (StrBuf::new a)]
-    (for cell (iter cells)
-      (when (not (note-cell? (.id cell)))
-        (push-str! (mut text) (.id cell))
-        (push-str! (mut text) "\x00;")
-        (push-str! (mut text) (.source cell))
-        (push-str! (mut text) "\x00;")
-        0))
-    (let [all (finish! (mut text))]
-      (join a [(hex64 a (hash all)) "-" (int-text a (len all))]))))
 
 (defn read-snapshot [(ctl (ptr Ctl)) (id (slice u8))]
   (-> (Result Snapshot (slice u8)))
@@ -274,7 +281,7 @@
                        :received (.received snapshot)
                        :cells (len (.cells snapshot))
                        :seen (utc-stamp a (.now ctl))
-                       :digest (cells-digest a (.cells snapshot))))
+                       :digest (report-digest a (.cells snapshot))))
                ;; The pad itself records which bugs the factory has attempted:
                ;; each note cell is named for its bug. Count those too, so lost
                ;; controller state can never make the factory attempt a bug twice.
@@ -310,6 +317,83 @@
                         (load newest)
                         (len (.cells snapshot)))
                (save ctl))))))
+
+;;; Every heartbeat validates unfinished work against the authoritative pad,
+;;; including after upgrading from a version that retained a stale queue.
+;;; Retirement is not an attempted outcome: restored reports may be triaged anew.
+(defn report-current? [(snapshot Snapshot) (bug Bug)] (-> bool)
+  (let [(mut all) (> (len (.cells bug)) 0)]
+    (for id (iter (.cells bug))
+      (let [(mut found) false]
+        (for cell (iter (.cells snapshot))
+          (when (= (.id cell) id) (set! found true) 0))
+        (when (not (load found)) (set! all false) 0)))
+    (load all)))
+
+(defn same-report? [(before Snapshot) (after Snapshot) (bug Bug)] (-> bool)
+  (let [(mut same) true]
+    (for id (iter (.cells bug))
+      (let [(mut old) "" (mut new) ""]
+        (for cell (iter (.cells before)) (when (= (.id cell) id) (set! old (.source cell)) 0))
+        (for cell (iter (.cells after)) (when (= (.id cell) id) (set! new (.source cell)) 0))
+        (when (!= (load old) (load new)) (set! same false) 0)))
+    (load same)))
+
+(defn reconcile-source! [(ctl (ptr Ctl))] (-> (Result i64 (slice u8)))
+  (try
+    (let [seen (field (field ctl state) snapshot)]
+      (when (> (len (.id seen)) 0)
+        (let [snapshot (try! (read-snapshot ctl (.id seen)))]
+          (for bug-value (iter (load (bugs-of ctl)))
+            (let [at (find-bug ctl (.id bug-value)) bug (bug-at ctl at)]
+              (match (.status bug)
+                (Queued []
+                  (unless (report-current? snapshot (load bug))
+                    (set! (.status bug) (Skipped))
+                    (set! (.triaged-digest (field ctl state)) "")
+                    (set! (.reason bug) "Report removed or regrouped in the current authoritative pad snapshot")
+                    (try! (bug-event! ctl bug (.reason bug)))
+                    0))
+                (Preparing []
+                  (when (!= (.snapshot bug) (.id snapshot))
+                    (let [old (try! (read-snapshot ctl (.snapshot bug)))]
+                      (unless (and (report-current? snapshot (load bug)) (same-report? old snapshot (load bug)))
+                        (set! (.status bug) (Queued))
+                        (try! (save ctl))
+                        0))
+                    0))
+                (ScopeReview []
+                  (unless (report-current? snapshot (load bug))
+                    (set! (.status bug) (Skipped))
+                    (set! (.triaged-digest (field ctl state)) "")
+                    (set! (.reason bug) "Report removed from the current pad; no scope decision is needed")
+                    (try! (bug-event! ctl bug (.reason bug)))
+                    0))
+                (Publishing []
+                  (when (and (= (len (.pr-url bug)) 0) (!= (.snapshot bug) (.id snapshot)))
+                    (let [old (try! (read-snapshot ctl (.snapshot bug)))]
+                      (unless (and (report-current? snapshot (load bug)) (same-report? old snapshot (load bug)))
+                        (set! (.status bug) (Skipped))
+                        (try! (bug-event! ctl bug "Source changed before publication; retaining the result without opening an obsolete pull request"))
+                        0))
+                    0))
+                (Running []
+                  (when (!= (.snapshot bug) (.id snapshot))
+                    (let [old (try! (read-snapshot ctl (.snapshot bug)))]
+                      (unless (and (report-current? snapshot (load bug))
+                                   (same-report? old snapshot (load bug)))
+                        ;; Persist the ownership transition before cancellation.
+                        (set! (.status bug) (Revalidating))
+                        (try! (bug-event! ctl bug "Source report changed; stopping the obsolete attempt before fresh triage"))
+                        0))
+                    0))
+                (_ 0))))
+          (when (= (len (.cells snapshot)) 0)
+            (set! (.triaged-digest (field ctl state)) (.digest seen))
+            (try! (save ctl))
+            0)
+          0))
+      (Ok 0))))
 
 ;; ---------------------------------------------------------------------------
 ;; Recipes
@@ -487,7 +571,7 @@
                      (Ok [run] (Created run))
                      (Err [why] (Unknown why)))
                    (match (jv-parse a (.request watch))
-                     (Some [request] (native-create (.native ctl) a request))
+                     (Some [request] (do (jv-put! request "recovery" (JStr "controller")) (native-create (.native ctl) a request)))
                      (None [] (Refused "the stored run request is not JSON"))))]
          (match created
            (Created [run]
@@ -729,14 +813,19 @@
     (set! (.phase triage) (TriageFailed))
     (set! (.failure triage) failure)
     (set! (.watch triage) (idle-watch))
+    (halt! ctl failure)
     (triage-event! ctl
                    (join (.a ctl)
-                         [failure "; the next snapshot is triaged afresh"]))))
+                         [failure "; retrying after backoff against the current snapshot"]))))
 
 (defn advance-triage [(ctl (ptr Ctl))] (-> (Result i64 (slice u8)))
   (try (let [a (.a ctl)
              config (field ctl config)
              triage (field (field ctl state) triage)]
+         (when (and (!= (.digest triage) (.digest (field (field ctl state) snapshot)))
+                    (not (match (.phase (field triage watch)) (Stopping [] true) (_ false))))
+           (try! (stop! ctl (field triage watch) "Source snapshot changed; retriaging current reports"))
+           0)
          (match (try! (watch-run ctl
                                  (field triage watch)
                                  (seconds (.triage-idle-seconds config))
@@ -746,16 +835,7 @@
                  (if (!= (.status run) "succeeded")
                      (let [end (ending a (field triage watch) run)]
                        (try! (triage-failed! ctl (.failure end)))
-                       (if (.infrastructure end)
-                           (halt! ctl
-                                  (join a
-                                        ["Native run "
-                                         (.id run)
-                                         " "
-                                         (.status run)
-                                         ": "
-                                         (.reason run)]))
-                           (Ok 0)))
+                       (Ok 0))
                      (let [workspace (run-workspace a (.native ctl) (.id run))
                            problems
                              (triage-problems a
@@ -783,8 +863,8 @@
                                        :else (set! other (+ (load other) 1)))
                                  (cond ;; Attempted, or being attempted: once is the rule.
                                        (and (>= known 0)
-                                            (not (queued? (load (bug-at ctl
-                                                                        known)))))
+                                            (not (or (queued? (load (bug-at ctl known)))
+                                                     (match (.status (bug-at ctl known)) (Skipped [] true) (_ false)))))
                                          0
                                        (= (.status entry) "open")
                                          (let [at
@@ -805,6 +885,7 @@
                                                           1))
                                                      known)
                                                bug (bug-at ctl at)]
+                                           (set! (.status bug) (Queued))
                                            (set! (.title bug) (.title entry))
                                            (set! (.cells bug) (.cells entry))
                                            (set! (.reason bug) (.reason entry))
@@ -975,6 +1056,23 @@
                                      (set! (.base bug) commit)
                                      (set! (.compiler bug) compiler)
                                      (submit-bug ctl bug)))))
+           (Revalidating []
+             (let [watch (field bug watch)]
+               (when (and (match (.phase watch) (Submitting [] true) (_ false))
+                          (= (len (.run-id watch)) 0))
+                 (set! (.run-id watch) (try! (native-reconcile (.native ctl) a (.tag watch))))
+                 (try! (save ctl))
+                 0)
+               (let [(mut waiting) false]
+                 (when (> (len (.run-id watch)) 0)
+                   (let [run (try! (native-run (.native ctl) a (.run-id watch)))]
+                     (when (not (terminal? (.status run))) (try! (cancel! ctl watch)) 0)
+                     (set! waiting (.alive run))
+                     0))
+                 (if (load waiting) (Ok 0)
+                     (do (set! (.watch bug) (idle-watch))
+                         (set! (.status bug) (Queued))
+                         (save ctl))))))
            (Publishing [] (publish ctl bug))
            (Running []
                     (match (try! (watch-run ctl
@@ -1432,6 +1530,7 @@
          (for name (iter ["queued"
                           "preparing"
                           "running"
+                          "revalidating"
                           "publishing"
                           "skipped"
                           "pull request"
@@ -1496,6 +1595,8 @@
            (jv-put! status "checked" (JStr (utc-stamp a (.now ctl))))
            (jv-put! status "enabled" (JBool (.enabled config)))
            (jv-put! status "halted" (JStr (.reason (field state halted))))
+           (jv-put! status "retry_at" (JInt (.retry-at (field state halted))))
+           (jv-put! status "retry_attempts" (JInt (.attempts (field state halted))))
            (jv-put! status "snapshot" (JStr (.id (field state snapshot))))
            (jv-put! status "triage" (JStr triage-phase))
            (jv-put! status "base" (JStr (.commit (field state base))))
@@ -1519,11 +1620,13 @@
                                      (if (> (len (.reason (field state halted)))
                                             0)
                                          (join a
-                                               ["\n**Halted** since "
+                                               ["\n**Recovering** after infrastructure failure at "
                                                 (.time (field state halted))
                                                 ": "
                                                 (.reason (field state halted))
-                                                ". Fix the cause, then `coil-bugs controller --config ... --resume`.\n"])
+                                                ". Automatic retry at "
+                                                (utc-stamp a (.retry-at (field state halted)))
+                                                "; current source is revalidated first.\n"])
                                          "")
                                      (if (.enabled config)
                                          ""

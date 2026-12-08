@@ -3,6 +3,7 @@
 (import "coil.arraylist" :use *)
 (import "coil.slice" :use *)
 (import "coil.str" :use *)
+(import "coil.try" :use *)
 (import "coil.serde.json" :use [from-json])
 (import "durable.atomic" :as atomic)
 (import "durable.lock" :as lock)
@@ -10,7 +11,7 @@
 (import "coilbugs.gatekeeper" :use *)
 (import "coilbugs.model" :use *)
 (import "coilbugs.pad" :use *)
-(import "coilbugs.text" :use *)
+(import "factory.text" :use *)
 
 ;;; The Mac's half of the coil-bugs factory: one bounded heartbeat.
 ;;;
@@ -64,6 +65,7 @@
 
 (defn empty-mac-state [(a (dyn Allocator))] (-> MacState)
   (MacState
+    :content-digest ""
     :last-snapshot-day ""
     :last-heartbeat ""
     :snapshots (ArrayList::new [SnapshotRecord] a)))
@@ -144,57 +146,28 @@
                     0))))
         (Ok (load delivered)))))
 
-;;; Post the pad unless it was already posted today (local time). Returns the
-;;; snapshot's id, or "" when none was due.
-(defn post-snapshot-if-due [(a (dyn Allocator))
-                            (config MacConfig)
-                            (gate (dyn MacGate))
-                            (state (mut MacState))
+ ;;; Publish changed source on every heartbeat, and at least once a local day.
+;;; An empty existing pad is authoritative; a missing/unreadable pad is an error.
+(defn post-snapshot-if-due [(a (dyn Allocator)) (config MacConfig)
+                            (gate (dyn MacGate)) (state (mut MacState))
                             (now i64)] (-> (Result (slice u8) (slice u8)))
-  (let [day (local-date a now)]
-    (if (= (.last-snapshot-day state) day)
+  (try (let [day (local-date a now)
+             cells (try! (live-cells a (path-join a (expand-home a (.notebook-dir config))
+                                                  (join a [(.notebook config) ".jsonl"]))))
+             digest (report-digest a cells)]
+    (if (and (= (.last-snapshot-day state) day) (= (.content-digest state) digest))
         (Ok "")
-        (match (live-cells a
-                           (path-join a
-                                      (expand-home a (.notebook-dir config))
-                                      (join a [(.notebook config) ".jsonl"])))
-          (Err [why] (Err why))
-          (Ok [cells]
-              (if (= (len cells) 0)
-                  (Err (join a
-                             ["the "
-                              (.notebook config)
-                              " pad has no cells; refusing to post an empty snapshot"]))
-                  (match (gate-snapshot gate
-                                        a
-                                        (SnapshotUpload
-                                          :notebook (.notebook config)
-                                          :taken now
-                                          :cells cells))
-                    (Err [why] (Err why))
-                    (Ok [receipt]
-                        (let [(mut kept) (ArrayList::new [SnapshotRecord] a)
-                              earlier (.snapshots state)
-                              start
-                                (if (> (len earlier) 29) (- (len earlier) 29) 0)
-                              (mut i) start]
-                          (loop (if (>= (load i) (len earlier))
-                                    (break)
-                                    (do
-                                      (push! (mut kept) (get earlier (load i)))
-                                      (set! i (+ (load i) 1)))))
-                          (push! (mut kept)
-                                 (SnapshotRecord
-                                   :day day
-                                   :id (.id receipt)
-                                   :cells (.cells receipt)))
-                          (set! (.last-snapshot-day state) day)
-                          (set! (.snapshots state) (load kept))
-                          (println "coil-bugs: posted snapshot {s} of {s} ({} cells)"
-                                   (.id receipt)
-                                   (.notebook config)
-                                   (.cells receipt))
-                          (Ok (.id receipt)))))))))))
+        (let [receipt (try! (gate-snapshot gate a (SnapshotUpload :notebook (.notebook config) :taken now :cells cells)))
+              (mut kept) (ArrayList::new [SnapshotRecord] a)
+              earlier (.snapshots state)
+              start (if (> (len earlier) 29) (- (len earlier) 29) 0)]
+          (for i (range start (len earlier)) (push! (mut kept) (get earlier i)))
+          (push! (mut kept) (SnapshotRecord :day day :id (.id receipt) :cells (.cells receipt)))
+          (set! (.last-snapshot-day state) day)
+          (set! (.content-digest state) digest)
+          (set! (.snapshots state) (load kept))
+          (println "coil-bugs: posted snapshot {s} of {s} ({} cells)" (.id receipt) (.notebook config) (.cells receipt))
+          (Ok (.id receipt)))))))
 
 ;;; One heartbeat. The state is saved whatever happens after a step that
 ;;; changed it, so a failure later in the beat does not repeat earlier work.

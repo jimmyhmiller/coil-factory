@@ -31,7 +31,7 @@
 (deftest rejects-unknown-keywords-and-checks-enum
          (let [a (malloc-allocator)
                schema (json/parse a "{\"enum\":[\"red\",\"blue\"]}")
-               invalid-schema (json/parse a "{\"minimum\":1}")
+               invalid-schema (json/parse a "{\"multipleOf\":1}")
                red (json/parse a "\"red\"")
                green (json/parse a "\"green\"")]
            (match schema
@@ -57,7 +57,7 @@
          (let [a (malloc-allocator)
                schema
                  (json/parse a
-                             "{\"type\":\"object\",\"properties\":{\"absent\":{\"minimum\":1}}}")
+                             "{\"type\":\"object\",\"properties\":{\"absent\":{\"multipleOf\":1}}}")
                data (json/parse a "{}")]
            (match schema
              (Err [failure] (assert false))
@@ -68,4 +68,230 @@
                        (let [result (validate a definition value)]
                          (assert (not (.ok result)))
                          (assert (= (.path result)
-                                    "$.properties.absent.minimum")))))))))
+                                    "$.properties.absent.multipleOf")))))))))
+
+(defn verdict [(a (dyn Allocator)) (schema-text (slice u8)) (value-text (slice u8))]
+  (-> Validation)
+  (match (json/parse a schema-text)
+    (Err [failure] (invalid "$" "schema did not parse"))
+    (Ok [schema]
+        (match (json/parse a value-text)
+          (Err [failure] (invalid "$" "value did not parse"))
+          (Ok [value] (validate a schema value))))))
+
+(deftest bounds-array-sizes-and-string-lengths
+         (let [a (malloc-allocator)
+               pair "{\"type\":\"array\",\"minItems\":2,\"maxItems\":2}"
+               word "{\"type\":\"string\",\"minLength\":1,\"maxLength\":3}"]
+           (assert (.ok (verdict a pair "[1,2]")))
+           (assert (= (.message (verdict a pair "[1]")) "too few items"))
+           (assert (= (.message (verdict a pair "[1,2,3]")) "too many items"))
+           (assert (.ok (verdict a word "\"abc\"")))
+           ;; Length counts code points, not bytes: three two-byte letters.
+           (assert (.ok (verdict a word "\"\\u00e9\\u00e9\\u00e9\"")))
+           (assert (= (.message (verdict a word "\"\"")) "string is too short"))
+           (assert (= (.message (verdict a word "\"abcd\"")) "string is too long"))
+           ;; A bound on the wrong kind of value does not constrain it.
+           (assert (.ok (verdict a "{\"minLength\":5}" "[1]")))
+           (assert (= (.path (verdict a "{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1}}}}"
+                                     "{\"names\":[\"a\",\"\"]}"))
+                      "$.names[1]"))))
+
+(deftest rejects-a-bound-that-is-not-a-count
+         (let [a (malloc-allocator)]
+           (assert (= (.message (verdict a "{\"minItems\":-1}" "[]"))
+                      "a length bound must be a nonnegative integer"))
+           (assert (= (.message (verdict a "{\"maxLength\":1.5}" "\"x\""))
+                      "a length bound must be a nonnegative integer"))
+           (assert (= (.message (verdict a "{\"minItems\":\"2\"}" "[]"))
+                      "a length bound must be a nonnegative integer"))))
+
+(deftest validates-tuple-prefix-and-tail-in-both-dialects
+  (let [a (malloc-allocator)
+        modern "{\"type\":\"array\",\"prefixItems\":[{\"type\":\"integer\"},{\"type\":\"boolean\"}],\"items\":false}"
+        legacy "{\"items\":[{\"type\":\"integer\"},{\"type\":\"boolean\"}],\"additionalItems\":{\"type\":\"string\"}}"]
+    (assert (.ok (verdict a modern "[7,true]")))
+    (assert (.ok (verdict a modern "[7]")))
+    (assert-eq (.path (verdict a modern "[7,\"true\"]")) "$[1]")
+    (assert-eq (.path (verdict a modern "[7,true,0]")) "$[2]")
+    (assert (.ok (verdict a legacy "[7,true,\"extra\"]")))
+    (assert-eq (.path (verdict a legacy "[7,true,0]")) "$[2]")
+    (assert-eq (.path (verdict a "{\"prefixItems\":[{\"unsupported\":1}]}" "[]"))
+      "$.prefixItems[0].unsupported")))
+
+(deftest additional-members-use-the-fallback-schema
+  (let [a (malloc-allocator)
+        definition "{\"properties\":{\"name\":{\"type\":\"string\"}},\"additionalProperties\":{\"type\":\"integer\"}}"]
+    (assert (.ok (verdict a definition "{\"name\":\"example\",\"count\":2}")))
+    (assert-eq (.path (verdict a definition "{\"count\":\"2\"}")) "$.count")
+    (assert-eq (.path (verdict a "{\"additionalProperties\":{\"unsupported\":1}}" "{}"))
+      "$.additionalProperties.unsupported")))
+
+(deftest const-compares-json-values-structurally
+  (let [a (malloc-allocator)]
+    (assert (.ok (verdict a "{\"const\":{\"x\":[1,null],\"y\":true}}" "{\"y\":true,\"x\":[1,null]}")))
+    (assert (.ok (verdict a "{\"const\":null}" "null")))
+    (assert-eq (.path (verdict a "{\"properties\":{\"count\":{\"const\":7}}}" "{\"count\":\"7\"}"))
+      "$.count")
+    (assert (not (.ok (verdict a "{\"const\":true}" "1"))))))
+
+(deftest numeric-const-and-enum-compare-decimal-values-exactly
+  (let [a (malloc-allocator)]
+    (assert (.ok (verdict a "{\"const\":7}" "7.000")))
+    (assert (.ok (verdict a "{\"enum\":[-7]}" "-0.07e+02")))
+    (assert (.ok (verdict a "{\"const\":0}" "-0.0e-500")))
+    (assert (.ok (verdict a "{\"const\":0.001}" "1e-003")))
+    (assert (.ok (verdict a "{\"const\":1e99999999999999999999}" "10e99999999999999999998")))
+    (assert (.ok (verdict a "{\"const\":1e-99999999999999999999}" "10e-100000000000000000000")))
+    (assert (not (.ok (verdict a "{\"const\":9007199254740992}" "9007199254740993.0"))))
+    (assert (not (.ok (verdict a "{\"const\":1e99999999999999999999}" "1e99999999999999999998"))))
+    (assert (not (.ok (verdict a "{\"const\":-7.0}" "7"))))))
+
+(deftest integer-and-count-bounds-use-decimal-values
+  (let [a (malloc-allocator)
+        integer "{\"type\":\"integer\"}"]
+    (assert (.ok (verdict a integer "7.0")))
+    (assert (.ok (verdict a integer "70e-1")))
+    (assert (.ok (verdict a integer "-0e-90000000000000000000")))
+    (assert (.ok (verdict a integer "7e90000000000000000000")))
+    (assert (not (.ok (verdict a integer "71e-1"))))
+    (assert (not (.ok (verdict a integer "1e-90000000000000000000"))))
+    (assert (.ok (verdict a "{\"maxItems\":20e-1}" "[1,2]")))
+    (assert (not (.ok (verdict a "{\"maxItems\":20e-1}" "[1,2,3]"))))
+    (assert (.ok (verdict a "{\"minItems\":-0.0}" "[]")))
+    (assert (.ok (verdict a "{\"maxItems\":1e999999999999999999999}" "[1]")))
+    (assert (not (.ok (verdict a "{\"minItems\":9223372036854775808}" "[1]"))))
+    (assert (not (.ok (verdict a "{\"minItems\":0.01}" "[]"))))))
+
+(deftest numeric-bounds-use-exact-order-and-inclusion
+  (let [a (malloc-allocator)
+        range "{\"minimum\":-1.2,\"exclusiveMaximum\":2.3}"]
+    (assert (.ok (verdict a range "-12e-1")))
+    (assert (not (.ok (verdict a range "-1.20000000000000001"))))
+    (assert (.ok (verdict a range "2.299999999999999999")))
+    (assert (not (.ok (verdict a range "23e-1"))))
+    (assert (.ok (verdict a "{\"maximum\":2.3}" "23e-1")))
+    (assert (not (.ok (verdict a "{\"exclusiveMinimum\":0}" "-0e2"))))
+    (assert (.ok (verdict a "{\"minimum\":1e99999999999999999999}" "1e100000000000000000000")))
+    (assert (not (.ok (verdict a "{\"maximum\":9007199254740992}" "9007199254740993"))))
+    (assert (.ok (verdict a "{\"maximum\":1}" "\"ignored\"")))
+    (assert-eq (.path (verdict a "{\"properties\":{\"count\":{\"minimum\":true}}}" "{}"))
+      "$.properties.count.minimum")))
+
+(deftest composition-validates-every-branch-and-reports-overlap
+  (let [a (malloc-allocator)
+        one "{\"oneOf\":[{\"type\":\"number\"},{\"type\":\"integer\"}]}"
+        all "{\"allOf\":[{\"minimum\":1},{\"not\":{\"const\":2}}]}"]
+    (assert (.ok (verdict a one "1.5")))
+    (assert (not (.ok (verdict a one "1"))))
+    (assert (not (.ok (verdict a one "\"x\""))))
+    (assert (.ok (verdict a all "3")))
+    (assert (not (.ok (verdict a all "0"))))
+    (assert (not (.ok (verdict a all "2.0"))))
+    (assert-eq (.path (verdict a "{\"oneOf\":[true,{\"unknown\":0}]}" "0"))
+      "$.oneOf[1].unknown")))
+
+(deftest local-references-resolve-escaped-keys-and-retain-sibling-constraints
+  (let [a (malloc-allocator)
+        definition "{\"$defs\":{\"a/b~c\":{\"type\":\"integer\"}},\"$ref\":\"#/$defs/a~1b~0c\",\"minimum\":3}"]
+    (assert (.ok (verdict a definition "3.0")))
+    (assert (not (.ok (verdict a definition "2"))))
+    (assert (not (.ok (verdict a definition "\"3\""))))
+    (assert (.ok (verdict a "{\"anyOf\":[{\"type\":\"string\"},true],\"$ref\":\"#/anyOf/0\"}" "\"example\"")))
+    (assert-eq (.path (verdict a "{\"$ref\":\"#/$defs/nope\"}" "0")) "$.$ref")
+    (assert (not (.ok (verdict a "{\"not\":{\"$ref\":\"https://example.invalid/schema\"}}" "0"))))
+    (assert (not (.ok (verdict a "{\"$ref\":\"#\"}" "0"))))))
+
+(deftest recursive-references-descend-through-data-and-fail-closed-on-loops
+  (let [a (malloc-allocator)
+        node "{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"},\"next\":{\"$ref\":\"#\"}},\"required\":[\"count\"]}"]
+    (assert (.ok (verdict a node "{\"count\":1,\"next\":{\"count\":2,\"next\":{\"count\":3}}}")))
+    (assert-eq (.path (verdict a node "{\"count\":1,\"next\":{\"count\":\"bad\"}}")) "$.next.count")
+    (let [looped (verdict a "{\"not\":{\"$ref\":\"#\"}}" "9")]
+      (assert (not (.ok looped)))
+      (assert (.fatal looped)))
+    (assert (.fatal (verdict a "{\"anyOf\":[true,{\"$ref\":\"#\"}]}" "9")))
+    (assert (.ok (verdict a "{\"$defs\":{\"node\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/node\"}}},\"$ref\":\"#/$defs/node\"}"
+                  "[[[]],[]]")))))
+
+(deftest local-reference-fragments-decode-before-pointer-segmentation
+  (let [a (malloc-allocator)
+        escaped "{\"$defs\":{\"a/b+é%\":{\"const\":7}},\"$ref\":\"#%2F$defs%2Fa%7E1b+%C3%a9%25\"}"]
+    (assert (.ok (verdict a escaped "7")))
+    (assert (not (.ok (verdict a escaped "8"))))
+    (assert-eq (.path (verdict a "{\"$ref\":\"#/%XX\"}" "7")) "$.$ref")
+    (assert-eq (.path (verdict a "{\"$ref\":\"#/%2\"}" "7")) "$.$ref")))
+
+(deftest named-local-anchors-resolve-only-schema-locations
+  (let [a (malloc-allocator)
+        definition "{\"$defs\":{\"node\":{\"$anchor\":\"node-v1\",\"type\":\"integer\"}},\"$ref\":\"#node%2Dv1\"}"]
+    (assert (.ok (verdict a definition "7")))
+    (assert (not (.ok (verdict a definition "\"7\""))))
+    (assert (not (.ok (verdict a "{\"const\":{\"$anchor\":\"fake\"},\"$ref\":\"#fake\"}" "{\"$anchor\":\"fake\"}"))))
+    (assert (not (.ok (verdict a "{\"$defs\":{\"a\":{\"$anchor\":\"same\"},\"b\":{\"$anchor\":\"same\"}}}" "7"))))
+    (assert-eq (.path (verdict a "{\"$anchor\":\"invalid name\"}" "7")) "$.$anchor")))
+
+(deftest type-arrays-accept-any-listed-type-and-check-all-entries
+  (let [a (malloc-allocator)
+        nullable "{\"type\":[\"integer\",\"null\"],\"minimum\":1}"]
+    (assert (.ok (verdict a nullable "null")))
+    (assert (.ok (verdict a nullable "2.00")))
+    (assert (not (.ok (verdict a nullable "0"))))
+    (assert (not (.ok (verdict a nullable "2.5"))))
+    (assert-eq (.path (verdict a "{\"type\":[\"integer\",\"bogus\"]}" "2")) "$.type[1]")
+    (assert-eq (.path (verdict a "{\"type\":[\"integer\",\"integer\"]}" "2")) "$.type[1]")))
+
+(deftest conditional-schemas-select-one-branch
+  (let [a (malloc-allocator)
+        definition "{\"if\":{\"type\":\"number\"},\"then\":{\"minimum\":2},\"else\":{\"type\":\"string\"}}"]
+    (assert (.ok (verdict a definition "2")))
+    (assert (not (.ok (verdict a definition "1"))))
+    (assert (.ok (verdict a definition "\"text\"")))
+    (assert (not (.ok (verdict a definition "false"))))
+    (assert (.ok (verdict a "{\"then\":false,\"else\":false}" "1")))
+    (assert (.ok (verdict a "{\"if\":false,\"then\":false}" "1")))
+    (assert-eq (.path (verdict a "{\"if\":true,\"then\":true,\"else\":{\"type\":\"bad\"}}" "1"))
+      "$.else.type")
+    (assert (.fatal (verdict a "{\"if\":{\"$ref\":\"#\"},\"else\":true}" "1")))))
+
+(deftest object-dependencies-apply-only-when-the-trigger-is-present
+  (let [a (malloc-allocator)
+        modern "{\"dependentRequired\":{\"card\":[\"address\"]},\"dependentSchemas\":{\"count\":{\"properties\":{\"count\":{\"minimum\":1}}}}}"
+        legacy "{\"dependencies\":{\"card\":[\"address\"],\"count\":{\"properties\":{\"count\":{\"minimum\":1}}}}}"]
+    (for definition (iter [modern legacy])
+      (assert (.ok (verdict a definition "{}")))
+      (assert (.ok (verdict a definition "null")))
+      (assert (.ok (verdict a definition "{\"card\":null,\"address\":null,\"count\":1}")))
+      (assert-eq (.path (verdict a definition "{\"card\":null}")) "$.address")
+      (assert-eq (.path (verdict a definition "{\"count\":0}")) "$.count"))
+    (assert-eq (.path (verdict a "{\"dependentRequired\":{\"card\":[1]}}" "{}"))
+      "$.dependentRequired.card[0]")
+    (assert-eq (.path (verdict a "{\"dependentSchemas\":{\"count\":{\"required\":false}}}" "{}"))
+      "$.dependentSchemas.count.required")))
+
+(deftest collection-constraints-count-structural-and-matching-items
+  (let [a (malloc-allocator)
+        matches "{\"contains\":{\"type\":\"integer\"},\"minContains\":2,\"maxContains\":2}"]
+    (assert-eq (.path (verdict a "{\"uniqueItems\":true}" "[{\"a\":1,\"b\":[2]}, {\"b\":[2.0],\"a\":1e0}]")) "$[1]")
+    (assert (.ok (verdict a "{\"uniqueItems\":true}" "[1,\"1\",true]")))
+    (assert (.ok (verdict a "{\"uniqueItems\":false}" "[1,1]")))
+    (assert (.ok (verdict a matches "[1,\"x\",2.0]")))
+    (assert (not (.ok (verdict a matches "[1]"))))
+    (assert (not (.ok (verdict a matches "[1,2,3]"))))
+    (assert (not (.ok (verdict a "{\"contains\":true}" "[]"))))
+    (assert (.ok (verdict a "{\"contains\":false,\"minContains\":0}" "[]")))
+    (assert (.ok (verdict a "{\"maxContains\":0}" "[1]")))
+    (assert (.ok (verdict a "{\"minProperties\":1,\"maxProperties\":1}" "{\"x\":null}")))
+    (assert (not (.ok (verdict a "{\"minProperties\":1}" "{}"))))
+    (assert (not (.ok (verdict a "{\"maxProperties\":0}" "{\"x\":null}"))))
+    (assert-eq (.path (verdict a "{\"contains\":{\"type\":7}}" "[]")) "$.contains.type")))
+
+(deftest property-names-validate-decoded-keys-independently-of-values
+  (let [a (malloc-allocator)
+        definition "{\"propertyNames\":{\"enum\":[\"é\",\"allowed\"]},\"additionalProperties\":{\"type\":\"number\"}}"]
+    (assert (.ok (verdict a definition "{\"\\u00e9\":1,\"allowed\":2}")))
+    (assert-eq (.path (verdict a definition "{\"other\":1}")) "$.other")
+    (assert-eq (.message (verdict a definition "{\"allowed\":true}")) "type mismatch")
+    (assert (.ok (verdict a "{\"propertyNames\":false}" "{}")))
+    (assert (not (.ok (verdict a "{\"propertyNames\":false}" "{\"x\":1}"))))
+    (assert-eq (.path (verdict a "{\"propertyNames\":{\"type\":7}}" "{}")) "$.propertyNames.type")))

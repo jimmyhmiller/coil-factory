@@ -34,7 +34,8 @@
 
 (defstruct NewRun
   ;;; A factory name or path on this site, or "" when `factory-text` is given.
-  [(factory (slice u8))
+  [(recovery (slice u8))
+   (factory (slice u8))
    (factory-text (slice u8))
    (brief (slice u8))
    (project (slice u8))
@@ -89,6 +90,9 @@
   (let [home (.home config)]
     (block
       :create
+        (unless (or (= (.recovery request) "") (= (.recovery request) "resume")
+                    (= (.recovery request) "controller"))
+          (return-from :create (CreateRejected "bad_recovery" "recovery must be resume or controller")))
         (let [text
                 (if (> (len (.factory-text request)) 0)
                     (.factory-text request)
@@ -350,6 +354,7 @@
                     stations (jv-array a)]
                 (for station (iter (.stations spec))
                   (let [s station] (jv-push! stations (JStr (.name s)))))
+                (ev-str! record "recovery" (if (= (.recovery request) "controller") "controller" "resume"))
                 (ev-str! record "factory" (.name spec))
                 (ev-str! record "site" (.name config))
                 (ev-str! record "project" (load project))

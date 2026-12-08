@@ -41,20 +41,30 @@
                           (decoder (ptr sse/SseDecoder))]
     (-> HttpReply)
     (let [(mut result) (zeroed HttpReply)]
+      (match (from-json [JVal] a body)
+        (Err [_] (assert false))
+        (Ok [request]
+            (match (jv-get (jv-get request "stream_options") "include_usage")
+              (JBool [include] (set! (load (field self seen)) include))
+              (_ (do)))))
       (sse/sse-decoder-feed! decoder
                              "data: {\"choices\":[{\"delta\":{\"content\":\"class\"},\"finish_reason\":null}]}\n\n")
       (sse/sse-decoder-feed! decoder
                              "data: {\"choices\":[{\"delta\":{\"content\":\"ified\"},\"finish_reason\":\"stop\"}]}\n\n")
+      (sse/sse-decoder-feed! decoder
+                             "data: {\"choices\":[],\"usage\":{\"total_tokens\":8}}\n\n")
       (sse/sse-decoder-feed! decoder "data: [DONE]\n\n")
       (set! (.status result) 200)
       (load result))))
 
-(defstruct TextSink [(text (ptr StrBuf))])
+(defstruct TextSink [(text (ptr StrBuf)) (reported i64)])
 
 (impl ChatDeltaSink TextSink
   (on-chat-delta [(self (ptr TextSink)) (delta ChatDelta)]
     (-> bool)
     (push-str! (mut (load (field self text))) (.text delta))
+    (let [total (jv-int (jv-get (jv-get (.raw delta) "usage") "total_tokens"))]
+      (when (> total 0) (set! (.reported self) total)))
     true))
 
 (deftest generic-chat-client-uses-injected-transport
@@ -94,14 +104,17 @@
     (set! (.api-key provider) "test-key")
     (set! (.transport provider) transport)
     (set! (.text sink) collected)
+    (set! (.reported sink) 0)
     (set! (.model request) "test-model")
     (set! (.messages request) (user-messages a "Classify this"))
     (set! (.tools request) (JNull))
     (set! (.timeout-ms request) 5000)
-    (match (chat-stream provider a (load request) sink)
+    (match (stream-chat-with-options provider a (load request) sink true)
       (StreamFailed [failure] (assert false))
       (StreamFinished []
-                      (assert (= (str (load collected)) "classified"))))))
+                      (assert (= (str (load collected)) "classified"))
+                      (assert-eq (.reported sink) 8)
+                      (assert (load seen))))))
 
 (deftest preserves-tool-descriptions-and-model-tool-calls
   (let [a (malloc-allocator)

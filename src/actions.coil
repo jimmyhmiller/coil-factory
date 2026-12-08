@@ -157,9 +157,11 @@
         (jv-put! v "token" (JStr (jv-encode a v)))
         (Ok v))))
 
+;;; A run whose supervisor vanished ("interrupted") is not active: Run must
+;;; always work, so starting again reaps its leftovers and launches fresh.
 (defn active? [(run JVal)] (-> bool)
   (let [s (text run "state")]
-    (or (= s "starting") (= s "running") (= s "stopping") (= s "interrupted"))))
+    (or (= s "starting") (= s "running") (= s "stopping"))))
 
 (defn run-path [(a (dyn Allocator))
                 (root (slice u8))
@@ -190,10 +192,26 @@
                    (or (!= (text v "state") "starting")
                        (> (- (wall-ms) (jv-int (jv-get v "started"))) 5000)))
           (jv-put! v "state" (JStr "interrupted"))
-          (jv-put! v
-                   "error"
-                   (JStr "Supervisor ownership lost. Automatic start and stop are disabled; inspect any surviving application processes.")))
+          (jv-put! v "error" (JStr "The action stopped unexpectedly.")))
         v)))
+
+;;; Finish a run whose supervisor vanished: stop what is left of its process
+;;; group (TERM, then KILL) and record it as stopped. A live group id cannot
+;;; have been reused, since ids are not recycled while a group has members.
+(defn reap-lost! [(a (dyn Allocator)) (root (slice u8)) (run JVal)] (-> JVal)
+  (when (= (text run "state") "interrupted")
+    (let [group (jv-int (jv-get run "process_group"))]
+      (when (proc/group-alive? group)
+        (proc/signal-group group 15)
+        (let [(mut waited) 0]
+          (loop (if (or (not (proc/group-alive? group)) (>= (load waited) 3000))
+                    (break)
+                    (do (proc/pause-ms 50) (set! waited (+ (load waited) 50))))))
+        (when (proc/group-alive? group) (proc/signal-group group 9))))
+    (jv-put! run "state" (JStr "stopped"))
+    (jv-put! run "ended" (JInt (wall-ms)))
+    (save! a (run-path a root (text run "run_id") ".json") run))
+  run)
 
 (defn latest [(a (dyn Allocator)) (root (slice u8)) (action (slice u8))]
   (-> JVal)
@@ -303,7 +321,7 @@
           (return-from :op (Err "Unknown project action run.")))
         (when (= kind 7)
           (when (= (text run "state") "interrupted")
-            (return-from :op (Err (text run "error"))))
+            (return-from :op (Ok (reap-lost! a root run))))
           (when (active? run)
             (when (not (save! a (run-path a root id ".stop") (jv-object a)))
               (return-from :op (Err "Cannot request stop.")))
@@ -399,7 +417,8 @@
       (when (jv-null? (load chosen))
         (return-from :op (Err "Unknown project action.")))
       (let [previous (latest a root id)]
-        (when (active? previous) (return-from :op (Ok previous))))
+        (when (active? previous) (return-from :op (Ok previous)))
+        (reap-lost! a root previous))
       (let [directory
               (match (cwd a project (load chosen))
                 (Ok [dir] dir)
@@ -506,6 +525,17 @@
       (free-bytes (malloc-allocator) line 1))
     0))
 
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+  (let [(mut out) (StrBuf::new a)]
+    (push-i64! (mut out) n)
+    (finish! (mut out))))
+
+(defn first-line [(s (slice u8))] (-> (slice u8))
+  (let [(mut end) (len s)]
+    (for i (range 0 (len s))
+      (when (and (= (load end) (len s)) (= (get s i) 10)) (set! end i)))
+    (subslice s 0 (load end))))
+
 (defn flush! [(sink (ptr ActionSink))] (-> i64)
   (let [(mut arena) (zeroed scratch/ScratchArena)]
     (scratch/ScratchArena::init (mut arena) (malloc-allocator))
@@ -542,6 +572,22 @@
                                                   ".stop"))
                 (Ok [v] v)
                 (_ false))]
+        ;; The command leads its own process group (a direct child of this
+        ;; supervisor); record it so a later Start can reap it if we vanish.
+        (when (= (jv-int (jv-get (.run self) "process_group")) 0)
+          (match (proc/capture-line a
+                                    "/usr/bin/pgrep"
+                                    ["-P" (int-text a (proc/pid))]
+                                    "")
+            (Some [out]
+                (match (parse-int (trim (first-line out)))
+                  (Some [group]
+                      (jv-put! (.run self)
+                               "process_group"
+                               (JInt (if (> group 0) group -1))))
+                  (None [] (jv-put! (.run self) "process_group" (JInt -1)))))
+            (None [] (jv-put! (.run self) "process_group" (JInt -1))))
+          (save! a (run-path a (.root self) (.id self) ".json") (.run self)))
         (when (not (= (text (.run self) "state") (if stop "stopping" "running")))
           (jv-put! (.run self) "state" (JStr (if stop "stopping" "running")))
           (save! a (run-path a (.root self) (.id self) ".json") (.run self)))

@@ -1,0 +1,264 @@
+(module factory.ui.goal)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use [trim])
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "ssh.tunnel" :as tunnel)
+(import "tui.canvas" :use *)
+(import "tui.widgets" :use *)
+(import "tui.width" :use [text-width])
+(import "factory.client" :use [reply-ok? reply-body reply-error])
+(import "factory.session" :as session)
+(import "factory.ui.model" :use *)
+(import "factory.ui.fmt" :use *)
+(import "factory.ui.store" :use *)
+(import "factory.ui.chat" :use [chat-add-local!])
+(import "factory.ui.network" :as network)
+(import "factory.ui.goal-command" :as command)
+(import "factory.ui.workbench" :as workbench)
+
+;;; The conversation's goal, shown as one line at the top of the
+;;; conversation, and `/goal` to change it. A personal conversation's goal is
+;;; read and changed on disk; a factory agent's goes through its site's API.
+
+(defn conversation? [(d (ptr Dash))] (-> bool)
+  (match (.view d) (ViewPersonal [] true) (ViewChat [] true) (_ false)))
+
+;;; The goal of the conversation on screen, or JNull.
+(defn current [(d (ptr Dash))] (-> JVal)
+  (let [w (field d workbench)]
+    (match (.view d)
+      (ViewPersonal []
+                    (if (> (len (.session-id w)) 0)
+                        (jv-get (.value (field w current)) "goal")
+                        (JNull)))
+      (ViewChat [] (jv-get (.value (field w goal)) "goal"))
+      (_ (JNull)))))
+
+;; ---------------------------------------------------------------------------
+;; A factory agent's goal
+
+(defn job-name [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+  (concat a ["goal:" (.run (.chat d)) "/" (.agent (.chat d))]))
+
+(defn endpoint [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+  (concat a ["/v1/runs/" (.run (.chat d)) "/agents/" (.agent (.chat d)) "/goal"]))
+
+(defn start-post! [(d (ptr Dash)) (body (slice u8))] (-> i64)
+  (let [w (field d workbench)
+        a (allocator (field d io))
+        owner (.active-connection w)]
+    (set! (.goal-job w)
+          (network/start-request (.allocator d)
+                                 7
+                                 (.home w)
+                                 (.hub d)
+                                 (.base-url (.hub d))
+                                 (job-name d a)
+                                 (if (= (cast i64 owner) 0)
+                                     (cast (ptr tunnel/Tunnel) 0)
+                                     (.tunnel owner))
+                                 (endpoint d a)
+                                 body
+                                 owner))
+    0))
+
+;;; Take in a finished request: a fetched goal, or the outcome of a change.
+;;; Results for an agent the person has left are ignored.
+(defn apply! [(d (ptr Dash)) (job (ptr network/Job))] (-> i64)
+  (let [w (field d workbench)
+        a (allocator (field d io))]
+    (when (and (match (.view d) (ViewChat [] true) (_ false))
+               (= (.name job) (job-name d a)))
+      (if (= (.kind job) 7)
+          (if (reply-ok? (.reply job))
+              (set! (.goal-polled w) 0)
+              (toast! d (reply-error a (.reply job)) (ToneError)))
+          (when (reply-ok? (.reply job))
+            (let [ga (snap-spare (field w goal))]
+              (snap-commit! (field w goal) (jv-clone ga (reply-body (.reply job))) (.now d))))))
+    0))
+
+(defn poll! [(d (ptr Dash))] (-> i64)
+  (let [w (field d workbench)
+        job (.goal-job w)
+        a (allocator (field d io))]
+    (when (network/ready? job)
+      (set! (.goal-job w) (cast (ptr network/Job) 0))
+      (apply! d job)
+      (network/close! (.allocator d) job))
+    (when (and (match (.view d) (ViewChat [] true) (_ false))
+               (= (cast i64 (.goal-job w)) 0))
+      (cond (> (len (.goal-outbox w)) 0)
+              (do
+                (when (= (.goal-outbox-scope w) (job-name d a))
+                  (start-post! d (.goal-outbox w)))
+                (own! d (field w goal-outbox) ""))
+            (>= (- (.now d) (.goal-polled w)) 1000)
+              (do
+                (set! (.goal-polled w) (.now d))
+                (set! (.goal-job w)
+                      (network/fetch (.allocator d)
+                                     (.home w)
+                                     (.hub d)
+                                     (job-name d a)
+                                     (endpoint d a)
+                                     (.active-connection w))))
+            :else 0))
+    0))
+
+;;; Forget the remote goal when the chat moves to another agent.
+(defn chat-opened! [(d (ptr Dash))] (-> i64)
+  (let [w (field d workbench)]
+    (snap-reset! (field w goal))
+    (set! (.goal-polled w) 0)
+    (own! d (field w goal-outbox) "")
+    0))
+
+;; ---------------------------------------------------------------------------
+;; `/goal`
+
+(defn status-line [(a (dyn Allocator)) (goal JVal)] (-> (slice u8))
+  (if (jv-null? goal)
+      "No goal is set. /goal OBJECTIVE sets one."
+      (let [status (js goal "status")
+            reason (js goal "reason")]
+        (concat a
+                [(cond (= status "active") "Working toward: "
+                       (= status "reviewing") "Under review: "
+                       (= status "blocked") "Blocked: "
+                       (= status "paused") "Paused: "
+                       :else "Complete: ")
+                 (first-line (js goal "objective"))
+                 (if (> (len reason) 0) (concat a [" — " (first-line reason)]) "")]))))
+
+(defn personal-result! [(d (ptr Dash))
+                        (result (Result JVal (slice u8)))
+                        (done (slice u8))] (-> i64)
+  (let [w (field d workbench)]
+    (match result
+      (Err [why] (toast! d why (ToneError)))
+      (Ok [reply]
+          (do
+            (when (> (ji reply "ref") 0)
+              (chat-add-local! (field d personal) (ji reply "ref") (js reply "text") (.now d))
+              (scroll-to-bottom! (field (field d personal) sv)))
+            (set! (.polled w) 0)
+            (toast! d done (ToneSuccess)))))
+    0))
+
+(defn action-word [(action command/GoalAction)] (-> (slice u8))
+  (match action
+    (command/SetGoal [] "set")
+    (command/PauseGoal [] "pause")
+    (command/ResumeGoal [] "resume")
+    (command/ClearGoal [] "clear")
+    (_ "")))
+
+(defn done-text [(action command/GoalAction)] (-> (slice u8))
+  (match action
+    (command/SetGoal [] "Goal set. The assistant keeps going until a reviewer confirms it.")
+    (command/PauseGoal [] "Goal paused after the current turn.")
+    (command/ResumeGoal [] "Goal resumed.")
+    (command/ClearGoal [] "Goal cleared.")
+    (_ "")))
+
+;;; Carry out a checked `/goal` plan.
+(defn run! [(d (ptr Dash)) (plan command/Plan)] (-> i64)
+  (let [w (field d workbench)
+        a (allocator (field d io))
+        action (.action plan)]
+    (match action
+      (command/ShowGoal [] (toast! d (status-line a (current d)) (ToneMuted)))
+      (command/GoalHelp [] 0)
+      (_ (match (.view d)
+           (ViewPersonal []
+                         (if (and (= (len (.session-id w)) 0)
+                                  (not (match action (command/SetGoal [] true) (_ false))))
+                             (toast! d "This conversation has no goal yet; /goal OBJECTIVE sets one." (ToneWarning))
+                             (personal-result!
+                               d
+                               (match action
+                                 (command/SetGoal []
+                                                  ;; A new conversation starts with its goal.
+                                                  (match (if (> (len (.session-id w)) 0)
+                                                             (Ok [(slice u8) (slice u8)] (.session-id w))
+                                                             (workbench/create-session w a (first-line (.objective plan))))
+                                                    (Err [why] (Err why))
+                                                    (Ok [id]
+                                                        (do
+                                                          (own! d (field w session-id) id)
+                                                          (session/set-goal! a
+                                                                             (.home w)
+                                                                             id
+                                                                             (.objective plan)
+                                                                             (.reviewers plan))))))
+                                 (command/PauseGoal [] (session/pause-goal! a (.home w) (.session-id w)))
+                                 (command/ResumeGoal [] (session/resume-goal! a (.home w) (.session-id w)))
+                                 (_ (session/clear-goal! a (.home w) (.session-id w))))
+                               (done-text action))))
+           (ViewChat []
+                     (let [body (jv-object a)]
+                       (jv-put! body "action" (JStr (action-word action)))
+                       (match action
+                         (command/SetGoal []
+                                          (do
+                                            (jv-put! body "objective" (JStr (.objective plan)))
+                                            (jv-put! body "reviewers" (JStr (.reviewers plan)))
+                                            0))
+                         (_ 0))
+                       (own! d (field w goal-outbox) (jv-encode a body))
+                       (own! d (field w goal-outbox-scope) (job-name d a))
+                       (poll! d)
+                       (toast! d (done-text action) (ToneSuccess))))
+           (_ (toast! d "Open a conversation to give it a goal." (ToneWarning))))))
+    0))
+
+;; ---------------------------------------------------------------------------
+;; The goal line
+
+(defn rows [(d (ptr Dash))] (-> i64)
+  (if (and (conversation? d) (not (jv-null? (current d)))) 1 0))
+
+(defn draw-strip! [(d (ptr Dash)) (c (ptr Canvas)) (a (dyn Allocator)) (r Rect)] (-> i64)
+  (let [goal (current d)
+        theme (.theme d)]
+    (when (and (not (jv-null? goal)) (> (.w r) 0))
+      (let [status (js goal "status")
+            style (cond (= status "active") (.accent theme)
+                        (= status "reviewing") (.info theme)
+                        (= status "blocked") (.warning theme)
+                        (= status "paused") (.muted theme)
+                        :else (.success theme))
+            label (cond (= status "active") "◎ goal"
+                        (= status "reviewing") "◎ reviewing"
+                        (= status "blocked") "◎ blocked"
+                        (= status "paused") "◎ paused"
+                        :else "✓ goal complete")
+            hint (cond (= status "active") "/goal pause"
+                       (= status "reviewing") "a reviewer is judging the claim"
+                       (= status "blocked") "reply to resume"
+                       (= status "paused") "/goal resume"
+                       :else "")
+            reason (js goal "reason")
+            text (concat a
+                         [(first-line (js goal "objective"))
+                          (if (> (len reason) 0) (concat a [" — " (first-line reason)]) "")])
+            hint-w (if (> (len hint) 0) (+ (text-width hint) 2) 0)
+            label-w (+ (text-width label) 1)]
+        (fill! c r 32 (style-default))
+        (put-text! c r (.x r) (.y r) label (bold style))
+        (put-text-ellipsis! c
+                            (rect (+ (.x r) label-w)
+                                  (.y r)
+                                  (let [left (- (- (.w r) label-w) hint-w)] (if (> left 0) left 0))
+                                  1)
+                            (+ (.x r) label-w)
+                            (.y r)
+                            text
+                            (.text theme))
+        (when (and (> hint-w 0) (> (.w r) (+ label-w hint-w 8)))
+          (put-text! c r (- (rect-right r) (- hint-w 2)) (.y r) hint (.subtle theme))
+          0)))
+    0))

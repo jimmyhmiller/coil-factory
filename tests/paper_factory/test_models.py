@@ -8,11 +8,42 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from paper_factory import probe_tasks
-from paper_factory.controller import Controller, atomic_json, chosen_free_model, validate_config
+from paper_factory.common import atomic_json, free_pause
 from paper_factory.models import CHECK_RESEARCH, Registry, parse_catalogue, research_errors
-from test_controller import FakeAPI
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+class FakeAPI:
+    """Native transport double."""
+    def __init__(self, home):
+        self.home = home
+        self.runs = {}
+        self.creates = 0
+        self.posts = []
+
+    def reconcile(self, tag):
+        for run_id, run in self.runs.items():
+            if run["tag"] == tag:
+                return run_id
+
+    def request(self, method, path, body=None):
+        if path == "/v1/site":
+            return {"name": "test"}
+        if path == "/v1/runs":
+            self.creates += 1
+            run_id = "papers-" + str(self.creates)
+            self.posts.append(body)
+            run = {"id": run_id, "status": "running", "alive": True,
+                   "tag": body["brief"].splitlines()[0], "current": "probe",
+                   "stations": [{"name": "probe", "status": "running"}]}
+            self.runs[run_id] = run
+            (self.home / "runs" / run_id / "workspace").mkdir(parents=True, exist_ok=True)
+            return run
+        run = self.runs[path.split("/")[3]]
+        if path.endswith("/cancel"):
+            run.update(status="cancelled", alive=False)
+        return run
 
 
 def entry(name, cost=0, context=1_000_000, tools=True):
@@ -50,7 +81,7 @@ class RegistryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.config = {"state_dir": str(self.root / "state"), "output_dir": str(self.root / "out"),
-                       "free_model": "auto", "paid_model": "gpt-5.5",
+                       "flow_state": str(self.root / "flow/state.json"),
                        "models": {**SETTINGS, "site_home": str(self.root / "models-site"), "opencode_home": str(self.root / "oc"),
                                   "denied": {"opencode/denied-one": "out by decision"}}}
         self.api = ModelsAPI(Path(self.config["models"]["site_home"]))
@@ -71,6 +102,35 @@ class RegistryTests(unittest.TestCase):
         registry = self.registry(self.time + dt.timedelta(seconds=seconds))
         registry.tick()
         return registry
+
+    def test_lost_worker_retries_without_penalizing_the_model(self):
+        first = self.tick()
+        active = first.state["active"]
+        model = active["model"]
+        self.assertEqual(self.api.posts[-1]["recovery"], "controller")
+        self.api.runs[active["run_id"]].update(status="lost", alive=False)
+        after = self.tick(1)
+        self.assertEqual(after.state["active"]["status"], "retrying")
+        self.assertNotIn("probe", after.record(model))
+        self.tick(30)
+        self.assertEqual(self.api.creates, 1)
+        retried = self.tick(62)
+        self.assertEqual(self.api.creates, 2)
+        self.assertEqual(retried.state["active"]["model"], model)
+        self.assertNotIn("probe", retried.record(model))
+
+    def test_withdrawn_model_is_not_retried_after_worker_loss(self):
+        first = self.tick()
+        active = first.state["active"]
+        model = active["model"]
+        self.api.runs[active["run_id"]].update(status="lost", alive=False)
+        self.tick(1)
+        changed = self.registry(self.time + dt.timedelta(seconds=2))
+        changed.record(model)["listed"] = False
+        changed.save()
+        after = self.tick(62)
+        self.assertNotIn("probe", after.record(model))
+        self.assertNotEqual(after.state["active"]["model"], model)
 
     def run_for(self, model):
         run_id = max((r for r in self.api.runs if self.api.runs[r]["body"]["brief"].split("\n")[0].split("/")[2:4] == model.split("/")),
@@ -187,7 +247,6 @@ class RegistryTests(unittest.TestCase):
         self.registry().import_research(path)
         self.tick(2)
         self.assertEqual(self.registry().state["ranking"], ["opencode/third", "opencode/smart", "opencode/quick"])
-        self.assertEqual(chosen_free_model(self.config, self.time.timestamp() + 2), ("opencode/third", None))
         page = (Path(self.config["output_dir"]) / "models.html").read_text()
         self.assertIn("#1 · in use", page)
         self.assertIn("denied: out by decision", page)
@@ -211,12 +270,13 @@ class RegistryTests(unittest.TestCase):
         model = self.registry().state["active"]["model"]
         self.solve(model)
         self.assertIn(model, self.tick(1).state["ranking"])
-        atomic_json(Path(self.config["state_dir"]) / "state.json", {"version": 1, "seeds": [], "jobs": {"2026-10-09": {
-            "date": "2026-10-09", "attempts": [{"tier": "free", "model": model, "finished": self.time.timestamp(),
-                                                 "failure": "No agent/tool/station progress for 300s"}]}}})
+        atomic_json(Path(self.config["flow_state"]), {"version": 1, "flow": "papers", "pauses": [], "runs": [
+            {"id": "2026-10-09", "steps": [{"name": "build", "attempts": [
+                {"source": "free", "model": model, "outcome": "stalled", "finished": int(self.time.timestamp() * 1000),
+                 "failure": "no agent, tool, gate or station progress for 15 minutes"}]}]}]})
         state = self.tick(2).state
         self.assertNotIn(model, state["ranking"])
-        self.assertTrue(state["out"][model].startswith("failed in a paper run: 2026-10-09"))
+        self.assertTrue(state["out"][model].startswith("failed in a paper run: 2026-10-09 build: stalled"))
         # Three days later it may compete again.
         self.assertNotIn(model, self.registry(self.time + dt.timedelta(days=4)).incidents())
 
@@ -274,80 +334,62 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(parse_catalogue(text), {"opencode/a": {"name": "A", "cost": {"input": 0}}, "opencode/b-free": {"name": "B"}})
 
 
-class ControllerUsesRankingTests(unittest.TestCase):
+class FlowStateTests(unittest.TestCase):
+    """The paper flow's engine records every attempt and every provider
+    refusal in its state.json; the registry reads both from there."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        recipe = self.root / "papers.md"
-        recipe.write_text("---\nharness: opencode\n---\n## Station: judge\nharness: codex\nmodel: gpt-5.5\n")
-        self.config = {"state_dir": str(self.root / "state"), "site_home": str(self.root / "site"),
-                       "output_dir": str(self.root / "output"), "recipe": str(recipe),
-                       "port": 7799, "timezone": "America/Indiana/Indianapolis", "start_time": "09:00",
-                       "archive_url": "https://jimmyhmiller.com/readings", "enabled": True,
-                       "free_model": "auto", "paid_model": "gpt-5.5", "paid_attempts": 2,
-                       "free_idle_seconds": 300, "paid_idle_seconds": 900, "gate_idle_seconds": 1800,
-                       "free_max_seconds": 5400, "paid_max_seconds": 10800}
-        self.config["models"] = {**SETTINGS, "site_home": str(self.root / "ms"), "opencode_home": str(self.root / "oc"),
-                                 "denied": {}}
-        self.api = FakeAPI(Path(self.config["site_home"]))
         self.time = dt.datetime(2026, 10, 8, 13, 0, tzinfo=dt.timezone.utc)
+        self.flow_state = self.root / "flow/state.json"
+        self.config = {"state_dir": str(self.root / "state"), "output_dir": str(self.root / "out"),
+                       "flow_state": str(self.flow_state),
+                       "models": {**SETTINGS, "site_home": str(self.root / "ms"), "opencode_home": str(self.root / "oc"),
+                                  "denied": {}}}
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def ranking(self, ranking, age=0):
-        atomic_json(Path(self.config["state_dir"]) / "models.json",
-                    {"version": 1, "ranked": self.time.timestamp() - age, "ranking": ranking, "out": {}, "active": None,
-                     "models": {m: {"name": m.title()} for m in ranking}})
+    def ms(self, seconds_ago):
+        return int((self.time.timestamp() - seconds_ago) * 1000)
 
-    def tick(self):
-        Controller(self.config, api=self.api, now=self.time, coin=lambda: 1).tick()
-        return Controller(self.config, api=self.api, now=self.time).state["jobs"]["2026-10-08"]
+    def attempt(self, source, model, outcome, seconds_ago=60):
+        return {"number": 1, "source": source, "model": model, "outcome": outcome,
+                "failure": "no progress for 15 minutes", "finished": self.ms(seconds_ago)}
 
-    def test_free_attempt_uses_the_top_ranked_model(self):
-        validate_config(self.config)
-        self.ranking(["opencode/step-5", "opencode/mimo"])
-        job = self.tick()
-        self.assertEqual(job["attempts"][0]["tier"], "free")
-        self.assertEqual(job["attempts"][0]["model"], "opencode/step-5")
-        self.assertIn("model: opencode/step-5\n", self.api.posts[0]["factory_text"])
-        self.assertIn("Free model now: Opencode/Step-5", (Path(self.config["output_dir"]) / "index.html").read_text())
+    def state(self, attempts, pauses=()):
+        atomic_json(self.flow_state, {"version": 1, "flow": "papers", "pauses": list(pauses),
+                                      "runs": [{"id": "2026-10-08", "steps": [{"name": "build", "attempts": attempts}]}]})
 
-    def test_no_qualifying_free_model_starts_paid_and_says_why(self):
-        self.ranking([])
-        job = self.tick()
-        self.assertEqual((job["attempts"][0]["tier"], job["attempts"][0]["model"]), ("paid", "gpt-5.5"))
-        self.assertIn("No free attempt: no free model currently qualifies; starting on the paid model",
-                      [e["message"] for e in job["events"]])
+    def registry(self):
+        return Registry(self.config, api=FakeAPI(self.root / "ms"), now=self.time, opencode=FakeOpenCode(), seed=lambda: 1)
 
-    def test_a_refused_free_attempt_pauses_free_models_and_is_not_an_incident(self):
-        self.ranking(["opencode/step-5"])
-        job = self.tick()
-        journal = Path(self.config["site_home"]) / "runs/papers-1/events.jsonl"
-        journal.write_text(json.dumps({"t": int(self.time.timestamp() * 1000) + 1000, "kind": "agent.retry", "agent": "select",
-                                       "attempt": 1, "status": 0, "delay_ms": 7200000, "action": "free_tier_limit",
-                                       "message": "Free usage exceeded, subscribe to Go"}) + "\n")
-        self.api.runs["papers-1"].update(status="failed", alive=False, reason="the provider refused")
-        job = self.tick()
-        job = self.tick()
-        self.assertEqual(job["attempts"][-1]["tier"], "paid")
-        pause = Controller(self.config, api=self.api, now=self.time).state["free_pause"]
-        self.assertEqual(pause["until"], self.time.timestamp() + 7201)
-        model, why = chosen_free_model(self.config, self.time.timestamp() + 60)
-        self.assertIsNone(model)
-        self.assertTrue(why.startswith("Free models are paused until 2026-10-08 15:00 UTC: the provider refused (free_tier_limit)"))
-        self.ranking(["opencode/step-5"], age=-7300)  # A fresh ranking once the pause is over.
-        self.assertEqual(chosen_free_model(self.config, self.time.timestamp() + 7300), ("opencode/step-5", None))
-        registry = Registry(self.config, api=self.api, now=self.time, opencode=None, seed=lambda: 1)
-        self.assertEqual(registry.incidents(), {})
+    def test_a_free_attempt_that_went_badly_is_an_incident_for_its_model(self):
+        self.state([self.attempt("free", "opencode/step-5", "stalled"),
+                    self.attempt("free", "opencode/mimo", "rejected"),
+                    self.attempt("free", "opencode/ok", "passed"),
+                    self.attempt("free", "opencode/quota", "refused"),
+                    self.attempt("free", "opencode/stopped", "cancelled"),
+                    self.attempt("paid", "gpt-5.5", "stalled"),
+                    self.attempt("free", "opencode/old", "stalled", seconds_ago=SETTINGS["incident_seconds"] + 10)])
+        incidents = self.registry().incidents()
+        self.assertEqual(sorted(incidents), ["opencode/mimo", "opencode/step-5"])
+        self.assertIn("2026-10-08 build: stalled", incidents["opencode/step-5"][0])
 
-    def test_stale_ranking_is_not_trusted(self):
-        self.ranking(["opencode/step-5"], age=7201)
-        self.assertEqual(self.tick()["attempts"][0]["tier"], "paid")
+    def test_no_flow_state_means_no_incidents(self):
+        self.assertEqual(self.registry().incidents(), {})
 
-    def test_auto_requires_the_registry_configuration(self):
-        with self.assertRaises(ValueError):
-            validate_config({**self.config, "models": None})
+    def test_a_refusal_the_flow_met_pauses_free_models(self):
+        until = self.ms(-7200)
+        self.state([], pauses=[{"source": "free", "model": "opencode/step-5", "action": "free_tier_limit",
+                                "message": "Free usage exceeded", "until": until, "seen": self.ms(0)},
+                               {"source": "paid", "model": "gpt-5.5", "action": "x", "message": "",
+                                "until": self.ms(-99999), "seen": self.ms(0)}])
+        pause = free_pause(self.config["state_dir"], self.time.timestamp(), self.config["flow_state"])
+        self.assertEqual(pause["action"], "free_tier_limit")
+        self.assertEqual(pause["until"], until / 1000)
+        self.assertIsNone(free_pause(self.config["state_dir"], self.time.timestamp() + 7201, self.config["flow_state"]))
 
 
 class ProbeTaskTests(unittest.TestCase):

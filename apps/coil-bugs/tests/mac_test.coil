@@ -7,7 +7,7 @@
 (import "coilbugs.mac" :use *)
 (import "coilbugs.model" :use *)
 (import "coilbugs.pad" :use *)
-(import "coilbugs.text" :use *)
+(import "factory.text" :use *)
 (import "coilbugs.test-support" :use *)
 
 (defstruct FakeGate
@@ -156,3 +156,18 @@
         (Ok [_] (assert false))
         (Err [why] (assert (contains? why "does not write")))))
     (assert-eq (len (.written pad)) 0)))
+
+(deftest changed-and-empty-source-is-published-without-waiting-for-tomorrow
+  (let [a (malloc-allocator)
+        config (setup a "changed-source")
+        path (path-join a (.notebook-dir config) "coil-bugs.jsonl")
+        (mut gate) (fake-gate a)
+        (mut pad) (FakePad :written (ArrayList::new [Written] a))]
+    (beat a config (mut gate) (mut pad) NOON)
+    (write! a path (join a [JOURNAL "{\"op\":\"remove\",\"id\":\"b\"}\n"]))
+    (assert (= (.snapshot (beat a config (mut gate) (mut pad) (+ NOON 1000))) "s2"))
+    (assert-eq (len (.cells (get (.snapshots gate) 1))) 1)
+    (write! a path "")
+    (assert (= (.snapshot (beat a config (mut gate) (mut pad) (+ NOON 2000))) "s3"))
+    (assert-eq (len (.cells (get (.snapshots gate) 2))) 0)
+    (assert (= (.snapshot (beat a config (mut gate) (mut pad) (+ NOON 3000))) ""))))

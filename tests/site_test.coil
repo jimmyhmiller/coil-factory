@@ -3,6 +3,10 @@
 (import "coil.arraylist" :use *)
 (import "coil.slice" :use *)
 (import "coil.str" :use *)
+(import "coil.scratch" :as scratch)
+(import "durable.lock" :as lock)
+(import "factory.events" :use *)
+(import "factory.text" :use [contains?])
 (import "durable.atomic" :as atomic)
 (import "factory.site" :as site)
 (import "factory.config" :use *)
@@ -70,3 +74,94 @@
     (let [alive (alive-count s)]
       (release! a s)
       (assert-eq alive 2))))
+
+;;; Real journal + subprocess tests: each supervision pass folds persisted state.
+(defn running-entry! [(s (ptr site/Site)) (id (slice u8)) (recovery (slice u8))]
+  (-> (ptr site/RunEntry))
+  (let [a (malloc-allocator)
+        entry (site/entry-new a id)
+        dir (run-dir a (.home s) id)]
+    (match (atomic/ensure-dir! a dir 448) (Ok [_] 0) (_ (assert false)))
+    (let [record (ev a "run.created")]
+      (ev-str! record "recovery" recovery)
+      (assert (site/append! s id record)))
+    (assert (site/append! s id (ev a "run.started")))
+    (push! (mut (.runs s)) entry)
+    (site/entry-refresh! s entry)
+    entry))
+
+(deftest interrupted-ordinary-run-recovers-after-durable-backoff
+  (let [a (malloc-allocator)
+        s (queued-site a (fresh-home a "auto-recovery") 1 0)
+        entry (running-entry! s "interrupted" "resume")]
+    (site/supervise! s)
+    (site/entry-refresh! s entry)
+    (assert (= (.status (.state entry)) "queued"))
+    (assert-eq (.recoveries (.state entry)) 1)
+    (assert (> (.recover-after (.state entry)) 0))
+    ;; A fresh daemon reconstructs the same deadline from the journal.
+    (let [reopened (site/site-open a (.home s) (.config s) "" (.executable s))
+          adopted (site/find-entry reopened "interrupted")]
+      (assert-eq (.recover-after (.state adopted)) (.recover-after (.state entry)))
+      (site/supervise! reopened)
+      (assert-eq (alive-count reopened) 0)
+      (sleep-ms 1100)
+      (site/supervise! reopened)
+      (let [alive (alive-count reopened)]
+        (release! a reopened)
+        (assert-eq alive 1)))))
+
+(deftest managed-run-returns-to-controller-without-replaying-its-brief
+  (let [a (malloc-allocator)
+        s (queued-site a (fresh-home a "managed-recovery") 1 0)
+        entry (running-entry! s "managed" "controller")]
+    (site/supervise! s)
+    (site/supervise! s)
+    (assert (= (.status (.state entry)) "lost"))
+    (assert (contains? (.reason (.state entry)) "revalidate"))
+    ;; An undelivered message must not bypass controller source validation.
+    (let [message (ev-agent a "message.sent" "build")]
+      (ev-str! message "text" "continue")
+      (assert (site/append! s "managed" message)))
+    (site/supervise! s)
+    (assert-eq (alive-count s) 0)))
+
+(deftest operator-pauses-and-terminal-results-are-not-resurrected
+  (let [a (malloc-allocator)
+        s (queued-site a (fresh-home a "preserve-controls") 0 0)
+        paused (running-entry! s "paused" "resume")
+        cancelled (running-entry! s "cancelled" "resume")]
+    (assert (site/append! s "paused" (ev-str! (ev a "control") "action" "pause")))
+    (assert (site/append! s "cancelled" (ev-str! (ev a "run.finished") "status" "cancelled")))
+    (site/supervise! s)
+    (site/supervise! s)
+    (assert (= (.status (.state paused)) "paused"))
+    (assert (= (.status (.state cancelled)) "cancelled"))
+    (assert-eq (alive-count s) 0)))
+
+(deftest a-reused-pid-with-no-worker-lock-is-not-adopted
+  (let [a (malloc-allocator)
+        s (queued-site a (fresh-home a "reused-pid") 0 0)
+        entry (running-entry! s "reused" "resume")]
+    (match (lock/pid-write! a (run-file a (.home s) "reused" "pid") (proc/pid))
+      (Ok [_] 0) (_ (assert false)))
+    (assert (not (site/entry-alive? s entry)))
+    (site/supervise! s)
+    (site/entry-refresh! s entry)
+    (assert (= (.status (.state entry)) "queued"))))
+
+(deftest idle-supervision-does-not-allocate-into-the-sites-lifetime-arena
+  (let [a (malloc-allocator)
+        home (fresh-home a "poll-memory")
+        (mut arena) (zeroed scratch/ScratchArena)]
+    (scratch/ScratchArena::init (mut arena) a)
+    (let [lifetime (allocator (mut arena))
+          (mut config) (zeroed SiteConfig)
+          s (site/site-open lifetime home (load config) "" "/bin/false")
+          entry (running-entry! s "finished" "resume")]
+      (assert (site/append! s "finished" (ev-str! (ev a "run.finished") "status" "succeeded")))
+      (site/supervise! s)
+      (let [before (total (mut arena))]
+        (for i (range 0 100) (site/supervise! s))
+        (assert-eq (total (mut arena)) before)))
+    (close! (mut arena))))

@@ -142,7 +142,7 @@ def service_unit(target):
             f"WorkingDirectory={str(target).replace('%', '%%')}\nEnvironment={quote('FACTORY_HOME=' + str(target))}\n"
             f"Environment={quote('PATH=' + path)}\nExecStart={quote(target / 'bin/factory')} daemon\n"
             # Workers survive service restarts and are adopted from their PID/journal.
-            "KillMode=process\nRestart=on-failure\nRestartSec=2\nUMask=0077\nLimitNOFILE=65536\n"
+            "KillMode=process\nOOMPolicy=continue\nRestart=always\nRestartSec=2\nUMask=0077\nLimitNOFILE=65536\n"
             "TasksMax=infinity\n\n[Install]\nWantedBy=default.target\n")
 
 

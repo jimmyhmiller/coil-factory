@@ -1,0 +1,152 @@
+(module factory.ui.goal-command)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use [trim starts-with])
+(import "factory.ui.fmt" :use [concat])
+(import "factory.ui.sidebar-command" :use [Suggestion words space?])
+(import "tui.canvas" :use *)
+(import "tui.widgets" :use *)
+(import "tui.palette" :use [Palette])
+
+;;; `/goal`: set the conversation's goal (`/goal [--reviewers NAMES]
+;;; OBJECTIVE`), `/goal pause`, `/goal resume`, `/goal clear`, `/goal` alone
+;;; to see it, `/goal --help`.
+
+(defsum GoalAction (ShowGoal) (SetGoal) (PauseGoal) (ResumeGoal) (ClearGoal) (GoalHelp))
+
+(defstruct Plan
+  [(action GoalAction)
+   (objective (slice u8))
+   (reviewers (slice u8))
+   (error (slice u8))])
+
+(defn active? [(s (slice u8))] (-> bool)
+  (let [s (trim s)]
+    (or (= s "goal") (starts-with s "goal ") (starts-with s "goal\t"))))
+
+(defn plan [(action GoalAction)] (-> Plan)
+  (Plan :action action :objective "" :reviewers "" :error ""))
+
+(defn refused [(why (slice u8))] (-> Plan)
+  (Plan :action (ShowGoal) :objective "" :reviewers "" :error why))
+
+;;; The text after the first `n` words of `s`, as typed.
+(defn after-words [(s (slice u8)) (n i64)] (-> (slice u8))
+  (let [(mut i) 0
+        (mut left) n]
+    (loop (when (or (>= (load i) (len s)) (= (load left) 0)) (break))
+      (loop (when (or (>= (load i) (len s)) (not (space? (get s (load i))))) (break))
+        (set! i (+ (load i) 1)))
+      (loop (when (or (>= (load i) (len s)) (space? (get s (load i)))) (break))
+        (set! i (+ (load i) 1)))
+      (set! left (- (load left) 1)))
+    (trim (subslice s (load i) (len s)))))
+
+(defn parse [(a (dyn Allocator)) (s (slice u8))] (-> Plan)
+  (block :parse
+    (let [tokens (words a s)]
+      (when (or (= (len tokens) 0) (not (= (get tokens 0) "goal")))
+        (return-from :parse (refused "Use /goal OBJECTIVE, or /goal pause|resume|clear.")))
+      (when (= (len tokens) 1) (return-from :parse (plan (ShowGoal))))
+      (let [first (get tokens 1)
+            alone (= (len tokens) 2)]
+        (cond (= first "--help")
+                (if alone (plan (GoalHelp)) (refused "Use --help on its own."))
+              ;; With more words after them, these start an objective.
+              (and alone (= first "pause")) (plan (PauseGoal))
+              (and alone (= first "resume")) (plan (ResumeGoal))
+              (and alone (= first "clear")) (plan (ClearGoal))
+              (= first "--reviewers")
+                (cond (< (len tokens) 3) (refused "Name the reviewers after --reviewers.")
+                      (< (len tokens) 4) (refused "Write the objective after the reviewers.")
+                      (= (get tokens 2) "none")
+                        (refused "A goal is only completed by a reviewer; \"none\" is not allowed.")
+                      :else
+                        (Plan
+                          :action (SetGoal)
+                          :objective (after-words s 3)
+                          :reviewers (get tokens 2)
+                          :error ""))
+              (starts-with first "--")
+                (refused (concat a ["Unknown option “" first "”. Use --reviewers or --help."]))
+              :else
+                (Plan :action (SetGoal) :objective (after-words s 1) :reviewers "" :error ""))))))
+
+(defn suggestions [(a (dyn Allocator)) (query (slice u8))] (-> (ArrayList Suggestion))
+  (let [tokens (words a query)
+        (mut out) (ArrayList::new [Suggestion] a)
+        trailing (and (> (len query) 0) (space? (get query (- (len query) 1))))
+        partial (cond (and (= (len tokens) 1) trailing) ""
+                      (and (= (len tokens) 2) (not trailing)) (get tokens 1)
+                      :else "-")]
+    (when (not (= partial "-"))
+      (for word (iter ["pause" "resume" "clear" "--reviewers" "--help"])
+        (when (starts-with word partial)
+          (push! (mut out)
+                 (Suggestion
+                   :value (concat a ["goal " word " "])
+                   :label word
+                   :detail
+                     (cond (= word "pause") "Stop continuing after this turn"
+                           (= word "resume") "Pick a paused or blocked goal back up"
+                           (= word "clear") "Forget the goal"
+                           (= word "--reviewers") "Who judges it: --reviewers NAMES OBJECTIVE"
+                           :else "Show usage"))))
+        0))
+    (load out)))
+
+(defn draw! [(p (ptr Palette))
+             (c (ptr Canvas))
+             (a (dyn Allocator))
+             (bounds Rect)
+             (theme Theme)
+             (summary (slice u8))] (-> i64)
+  (let [r (rect-center bounds 86 18)
+        (mut opts) (panel-opts theme "Goal" true)
+        query (input-text (field p input))
+        items (suggestions a (subslice query 0 (.cursor (.input p))))
+        help (= (trim query) "goal --help")
+        (mut labels) (ArrayList::new [(slice u8)] a)]
+    (set! (.footer opts) "Tab completes · Enter applies · Esc closes")
+    (fill! c r 32 (style-default))
+    (let [inner (draw-box! c r opts)]
+      (draw-input! c
+                   (rect (.x inner) (.y inner) (.w inner) 1)
+                   (field p input)
+                   (.text theme)
+                   "goal"
+                   (.muted theme)
+                   true)
+      (put-text-ellipsis! c inner (.x inner) (+ (.y inner) 2) summary (.muted theme))
+      (if (or help (= (len items) 0))
+          (do
+            (push! (mut labels) "/goal OBJECTIVE              work until a reviewer confirms it")
+            (push! (mut labels) "/goal --reviewers NAMES OBJECTIVE")
+            (push! (mut labels) "/goal pause | resume | clear")
+            (push! (mut labels) "")
+            (push! (mut labels) "The assistant keeps taking turns while the goal is active.")
+            (push! (mut labels) "Only a reviewer's verdict completes it (site.json goal_reviewers,")
+            (push! (mut labels) "else the bundled `goal` reviewer). Esc stops it; turns that change")
+            (push! (mut labels) "nothing pause it. A blocked goal resumes with your next message.")
+            (for i (range 0 (len labels))
+              (put-text-ellipsis! c
+                                  inner
+                                  (.x inner)
+                                  (+ (+ (.y inner) 4) i)
+                                  (get labels i)
+                                  (.text theme))))
+          (do
+            (for item (iter items)
+              (push! (mut labels)
+                     (concat a
+                             [(.label item)
+                              (subslice "              " 0 (- 14 (len (.label item))))
+                              (.detail item)])))
+            (draw-list! c
+                        (rect-drop-top inner 4)
+                        (field p list)
+                        (slice labels)
+                        theme
+                        true))))
+    0))

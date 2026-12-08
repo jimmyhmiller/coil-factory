@@ -3,11 +3,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import consolidate_factory as migration
-from paper_factory import install_linux
 
 
 class ConsolidationTests(unittest.TestCase):
@@ -42,6 +40,8 @@ class ConsolidationTests(unittest.TestCase):
     def test_service_keeps_workers_alive_on_restart_and_has_no_systemd_task_ceiling(self):
         text = migration.service_unit(Path("/home/example/.factory"))
         self.assertIn("KillMode=process", text)
+        self.assertIn("Restart=always", text)
+        self.assertIn("OOMPolicy=continue", text)
         self.assertIn("TasksMax=infinity", text)
         self.assertIn("WorkingDirectory=/home/example/.factory\n", text)
         old = Path("/home/example/legacy")
@@ -51,33 +51,6 @@ class ConsolidationTests(unittest.TestCase):
         self.assertNotIn("paper-models-site", updated)
         self.assertIn("After=factory.service", updated)
         self.assertIn("FACTORY_HOME=/home/example/.factory", updated)
-
-    def test_paper_installer_reuses_shared_service_without_overwriting_its_config(self):
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            site = home / ".factory"
-            (site / "bin").mkdir(parents=True)
-            binary = site / "bin/factory"
-            binary.write_bytes(b"shared factory")
-            settings = {"port": 7788, "max_runs": 0, "name": "shared"}
-            (site / "site.json").write_text(json.dumps(settings))
-            root = home / "paper"
-            argv = ["install", "--root", str(root), "--site-home", str(site),
-                    "--binary", str(binary), "--output", str(home / "output")]
-            with patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"), \
-                 patch.object(Path, "home", return_value=home), \
-                 patch.object(install_linux.shutil, "which", return_value="/bin/tool"), \
-                 patch.object(install_linux.subprocess, "run"):
-                install_linux.main()
-            config = json.loads((root / "config.json").read_text())
-            self.assertEqual(Path(config["site_home"]), site.resolve())
-            self.assertEqual(Path(config["models"]["site_home"]), site.resolve())
-            self.assertEqual(config["port"], 7788)
-            self.assertEqual(json.loads((site / "site.json").read_text()), settings)
-            units = home / ".config/systemd/user"
-            self.assertFalse((units / "paper-factory-site.service").exists())
-            self.assertFalse((units / "paper-models-site.service").exists())
-            self.assertIn("Wants=factory.service", (units / "paper-models.service").read_text())
 
 
 if __name__ == "__main__":

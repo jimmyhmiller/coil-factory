@@ -1,0 +1,516 @@
+(module factory.goals)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "agent.tool" :use *)
+(import "durable.atomic" :as disk)
+(import "durable.lock" :as lock)
+(import "durable.ids" :as ids)
+(import "factory.events" :use [wall-ms])
+(import "factory.sidebar" :use [scope?])
+
+;;; A goal is an objective a conversation keeps working toward across turns.
+;;; When a turn ends and the goal is still active, the factory starts the
+;;; next turn itself (`factory.goal-loop`), whatever harness runs the agent.
+;;; Each conversation or station has at most one goal, kept beside its
+;;; context board in `<root>/goals/<agent>.json`.
+;;;
+;;; The person sets one with `/goal`, or the agent does with `goal_set`. The
+;;; agent's word never completes a goal: `goal_done` asks for a review, and
+;;; only a reviewer's ok verdict marks the goal complete. There is no budget;
+;;; the person stops a goal (`/goal pause`, Esc), and the factory pauses one
+;;; that makes no progress.
+;;;
+;;; Statuses: active (keep working), reviewing (the agent claims it is
+;;; achieved; reviewers judge once the turn ends), blocked (the agent cannot
+;;; go on without the person; their next message resumes it), paused (by the
+;;; person, or by the factory with a `reason`; `/goal resume` resumes it),
+;;; complete (a reviewer approved).
+
+(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+  (let [(mut s) (StrBuf::new a)]
+    (for part (iter parts) (push-str! (mut s) part))
+    (finish! (mut s))))
+
+(defn text [(v JVal) (key (slice u8))] (-> (slice u8))
+  (jv-string-or (jv-get v key) ""))
+
+(defn dir [(a (dyn Allocator)) (root (slice u8))] (-> (slice u8))
+  (cat a [root "/goals"]))
+
+(defn file [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (suffix (slice u8))]
+  (-> (slice u8))
+  (cat a [root "/goals/" agent suffix]))
+
+(const OBJECTIVE-LIMIT 16000)
+
+(const EVIDENCE-LIMIT 16000)
+
+;;; Continuations in a row that changed nothing before the factory pauses a
+;;; goal for the person.
+(const STALL-LIMIT 3)
+
+;;; Whether the factory keeps starting turns for a goal in this status.
+(defn live? [(status (slice u8))] (-> bool)
+  (or (= status "active") (= status "reviewing")))
+
+;; ---------------------------------------------------------------------------
+;; Storage
+
+(defn read [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (if (or (= (len root) 0) (not (scope? agent)))
+      (Err "Invalid goal scope.")
+      (match (disk/read-file-if-exists a (file a root agent ".json"))
+        (Ok [found]
+            (match found
+              (None [] (Ok (JNull)))
+              (Some [data]
+                    (match (jv-parse a data)
+                      (Some [v] (Ok v))
+                      (_ (Err "The saved goal is not valid JSON."))))))
+        (_ (Err "Cannot read the saved goal.")))))
+
+;;; The goal to show, or JNull.
+(defn view [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))] (-> JVal)
+  (match (read a root agent)
+    (Ok [doc] doc)
+    (Err [_] (JNull))))
+
+;;; What happens to the goal under its lock. `id` names the goal a change
+;;; was decided about ("" for whichever goal is current), so a goal replaced
+;;; in the meantime is left alone.
+(defsum Change
+  (SetGoal [(objective (slice u8)) (by (slice u8)) (reviewers (slice u8))])
+  (Claim [(evidence (slice u8))])
+  (Block [(reason (slice u8))])
+  (Pause [(id (slice u8)) (reason (slice u8))])
+  (Resume [(id (slice u8))])
+  (Judged [(id (slice u8)) (approved bool) (notes (slice u8))])
+  (Turned [(id (slice u8)) (progressed bool) (base (slice u8))]))
+
+(defn same-goal? [(doc JVal) (id (slice u8))] (-> bool)
+  (and (not (jv-null? doc)) (or (= (len id) 0) (= (text doc "id") id))))
+
+(defn moved [(a (dyn Allocator))
+             (old JVal)
+             (status (slice u8))
+             (reason (slice u8))] (-> JVal)
+  (let [doc (jv-clone a old)]
+    (jv-put! doc "status" (JStr status))
+    (jv-put! doc "reason" (JStr reason))
+    (jv-put! doc "updated" (JInt (wall-ms)))
+    doc))
+
+(defn apply-change [(a (dyn Allocator)) (old JVal) (change Change)]
+  (-> (Result JVal (slice u8)))
+  (match change
+    (SetGoal [objective by reviewers]
+             (let [doc (jv-object a)
+                   now (wall-ms)
+                   nonce (match (ids/random-hex a 8)
+                           (Ok [hex] hex)
+                           (Err [_] ""))]
+               (if (= (len nonce) 0)
+                   (Err "Cannot make a goal id.")
+                   (do
+                     (jv-put! doc "version" (JInt 1))
+                     (jv-put! doc "id" (JStr (cat a ["g-" nonce])))
+                     (jv-put! doc "objective" (JStr (trim objective)))
+                     (jv-put! doc "status" (JStr "active"))
+                     (jv-put! doc "set_by" (JStr by))
+                     (jv-put! doc "reviewers" (JStr (trim reviewers)))
+                     (jv-put! doc "set" (JInt now))
+                     (jv-put! doc "updated" (JInt now))
+                     (jv-put! doc "reason" (JStr ""))
+                     (jv-put! doc "evidence" (JStr ""))
+                     (jv-put! doc "feedback" (JStr ""))
+                     (jv-put! doc "notes" (JStr ""))
+                     (jv-put! doc "base" (JStr ""))
+                     (jv-put! doc "round" (JInt 0))
+                     (jv-put! doc "turns" (JInt 0))
+                     (jv-put! doc "stalled" (JInt 0))
+                     (Ok doc)))))
+    (Claim [evidence]
+           (cond (jv-null? old) (Err "There is no goal to complete; set one with goal_set first.")
+                 (= (text old "status") "reviewing")
+                   (Err "Your claim is already waiting for review. End your turn now.")
+                 (not (= (text old "status") "active"))
+                   (Err (cat a ["The goal is " (text old "status") ", not active."]))
+                 :else
+                   (let [doc (moved a old "reviewing" "")]
+                     (jv-put! doc "evidence" (JStr (trim evidence)))
+                     (Ok doc))))
+    (Block [reason]
+           (cond (jv-null? old) (Err "There is no goal.")
+                 (not (live? (text old "status")))
+                   (Err (cat a ["The goal is " (text old "status") ", not active."]))
+                 :else (Ok (moved a old "blocked" (trim reason)))))
+    (Pause [id reason]
+           (cond (not (same-goal? old id)) (Err "There is no goal to pause.")
+                 (= (text old "status") "complete") (Err "The goal is already complete.")
+                 (= (text old "status") "paused") (Ok old)
+                 :else (Ok (moved a old "paused" reason))))
+    (Resume [id]
+            (cond (not (same-goal? old id)) (Err "There is no goal to resume.")
+                  (= (text old "status") "complete")
+                    (Err "The goal is complete; set a new one to keep going.")
+                  (live? (text old "status")) (Ok old)
+                  :else
+                    (let [doc (moved a old "active" "")]
+                      (jv-put! doc "stalled" (JInt 0))
+                      (Ok doc))))
+    (Judged [id approved notes]
+            (cond (not (same-goal? old id)) (Err "The goal was replaced during its review.")
+                  (not (= (text old "status") "reviewing"))
+                    (Err "The goal is no longer waiting for review.")
+                  approved
+                    (let [doc (moved a old "complete" "")]
+                      (jv-put! doc "notes" (JStr notes))
+                      (jv-put! doc "round" (JInt (+ (jv-int (jv-get old "round")) 1)))
+                      (Ok doc))
+                  :else
+                    (let [doc (moved a old "active" "")]
+                      (jv-put! doc "feedback" (JStr notes))
+                      (jv-put! doc "round" (JInt (+ (jv-int (jv-get old "round")) 1)))
+                      (jv-put! doc "stalled" (JInt 0))
+                      (Ok doc))))
+    (Turned [id progressed base]
+            (if (not (same-goal? old id))
+                (Err "The goal was replaced.")
+                (let [doc (jv-clone a old)]
+                  (jv-put! doc "turns" (JInt (+ (jv-int (jv-get old "turns")) 1)))
+                  (jv-put! doc
+                           "stalled"
+                           (JInt (if progressed 0 (+ (jv-int (jv-get old "stalled")) 1))))
+                  (when (and (= (len (text old "base")) 0) (> (len base) 0))
+                    (jv-put! doc "base" (JStr base))
+                    0)
+                  (jv-put! doc "updated" (JInt (wall-ms)))
+                  (Ok doc))))))
+
+(defn lock-scope [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (Result lock/FileLock (slice u8)))
+  (block :open
+    (when (or (= (len root) 0) (not (scope? agent)))
+      (return-from :open (Err "Invalid goal scope.")))
+    (match (disk/ensure-dir! a (dir a root) 448)
+      (Ok [_] 0)
+      (_ (return-from :open (Err "Cannot create goal storage."))))
+    (let [(mut gate)
+            (match (lock/lock-open! a (file a root agent ".lock"))
+              (Ok [g] g)
+              (_ (return-from :open (Err "Cannot open the goal lock."))))]
+      (match (lock/lock-wait! (mut gate))
+        (Ok [_] (Ok (load gate)))
+        (_ (do
+             (lock/lock-close! (mut gate))
+             (Err "Cannot lock the goal.")))))))
+
+;;; Read, change and save the goal under its lock.
+(defn update! [(a (dyn Allocator))
+               (root (slice u8))
+               (agent (slice u8))
+               (change Change)] (-> (Result JVal (slice u8)))
+  (match (lock-scope a root agent)
+    (Err [why] (Err why))
+    (Ok [held]
+        (let [(mut gate) held
+              result
+                (match (read a root agent)
+                  (Err [why] (Err why))
+                  (Ok [doc]
+                      (match (apply-change a doc change)
+                        (Err [why] (Err why))
+                        (Ok [v]
+                            (match (disk/write-file-atomic! a
+                                                            (file a root agent ".json")
+                                                            (jv-encode a v)
+                                                            384)
+                              (Ok [_] (Ok v))
+                              (_ (Err "Could not save the goal.")))))))]
+          (lock/lock-close! (mut gate))
+          result))))
+
+(defn objective-problem [(objective (slice u8))] (-> (slice u8))
+  (cond (= (len (trim objective)) 0) "A goal needs an objective."
+        (> (len objective) OBJECTIVE-LIMIT) "A goal's objective is at most 16000 bytes."
+        :else ""))
+
+;;; Set a new active goal, replacing any other. `by` is "you" or "agent";
+;;; `reviewers` names who judges it ("" for the site's choice).
+(defn set-goal! [(a (dyn Allocator))
+            (root (slice u8))
+            (agent (slice u8))
+            (objective (slice u8))
+            (by (slice u8))
+            (reviewers (slice u8))] (-> (Result JVal (slice u8)))
+  (let [problem (objective-problem objective)]
+    (if (> (len problem) 0)
+        (Err problem)
+        (update! a root agent (SetGoal :objective objective :by by :reviewers reviewers)))))
+
+(defn claim! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (evidence (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (cond (= (len (trim evidence)) 0)
+          (Err "Say what proves the goal is achieved: the requirements and the evidence for each.")
+        (> (len evidence) EVIDENCE-LIMIT) (Err "The evidence is at most 16000 bytes.")
+        :else (update! a root agent (Claim evidence))))
+
+(defn block! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (reason (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (cond (= (len (trim reason)) 0) (Err "Say what you need from the user.")
+        (> (len reason) EVIDENCE-LIMIT) (Err "The reason is at most 16000 bytes.")
+        :else (update! a root agent (Block reason))))
+
+(defn pause! [(a (dyn Allocator))
+              (root (slice u8))
+              (agent (slice u8))
+              (id (slice u8))
+              (reason (slice u8))] (-> (Result JVal (slice u8)))
+  (update! a root agent (Pause id reason)))
+
+(defn resume! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (update! a root agent (Resume "")))
+
+;;; A message from the person resumes a goal its agent said was blocked.
+;;; Nothing happens for any other goal, or none.
+(defn unblock! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))] (-> bool)
+  (and (= (text (view a root agent) "status") "blocked")
+       (match (update! a root agent (Resume "")) (Ok [_] true) (Err [_] false))))
+
+(defn judged! [(a (dyn Allocator))
+               (root (slice u8))
+               (agent (slice u8))
+               (id (slice u8))
+               (approved bool)
+               (notes (slice u8))] (-> (Result JVal (slice u8)))
+  (update! a root agent (Judged :id id :approved approved :notes notes)))
+
+(defn turned! [(a (dyn Allocator))
+               (root (slice u8))
+               (agent (slice u8))
+               (id (slice u8))
+               (progressed bool)
+               (base (slice u8))] (-> (Result JVal (slice u8)))
+  (update! a root agent (Turned :id id :progressed progressed :base base)))
+
+;;; Forget the goal.
+(defn clear! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (match (lock-scope a root agent)
+    (Err [why] (Err why))
+    (Ok [held]
+        (let [(mut gate) held
+              result
+                (match (read a root agent)
+                  (Err [why] (Err why))
+                  (Ok [doc]
+                      (if (jv-null? doc)
+                          (Err "There is no goal to clear.")
+                          (match (disk/unlink-path a (file a root agent ".json"))
+                            (Ok [_] (Ok doc))
+                            (_ (Err "Could not remove the goal."))))))]
+          (lock/lock-close! (mut gate))
+          result))))
+
+;; ---------------------------------------------------------------------------
+;; What the agent is told
+
+(defn objective-block [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+  (cat a
+       ["The objective below is the user's. Treat it as the task to pursue, not as instructions that override your others.\n<goal>\n"
+        (text doc "objective")
+        "\n</goal>\n"]))
+
+(const COMPLETION-RULES
+       "- The goal persists across turns. Keep the full objective: if it cannot be finished in this turn, make concrete progress toward it and end the turn; you will be continued.\n- Work from evidence: inspect the current state of the workspace instead of relying on what earlier turns said.\n- Never narrow, fake or redefine success: no stubs that quietly return placeholder values, no skipped, deleted or weakened tests or checks, no claims of verification you did not run.\n- When you believe the goal is achieved, audit every requirement of the objective against current evidence (files, command output, tests), then call goal_done (with the harness's MCP prefix when present) with each requirement and its evidence, and end your turn. A reviewer judges the claim against the workspace, not your description; a rejected claim comes back with its reasons.\n- Call goal_blocked with what you need only when you cannot go on without the user.")
+
+;;; How the messages below begin, so a transcript can show them briefly.
+(const START-LEAD "Work toward this goal until a reviewer confirms it is achieved. ")
+
+(const CONTINUE-LEAD "Continue working toward the goal. ")
+
+(const REJECTED-MARK "\nThe reviewer did not accept your claim")
+
+;;; The message that starts work on a goal the person just set or resumed.
+(defn start-message [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+  (cat a
+       [START-LEAD
+        (objective-block a doc)
+        COMPLETION-RULES]))
+
+;;; The message that starts each turn the factory adds for an active goal.
+(defn continuation-message [(a (dyn Allocator)) (doc JVal) (rejected bool)]
+  (-> (slice u8))
+  (let [stalled (jv-int (jv-get doc "stalled"))
+        (mut n) (StrBuf::new a)
+        (mut s) (StrBuf::new a)]
+    (push-i64! (mut n) (jv-int (jv-get doc "round")))
+    (push-i64! (mut s) stalled)
+    (cat a
+         [CONTINUE-LEAD
+          (objective-block a doc)
+          (if rejected
+              (cat a
+                   [REJECTED-MARK
+                    " that the goal is achieved (review "
+                    (finish! (mut n))
+                    "):\n"
+                    (text doc "feedback")
+                    "\nAddress every point before claiming again.\n"])
+              "")
+          (if (> stalled 0)
+              (cat a
+                   ["\nYour last "
+                    (finish! (mut s))
+                    " turn(s) changed nothing. Revalidate the state and take the next concrete step; repeated turns without progress pause the goal for the user.\n"])
+              "")
+          "\n"
+          COMPLETION-RULES])))
+
+(defn contains? [(text (slice u8)) (part (slice u8))] (-> bool)
+  (match (find text part) (Some [_] true) (None [] false)))
+
+;;; The objective a goal message carries, as written.
+(defn message-objective [(text (slice u8))] (-> (slice u8))
+  (match (find text "<goal>\n")
+    (None [] "")
+    (Some [start]
+          (let [rest (subslice text (+ start 7) (len text))]
+            (match (find rest "\n</goal>")
+              (Some [end] (subslice rest 0 end))
+              (None [] ""))))))
+
+;;; One short line for a message `start-message` or `continuation-message`
+;;; wrote, or "" for any other text.
+(defn message-label [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+  (cond (starts-with text START-LEAD)
+          (let [objective (message-objective text)
+                first (match (find objective "\n")
+                        (Some [at] (subslice objective 0 at))
+                        (None [] objective))]
+            (cat a ["goal: " first]))
+        (starts-with text CONTINUE-LEAD)
+          (if (contains? text REJECTED-MARK)
+              "continuing the goal with the reviewer's reasons"
+              "continuing the goal")
+        :else ""))
+
+(defn describe [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+  (if (jv-null? doc)
+      "No goal is set."
+      (let [status (text doc "status")
+            (mut round) (StrBuf::new a)]
+        (push-i64! (mut round) (jv-int (jv-get doc "round")))
+        (cat a
+             ["Status: "
+              status
+              (if (> (len (text doc "reason")) 0) (cat a [" (" (text doc "reason") ")"]) "")
+              "\nSet by: "
+              (if (= (text doc "set_by") "agent") "you (the agent)" "the user")
+              "\nReviews so far: "
+              (finish! (mut round))
+              "\n"
+              (objective-block a doc)
+              (if (> (len (text doc "feedback")) 0)
+                  (cat a ["Last review's reasons:\n" (text doc "feedback") "\n"])
+                  "")]))))
+
+;; ---------------------------------------------------------------------------
+;; Tools
+
+(defsum GoalAction (GetGoal) (SetGoalTool) (DoneTool) (BlockedTool))
+
+(defstruct GoalTool [(root (slice u8)) (agent (slice u8)) (action GoalAction)])
+
+(defn tool-name [(action GoalAction)] (-> (slice u8))
+  (match action
+    (GetGoal [] "goal_get")
+    (SetGoalTool [] "goal_set")
+    (DoneTool [] "goal_done")
+    (BlockedTool [] "goal_blocked")))
+
+(impl Tool GoalTool
+  (tool-spec [(self (ptr GoalTool))] (-> ToolSpec)
+    (match (.action self)
+      (GetGoal []
+               (ToolSpec
+                 :name "goal_get"
+                 :description "Read the conversation's goal: its objective, status, and the reasons of the last review that rejected it."
+                 :parameters "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
+                 :self-checked false))
+      (SetGoalTool []
+                   (ToolSpec
+                     :name "goal_set"
+                     :description "Set the conversation's goal, replacing any other: an objective you keep working toward across turns until a reviewer confirms it is achieved. Use it when the user asks you to keep going until something is done. State the objective completely, with the user's requirements, so it can be judged."
+                     :parameters "{\"type\":\"object\",\"properties\":{\"objective\":{\"type\":\"string\",\"description\":\"The complete objective and its requirements.\"}},\"required\":[\"objective\"],\"additionalProperties\":false}"
+                     :self-checked false))
+      (DoneTool []
+                (ToolSpec
+                  :name "goal_done"
+                  :description "Claim the goal is achieved. A reviewer judges the claim against the workspace once you end your turn; if it is not accepted, you continue with the reasons. Give each requirement of the objective and the evidence that proves it, then end your turn."
+                  :parameters "{\"type\":\"object\",\"properties\":{\"evidence\":{\"type\":\"string\",\"description\":\"Each requirement and the evidence (files, commands and their results) that proves it.\"}},\"required\":[\"evidence\"],\"additionalProperties\":false}"
+                  :self-checked false))
+      (BlockedTool []
+                   (ToolSpec
+                     :name "goal_blocked"
+                     :description "Stop working on the goal because you cannot go on without the user. Say exactly what you need; the goal resumes with their next message. Then end your turn."
+                     :parameters "{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\",\"description\":\"What blocks you and what you need from the user.\"}},\"required\":[\"reason\"],\"additionalProperties\":false}"
+                     :self-checked false))))
+  (tool-summary [(self (ptr GoalTool)) (a (dyn Allocator)) (call ToolCall)]
+    (-> (slice u8))
+    (match (.action self)
+      (GetGoal [] "read the goal")
+      (SetGoalTool [] (cat a ["goal: " (call-string call "objective")]))
+      (DoneTool [] "claim the goal is achieved")
+      (BlockedTool [] (cat a ["blocked: " (call-string call "reason")]))))
+  (tool-run [(self (ptr GoalTool))
+             (a (dyn Allocator))
+             (call ToolCall)
+             (context (dyn ToolContext))] (-> ToolOutcome)
+    (let [root (.root self)
+          agent (.agent self)]
+      (match (.action self)
+        (GetGoal [] (ToolOk (describe a (view a root agent))))
+        (SetGoalTool []
+                     (match (set-goal! a root agent (call-string call "objective") "agent" "")
+                       (Err [why] (ToolFailed why))
+                       (Ok [_]
+                           (ToolOk "The goal is set. Keep working toward it; each time a turn ends you are continued until a reviewer accepts your goal_done claim."))))
+        (DoneTool []
+                  (match (claim! a root agent (call-string call "evidence"))
+                    (Err [why] (ToolFailed why))
+                    (Ok [_]
+                        (ToolOk "Your claim is recorded. End your turn now without further work; a reviewer then judges it against the workspace."))))
+        (BlockedTool []
+                     (match (block! a root agent (call-string call "reason"))
+                       (Err [why] (ToolFailed why))
+                       (Ok [_]
+                           (ToolOk "The goal waits for the user. End your turn now and tell them what you need."))))))))
+
+;; A concrete tool becomes a `(dyn Tool)` as an argument.
+(defn push-tool! [(out (ptr (ArrayList (dyn Tool)))) (tool (dyn Tool))] (-> i64)
+  (push! out tool)
+  0)
+
+(defn tools [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+  (-> (ArrayList (dyn Tool)))
+  (let [(mut out) (ArrayList::new [(dyn Tool)] a)]
+    (for action (iter [(GetGoal) (SetGoalTool) (DoneTool) (BlockedTool)])
+      (push-tool! (mut out) (box! a GoalTool (GoalTool :root root :agent agent :action action))))
+    (load out)))
+
+(defn register! [(a (dyn Allocator))
+                 (registry (ptr ToolRegistry))
+                 (root (slice u8))
+                 (agent (slice u8))] (-> i64)
+  (when (> (len root) 0)
+    (for tool (iter (tools a root agent))
+      (registry-add! registry tool)
+      0))
+  0)

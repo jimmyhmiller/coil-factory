@@ -1,0 +1,202 @@
+(module factory.flow.state)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.serde" :use *)
+(import "coil.serde.derive" :use *)
+(import "coil.serde.json" :use [from-json to-json-str])
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "factory.text" :use *)
+
+;;; What the engine remembers about a flow, in `STATE/state.json`. It is
+;;; written whole and atomically before every external effect, so a heartbeat
+;;; that dies part way resumes from the last thing it decided. Times are
+;;; milliseconds since the epoch. Other programs (a flow's own commands, a
+;;; model registry, a status page) read it; only the engine writes it.
+
+;;; `Stopped`: a person stopped the run (`factory flow stop`, or by cancelling
+;;; its native run); `factory flow resume` takes it up again where it was.
+(defsum RunStatus (Queued) (Running) (Superseding) (Superseded) (Stopped) (Done))
+
+(derive Serialize Deserialize RunStatus)
+
+;;; Where an agent attempt's native run is. `Ended` attempts have an outcome.
+(defsum Phase (Submitting) (Watching) (Stopping) (Ended))
+
+(derive Serialize Deserialize Phase)
+
+;;; One try at an agent step: one native run on one model.
+(defstruct Attempt
+  [(number i64)
+   (source (slice u8))
+   (model (slice u8))
+   (harness (slice u8))
+   ;;; The first line of the native run's brief, which finds a run whose
+   ;;; creation reply was lost.
+   (tag (slice u8))
+   ;;; The creation request, kept until the site answers it.
+   (request (slice u8))
+   (run-id (slice u8))
+   ;;; The commit the attempt's workspace started from.
+   (base (slice u8))
+   (phase Phase)
+   (started i64)
+   (last-progress i64)
+   (journal-offset i64)
+   (stop-started i64)
+   ;;; "passed", or why it ended: "stalled", "blocked", "failed", "refused",
+   ;;; "rejected" (its outputs did not satisfy the step), "cancelled".
+   (outcome (slice u8))
+   (failure (slice u8))
+   ;;; The attempt's work, committed in its workspace when it ended without
+   ;;; passing: the next attempt starts from it. "" when it left nothing.
+   (head (slice u8))
+   (finished i64)])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        Attempt)
+
+;;; `Skipped`: a best-effort command that failed; the run went on without it.
+(defsum StepStatus (Waiting) (Working) (Passed) (Skipped))
+
+(derive Serialize Deserialize StepStatus)
+
+(defstruct StepState
+  [(name (slice u8))
+   (status StepStatus)
+   ;;; The repository's commit when the step began: what `may-change` is
+   ;;; measured against, however many attempts the step takes.
+   (base (slice u8))
+   (attempts (ArrayList Attempt))
+   ;;; Command failures (and site refusals of agent runs) so far, and when the
+   ;;; step may be tried again.
+   (failures i64)
+   (next-try i64)
+   (last-error (slice u8))
+   (started i64)
+   (finished i64)])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        StepState)
+
+(defstruct Event [(time i64) (step (slice u8)) (message (slice u8))])
+
+(derive Serialize Deserialize Event)
+
+(defstruct Run
+  [(id (slice u8))
+   ;;; The local date the run is for, YYYY-MM-DD.
+   (date (slice u8))
+   ;;; "daily", "request" or "manual".
+   (trigger (slice u8))
+   ;;; The request file's JSON for a requested run; "" otherwise.
+   (request (slice u8))
+   (status RunStatus)
+   (created i64)
+   (started i64)
+   (finished i64)
+   ;;; The run's git repository: every step works on it in turn.
+   (repo (slice u8))
+   ;;; The index of the step the run is on; the number of steps when done.
+   (step i64)
+   (steps (ArrayList StepState))
+   (events (ArrayList Event))])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        Run)
+
+;;; A provider that refused a source's model until `until` (a spent free
+;;; quota, say). The source is passed over until then; nobody is blamed.
+(defstruct Pause
+  [(source (slice u8))
+   (model (slice u8))
+   (action (slice u8))
+   (message (slice u8))
+   (until i64)
+   (seen i64)])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        Pause)
+
+(defstruct FlowState
+  [(version i64)
+   (flow (slice u8))
+   (runs (ArrayList Run))
+   ;;; Request ids already queued as runs.
+   (requests (ArrayList (slice u8)))
+   ;;; Run ids that may not be used (runs from before the engine).
+   (reserved (ArrayList (slice u8)))
+   (pauses (ArrayList Pause))
+   ;;; Why the last heartbeat failed, or "".
+   (error (slice u8))
+   ;;; The state's digest when the `on-change` program last succeeded.
+   (hooked (slice u8))
+   (checked i64)])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        FlowState)
+
+(defn empty-state [(a (dyn Allocator)) (flow (slice u8))] (-> FlowState)
+  (FlowState
+    :version 1
+    :flow flow
+    :runs (ArrayList::new [Run] a)
+    :requests (ArrayList::new [(slice u8)] a)
+    :reserved (ArrayList::new [(slice u8)] a)
+    :pauses (ArrayList::new [Pause] a)
+    :error ""
+    :hooked ""
+    :checked 0))
+
+(defn state-path [(a (dyn Allocator)) (dir (slice u8))] (-> (slice u8))
+  (path-join a dir "state.json"))
+
+(defn encode-state [(a (dyn Allocator)) (state FlowState)] (-> (slice u8))
+  (match (to-json-str a state)
+    (Ok [text] text)
+    (Err [e] (panic "factory.flow.state: the state could not be encoded"))))
+
+;;; The state in `dir`, or a new one for `flow` when there is none yet.
+(defn read-state [(a (dyn Allocator)) (dir (slice u8)) (flow (slice u8))]
+  (-> (Result FlowState (slice u8)))
+  (let [path (state-path a dir)]
+    (match (read-text a path)
+      (Err [why] (Err why))
+      (Ok [found]
+          (match found
+            (None [] (Ok (empty-state a flow)))
+            (Some [text]
+                  (match (from-json [FlowState] a text)
+                    (Err [e]
+                         (Err (join a [path " is not flow state (" (.ctx e) " at byte " (int-text a (.offset e)) ")"])))
+                    (Ok [state]
+                        (cond (!= (.version state) 1)
+                                (Err (join a [path ": unsupported state version " (int-text a (.version state))]))
+                              (!= (.flow state) flow)
+                                (Err (join a [path " belongs to flow " (.flow state) ", not " flow]))
+                              :else (Ok state))))))))))
+
+(defn write-state [(a (dyn Allocator)) (dir (slice u8)) (state FlowState)]
+  (-> (Result i64 (slice u8)))
+  (write-text a (state-path a dir) (join a [(encode-state a state) "\n"]) 420))
+
+(defn status-name [(status RunStatus)] (-> (slice u8))
+  (match status
+    (Queued [] "queued")
+    (Running [] "running")
+    (Superseding [] "superseding")
+    (Superseded [] "superseded")
+    (Stopped [] "stopped")
+    (Done [] "done")))
+
+(defn step-status-name [(status StepStatus)] (-> (slice u8))
+  (match status
+    (Waiting [] "waiting")
+    (Working [] "working")
+    (Passed [] "passed")
+    (Skipped [] "skipped")))

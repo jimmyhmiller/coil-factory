@@ -16,6 +16,7 @@
 (import "factory.journal" :use *)
 (import "factory.proc" :use *)
 (import "factory.runstate" :use *)
+(import "factory.recovery" :use [backoff])
 
 ;;; A site's live view of its runs, and the supervisor that keeps them moving.
 ;;;
@@ -23,7 +24,8 @@
 ;;; a `RunState` and acts on what it sees:
 ;;;
 ;;; - a `queued` run is started when there is capacity;
-;;; - a `running` or `paused` run whose process has died becomes `lost`;
+;;; - interrupted runs recover with durable backoff, or return to their owner;
+;;; - an operator pause survives losing the worker;
 ;;; - a message for an agent whose run has no process starts one, which
 ;;;   resumes a blocked station or holds a conversation after the run ended.
 ;;;
@@ -34,7 +36,9 @@
    (arena scratch/ScratchArena)
    (state RunState)
    (child (ptr subprocess/Child))
-   (spawned-t i64)])
+   (child-slot subprocess/Child)
+   (spawned-t i64)
+   (exit-code i64)])
 
 (defstruct Site
   [(allocator (dyn Allocator))
@@ -67,16 +71,19 @@
 ;;; Fold new journal records. When the state's arena has grown large from
 ;;; replaced activity strings, fold the whole journal again into a fresh one.
 (defn entry-refresh! [(site (ptr Site)) (entry (ptr RunEntry))] (-> i64)
-  (let [path (events-path (.allocator site) (.home site) (.id entry))]
-    (catch-up! (field entry state) path)
-    (when (> (total (field entry arena)) 8388608)
-      (close! (field entry arena))
-      (set! (.arena entry) (zeroed scratch/ScratchArena))
-      (scratch/ScratchArena::init (field entry arena) (.allocator site))
-      (set! (.state entry)
-            (runstate-new (allocator (field entry arena)) (.id entry)))
+  (let [(mut temp) (zeroed scratch/ScratchArena)]
+    (scratch/ScratchArena::init (mut temp) (malloc-allocator))
+    (let [path (events-path (allocator (mut temp)) (.home site) (.id entry))]
       (catch-up! (field entry state) path)
-      0)
+      (when (> (total (field entry arena)) 8388608)
+        (close! (field entry arena))
+        (set! (.arena entry) (zeroed scratch/ScratchArena))
+        (scratch/ScratchArena::init (field entry arena) (.allocator site))
+        (set! (.state entry)
+              (runstate-new (allocator (field entry arena)) (.id entry)))
+        (catch-up! (field entry state) path)
+        0))
+    (close! (mut temp))
     0))
 
 (defn find-entry [(site (ptr Site)) (id (slice u8))] (-> (ptr RunEntry))
@@ -100,10 +107,34 @@
     (load out)))
 
 (defn read-pid [(site (ptr Site)) (id (slice u8))] (-> i64)
-  (match (lock/pid-read (.allocator site)
-                        (run-file (.allocator site) (.home site) id "pid"))
-    (Ok [found] (match found (Some [n] n) (None [] 0)))
-    (Err [failure] 0)))
+  (let [(mut temp) (zeroed scratch/ScratchArena)
+        (mut result) 0]
+    (scratch/ScratchArena::init (mut temp) (malloc-allocator))
+    (let [a (allocator (mut temp))]
+      (match (lock/pid-read a (run-file a (.home site) id "pid"))
+        (Ok [found] (match found (Some [n] (set! result n)) (None [] 0)))
+        (Err [_] 0)))
+    (close! (mut temp))
+    (load result)))
+
+;;; The run lock, rather than a PID that may have been reused after reboot,
+;;; establishes whether an adopted worker still owns this run.
+(defn worker-lock-held? [(site (ptr Site)) (id (slice u8))] (-> bool)
+  (let [(mut temp) (zeroed scratch/ScratchArena)
+        (mut held) false]
+    (scratch/ScratchArena::init (mut temp) (malloc-allocator))
+    (let [a (allocator (mut temp))]
+      (match (lock/lock-open! a (run-file a (.home site) id "lock"))
+        (Err [_] 0)
+        (Ok [opened]
+            (let [(mut handle) opened]
+              (match (lock/lock-try! (mut handle))
+                (Ok [got] (set! held (not got)))
+                (Err [_] (set! held true)))
+              (lock/lock-close! (mut handle))
+              0))))
+    (close! (mut temp))
+    (load held)))
 
 ;;; Whether a process is working on this run right now.
 (defn entry-alive? [(site (ptr Site)) (entry (ptr RunEntry))] (-> bool)
@@ -115,15 +146,16 @@
                 (None [] true)
                 (Some [exited]
                       (do
+                        (set! (.exit-code entry) (exit-code exited))
                         (set! (.child entry) (cast (ptr subprocess/Child) 0))
                         false))))
           (Err [failure]
                (do (set! (.child entry) (cast (ptr subprocess/Child) 0)) false)))
-        (process-alive? (read-pid site (.id entry))))))
+        (worker-lock-held? site (.id entry)))))
 
 (defn spawn-run-process! [(site (ptr Site)) (entry (ptr RunEntry))] (-> bool)
   (let [a (.allocator site)
-        child (box! a subprocess/Child (zeroed subprocess/Child))]
+        child (field entry child-slot)]
     (match (subprocess/Child::spawn a
                                     child
                                     (.executable site)
@@ -139,9 +171,14 @@
       (Err [failure] false))))
 
 (defn append! [(site (ptr Site)) (id (slice u8)) (record JVal)] (-> bool)
-  (match (append-run-event! (.allocator site) (.home site) id record)
-    (AppendedAt [offset] true)
-    (AppendFailed [message] false)))
+  (let [(mut temp) (zeroed scratch/ScratchArena)
+        (mut saved) false]
+    (scratch/ScratchArena::init (mut temp) (malloc-allocator))
+    (match (append-run-event! (allocator (mut temp)) (.home site) id record)
+      (AppendedAt [_] (set! saved true))
+      (AppendFailed [_] 0))
+    (close! (mut temp))
+    (load saved)))
 
 (defn running-count [(site (ptr Site))] (-> i64)
   (let [(mut n) 0]
@@ -153,12 +190,28 @@
 
 ;;; One supervision pass. Call with the site lock held.
 (defn supervise! [(site (ptr Site))] (-> i64)
+  (let [(mut temp) (zeroed scratch/ScratchArena)]
+    (scratch/ScratchArena::init (mut temp) (malloc-allocator))
+    (supervise-pass! site (allocator (mut temp)))
+    (close! (mut temp))
+    0))
+
+
+(defn schedule-recovery! [(site (ptr Site)) (entry (ptr RunEntry))
+                         (a (dyn Allocator)) (now i64) (reason (slice u8))] (-> bool)
+  (let [record (ev-str! (ev a "run.recovery") "reason" reason)]
+    (ev-put! record "after" (JInt (+ now (backoff (.recoveries (field entry state)) 1000 60000))))
+    (ev-put! record "exit" (JInt (.exit-code entry)))
+    (let [saved (append! site (.id entry) record)]
+      (when saved (set! (.spawned-t entry) 0) 0)
+      saved)))
+
+(defn supervise-pass! [(site (ptr Site)) (a (dyn Allocator))] (-> i64)
   ;; Refresh before counting slots, and count live worker reservations even
   ;; while their journals still say queued. Otherwise a slow startup lets each
   ;; supervision pass exceed an explicitly configured limit.
   (for entry (iter (.runs site)) (entry-refresh! site entry))
-  (let [a (.allocator site)
-        now (wall-ms)
+  (let [now (wall-ms)
         (mut occupied) 0]
     (for entry (iter (.runs site))
       (when (entry-alive? site entry) (set! occupied (+ (load occupied) 1)) 0))
@@ -171,27 +224,42 @@
               status (.status st)
               recently-spawned (< (- now (.spawned-t entry)) 5000)
               alive (entry-alive? site entry)]
-          (cond (and (= status "queued")
+          (cond (and (= status "queued") (not alive) (not recently-spawned)
+                     (> (.spawned-t entry) 0))
+                  (do
+                    (if (= (.recovery st) "controller")
+                        (append! site (.id entry)
+                                 (ev-str! (ev a "run.lost") "reason"
+                                          "Worker exited before startup; controller will revalidate and retry"))
+                        (schedule-recovery! site entry a now "Worker exited before startup; retrying automatically"))
+                    0)
+                (and (= status "queued")
                      (not alive)
                      (> (load capacity) 0)
-                     (not recently-spawned))
-                  (when (spawn-run-process! site entry)
-                    (set! capacity (- (load capacity) 1))
-                    0)
-                (and (active-status? status) (not alive) (not recently-spawned))
+                     (not recently-spawned)
+                     (>= now (.recover-after st)))
+                  (if (spawn-run-process! site entry)
+                      (do (set! capacity (- (load capacity) 1)) 0)
+                      (do (schedule-recovery! site entry a now "Worker could not be started; retrying automatically") 0))
+                (and (or (= status "running") (= status "approval"))
+                     (not alive) (not recently-spawned))
                   (do
-                    (append! site
-                             (.id entry)
-                             (ev-str! (ev a "run.lost")
-                                      "reason"
-                                      "the run process is gone; `factory resume` continues from the last checkpoint"))
+                    (if (= (.recovery st) "controller")
+                        (append! site (.id entry)
+                                 (ev-str! (ev a "run.lost") "reason"
+                                          "Worker interrupted; its controller will revalidate current work before retrying"))
+                        (schedule-recovery! site entry a now
+                                            "Worker interrupted; automatic checkpoint recovery scheduled"))
                     0)
                 (and (> (len (.pending st)) 0)
                      (> (load capacity) 0)
                      (not alive)
                      (not recently-spawned)
                      (not (active-status? status))
-                     (not (= status "queued")))
+                     (not (= status "queued"))
+                     (not (= status "paused"))
+                     (not (and (= (.recovery st) "controller")
+                               (or (= status "lost") (= status "failed") (= status "blocked")))))
                   (when (spawn-run-process! site entry)
                     (set! capacity (- (load capacity) 1))
                     0)

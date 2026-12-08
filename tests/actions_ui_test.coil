@@ -14,6 +14,7 @@
 (import "factory.ui.fmt" :use [js ji])
 (import "factory.ui.dashboard" :use [dashboard-key! click!])
 (import "factory.ui.actions" :as actions)
+(import "factory.ui.sidebar" :as context)
 (import "factory.ui.network" :as network)
 (import "factory.workbench-test" :use [standalone])
 
@@ -36,7 +37,8 @@
     (set! (.context-width w) 18)
     (set! (.sidebar-focus w) true)
     (let [screen (app-snapshot d 110 32 0 a)]
-      (assert (str-contains? screen "Actions"))
+      (assert (not (str-contains? screen "Actions")))
+      (assert (not (str-contains? screen "[New action]")))
       (assert (str-contains? screen "[Run]"))
       (assert (str-contains? screen "[Log]")))
     (let [hits (.value (field w action-hits))
@@ -85,3 +87,28 @@
                     (+ (+ (.y (.context-r w)) 1) (ji hit "row")))))))
     (assert (= (cast i64 (.action-job w)) 0))
     (assert (= (.action-pending w) ""))))
+
+(deftest empty-context-has-no-fixed-actions-and-notes-need-no-heading
+  (let [a (malloc-allocator)
+        d (standalone a "freeform-context-ui")
+        w (field d workbench)
+        (mut canvas) (canvas-new a 36 14)]
+    (snap-commit! (field w actions)
+                  (json (snap-spare (field w actions)) "{\"actions\":[]}")
+                  0)
+    (context/draw! d (mut canvas) a (rect 0 0 36 14))
+    (let [screen (render-plain a (mut canvas))]
+      (assert (not (str-contains? screen "Actions")))
+      (assert (not (str-contains? screen "[New action]")))
+      (assert-eq (jv-count (.value (field w action-hits))) 0))
+    (snap-commit! (field w current)
+                  (json (snap-spare (field w current))
+                        "{\"sidebar\":{\"sections\":[{\"id\":\"notes\",\"items\":[{\"id\":\"note\",\"text\":\"Freeform note\"},{\"id\":\"task\",\"text\":\"Next step\",\"status\":\"todo\"}]}]}}")
+                  0)
+    (context/draw! d (mut canvas) a (rect 0 0 36 14))
+    (let [screen (render-plain a (mut canvas))]
+      (assert (str-contains? screen "Freeform note"))
+      (assert (not (str-contains? screen "· Freeform note")))
+      (assert (str-contains? screen "☐ Next step"))
+      (assert-eq (jv-count (.value (field w action-hits))) 0))
+    (canvas-free! (mut canvas))))

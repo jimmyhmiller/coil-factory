@@ -1,0 +1,40 @@
+(module factory.flow.clock)
+(import "coil.cc" :as cc)
+(import "coil.alloc" :use *)
+(import "coil.os" :as os)
+(import "coil.slice" :use *)
+(import "factory.text" :use [date-text])
+(import "factory.ui.fmt" :use [Tm localtime_r])
+
+;;; Wall-clock time in a named time zone, from the C library's zone database.
+
+(extern tzset :cc (cc/C) [] (-> void))
+
+;;; A moment as a clock on the wall in some zone shows it.
+(defstruct Local [(date (slice u8)) (minute i64)])
+
+;;; `ms` in `zone` (an IANA name such as "America/Indiana/Indianapolis"): its
+;;; date, YYYY-MM-DD, and the minute of that day. It sets this process's TZ,
+;;; so every local time the process reads afterwards is in `zone`.
+(defn local-in [(a (dyn Allocator)) (zone (slice u8)) (ms i64)] (-> Local)
+  (match (os/set-env! a "TZ" zone true)
+    (Err [e] (panic "factory.flow.clock: cannot set TZ to {s}" zone))
+    (Ok [_]
+        (let [(mut secs) (: (/ ms 1000) i64)
+              (mut tm) (zeroed Tm)]
+          (tzset)
+          (localtime_r (mut secs) (mut tm))
+          (Local
+            :date
+              (date-text a
+                         (+ 1900 (cast i64 (get (.fields tm) 5)))
+                         (+ 1 (cast i64 (get (.fields tm) 4)))
+                         (cast i64 (get (.fields tm) 3)))
+            :minute
+              (+ (* 60 (cast i64 (get (.fields tm) 2)))
+                 (cast i64 (get (.fields tm) 1))))))))
+
+;;; The minute of the day `HH:MM` names.
+(defn clock-minute [(text (slice u8))] (-> i64)
+  (+ (* 60 (+ (* 10 (- (cast i64 (get text 0)) 48)) (- (cast i64 (get text 1)) 48)))
+     (+ (* 10 (- (cast i64 (get text 3)) 48)) (- (cast i64 (get text 4)) 48))))

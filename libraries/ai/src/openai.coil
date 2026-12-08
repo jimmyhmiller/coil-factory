@@ -204,15 +204,20 @@
                   (Err [failure]
                        (do (set! (.invalid self) true) false))
                   (Ok [root]
-                      (let [choice
-                              (jv-nth (jv-get root "choices")
-                                      0)
+                      (let [choices (jv-get root "choices")
+                            choice (jv-nth choices 0)
                             part (jv-get choice "delta")
                             (mut delta) (zeroed ChatDelta)]
                         (if (jv-null? choice)
-                            (do
-                              (set! (.invalid self) true)
-                              false)
+                            (if (and (match choices
+                                           (JArr [_] (= (jv-len choices) 0))
+                                           (_ false))
+                                     (match (jv-get root "usage") (JObj [_] true) (_ false)))
+                                (do
+                                  (set! (.tool-calls delta) (JNull))
+                                  (set! (.raw delta) root)
+                                  (on-chat-delta (.sink self) (load delta)))
+                                (do (set! (.invalid self) true) false))
                             (do
                               (set! (.text delta)
                                     (jv-str (jv-get part
@@ -226,7 +231,10 @@
                               (on-chat-delta (.sink self)
                                              (load delta))))))))))))
 
-(defn openai-payload [(a (dyn Allocator)) (request ChatRequest) (stream bool)]
+(defn openai-payload-options [(a (dyn Allocator))
+                             (request ChatRequest)
+                             (stream bool)
+                             (include-usage bool)]
   (-> (slice u8))
   (let [(mut payload) (object-new a)]
     (object-put! (mut payload) "model" (JStr (.model request)))
@@ -235,7 +243,15 @@
       (object-put! (mut payload) "tools" (.tools request))
       0)
     (object-put! (mut payload) "stream" (JBool stream))
+    (when (and stream include-usage)
+      (let [(mut options) (object-new a)]
+        (object-put! (mut options) "include_usage" (JBool true))
+        (object-put! (mut payload) "stream_options" (load options))))
     (json-string a (load payload))))
+
+(defn openai-payload [(a (dyn Allocator)) (request ChatRequest) (stream bool)]
+  (-> (slice u8))
+  (openai-payload-options a request stream false))
 
 (defn openai-authorization [(a (dyn Allocator)) (key (slice u8))]
   (-> (slice u8))
@@ -298,77 +314,85 @@
                                           (.body reply)))
                 :else (decode-response a (.body reply))))))))
 
+(defn stream-chat-with-options [(self (ptr OpenAiChat))
+                                (a (dyn Allocator))
+                                (request ChatRequest)
+                                (sink (dyn ChatDeltaSink))
+                                (include-usage bool)]
+  (-> StreamResult)
+  (block :stream
+    (if (not (openai-config-valid? self))
+        (return-from
+          :stream
+            (StreamFailed (chat-error "configuration"
+                                      0
+                                      "Chat Completions URL and API key are required")))
+        0)
+    (if (or (= (.model request) "")
+            (not (match (.messages request)
+                   (JArr [items] true)
+                   (_ false))))
+        (return-from
+          :stream
+            (StreamFailed (chat-error "invalid_request"
+                                      0
+                                      "model and message array are required")))
+        0)
+    (let [body (openai-payload-options a request true include-usage)
+          (mut decoder-context) (zeroed OpenAiDeltaDecoder)
+          decoder (primitive/alloc-stack sse/SseDecoder)]
+      (if (= body "")
+          (return-from
+            :stream
+              (StreamFailed (chat-error "encoding"
+                                        0
+                                        "could not encode request")))
+          0)
+      (set! (.allocator decoder-context) a)
+      (set! (.sink decoder-context) sink)
+      (set! (.done decoder-context) false)
+      (set! (.invalid decoder-context) false)
+      (set! decoder (sse/sse-decoder-new a (mut decoder-context) 1048576))
+      (let [reply
+              (send-chat-http-stream (.transport self)
+                                     a
+                                     (.url self)
+                                     (openai-authorization a
+                                                           (.api-key self))
+                                     body
+                                     (.timeout-ms request)
+                                     decoder)
+            failed (sse/sse-decoder-failed? decoder)
+            done (.done decoder-context)
+            invalid (.invalid decoder-context)]
+        (sse/sse-decoder-free! decoder)
+        (cond (> (len (.error reply)) 0)
+                (StreamFailed (chat-error "transport"
+                                          0
+                                          (.error reply)))
+              (or (< (.status reply) 200)
+                  (>= (.status reply) 300))
+                (StreamFailed (chat-error "provider"
+                                          (.status reply)
+                                          (.body reply)))
+              invalid
+                (StreamFailed (chat-error "protocol"
+                                          0
+                                          "invalid model SSE event"))
+              failed
+                (StreamFailed (chat-error "consumer"
+                                          0
+                                          "stream consumer stopped"))
+              (not done)
+                (StreamFailed (chat-error "protocol"
+                                          0
+                                          "model stream ended before DONE"))
+              :else (StreamFinished))))))
+
 (impl StreamingChatProvider OpenAiChat
   (complete-stream [(self (ptr OpenAiChat))
                     (a (dyn Allocator))
                     (request ChatRequest)
                     (sink (dyn ChatDeltaSink))]
     (-> StreamResult)
-    (block :stream
-      (if (not (openai-config-valid? self))
-          (return-from
-            :stream
-              (StreamFailed (chat-error "configuration"
-                                        0
-                                        "Chat Completions URL and API key are required")))
-          0)
-      (if (or (= (.model request) "")
-              (not (match (.messages request)
-                     (JArr [items] true)
-                     (_ false))))
-          (return-from
-            :stream
-              (StreamFailed (chat-error "invalid_request"
-                                        0
-                                        "model and message array are required")))
-          0)
-      (let [body (openai-payload a request true)
-            (mut decoder-context) (zeroed OpenAiDeltaDecoder)
-            decoder (primitive/alloc-stack sse/SseDecoder)]
-        (if (= body "")
-            (return-from
-              :stream
-                (StreamFailed (chat-error "encoding"
-                                          0
-                                          "could not encode request")))
-            0)
-        (set! (.allocator decoder-context) a)
-        (set! (.sink decoder-context) sink)
-        (set! (.done decoder-context) false)
-        (set! (.invalid decoder-context) false)
-        (set! decoder (sse/sse-decoder-new a (mut decoder-context) 1048576))
-        (let [reply
-                (send-chat-http-stream (.transport self)
-                                       a
-                                       (.url self)
-                                       (openai-authorization a
-                                                             (.api-key self))
-                                       body
-                                       (.timeout-ms request)
-                                       decoder)
-              failed (sse/sse-decoder-failed? decoder)
-              done (.done decoder-context)
-              invalid (.invalid decoder-context)]
-          (sse/sse-decoder-free! decoder)
-          (cond (> (len (.error reply)) 0)
-                  (StreamFailed (chat-error "transport"
-                                            0
-                                            (.error reply)))
-                (or (< (.status reply) 200)
-                    (>= (.status reply) 300))
-                  (StreamFailed (chat-error "provider"
-                                            (.status reply)
-                                            (.body reply)))
-                invalid
-                  (StreamFailed (chat-error "protocol"
-                                            0
-                                            "invalid model SSE event"))
-                failed
-                  (StreamFailed (chat-error "consumer"
-                                            0
-                                            "stream consumer stopped"))
-                (not done)
-                  (StreamFailed (chat-error "protocol"
-                                            0
-                                            "model stream ended before DONE"))
-                :else (StreamFinished)))))))
+    (stream-chat-with-options self a request sink false)))

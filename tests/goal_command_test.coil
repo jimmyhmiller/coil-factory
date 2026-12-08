@@ -1,0 +1,75 @@
+(module factory.goal-command-test)
+(import "coil.alloc" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.serde.value" :use *)
+(import "agent.json" :use *)
+(import "factory.ui.goal-command" :as command)
+(import "factory.goals" :as goals)
+(import "factory.session" :as session)
+(import "factory.proc" :as proc)
+(import "factory.session-test" :use [fresh-home])
+(import "factory.sidebar-test" :use [ok])
+
+(defn action-is? [(plan command/Plan) (word (slice u8))] (-> bool)
+  (= word
+     (match (.action plan)
+       (command/ShowGoal [] "show")
+       (command/SetGoal [] "set")
+       (command/PauseGoal [] "pause")
+       (command/ResumeGoal [] "resume")
+       (command/ClearGoal [] "clear")
+       (command/GoalHelp [] "help"))))
+
+(deftest goal-commands-parse
+  (let [a (malloc-allocator)]
+    (assert (command/active? "goal"))
+    (assert (command/active? " goal fix it"))
+    (assert (not (command/active? "goals")))
+    (assert (action-is? (command/parse a "goal") "show"))
+    (assert (action-is? (command/parse a "goal --help") "help"))
+    (assert (action-is? (command/parse a "goal pause") "pause"))
+    (assert (action-is? (command/parse a "goal resume ") "resume"))
+    (assert (action-is? (command/parse a "goal clear") "clear"))
+    ;; More words make an objective, kept as typed.
+    (let [plan (command/parse a "goal  pause the  server, then restart it")]
+      (assert (action-is? plan "set"))
+      (assert (= (.objective plan) "pause the  server, then restart it")))
+    (let [plan (command/parse a "goal --reviewers goal,strict Ship the parser")]
+      (assert (action-is? plan "set"))
+      (assert (= (.reviewers plan) "goal,strict"))
+      (assert (= (.objective plan) "Ship the parser")))
+    (for bad (iter ["goal --reviewers" "goal --reviewers goal" "goal --reviewers none Ship it" "goal --fast Ship it" "goal --help me"])
+      (assert (> (len (.error (command/parse a bad))) 0)))
+    (assert (= (len (command/suggestions a "goal ")) 5))
+    (assert (= (len (command/suggestions a "goal p")) 1))
+    (assert (= (len (command/suggestions a "goal pause it")) 0))))
+
+(deftest a-conversation-s-goal-starts-it-and-shows-in-its-state
+  (let [a (malloc-allocator)
+        home (fresh-home a "goal-session")
+        id (match (session/create! a home "builtin" "test/model" home "Goals")
+             (Ok [id] id)
+             (Err [why] (do (println "{s}" why) (assert false) "")))
+        root (session/path a home id "")]
+    ;; This process stands in for the conversation's worker, so sending
+    ;; queues the message without starting one.
+    (assert (session/set-pid! a home id (proc/pid)))
+    (assert (> (len (match (session/set-goal! a home "nope" "x" "") (Err [why] why) (Ok [_] ""))) 0))
+    ;; Setting it sends the message that starts work.
+    (let [set (ok (session/set-goal! a home id "Make the build green." ""))]
+      (assert (= (goals/text set "status") "active"))
+      (assert (> (jv-int (jv-get set "ref")) 0))
+      (assert (starts-with (goals/text set "text") goals/START-LEAD))
+      (assert (= (goals/message-label a (goals/text set "text")) "goal: Make the build green.")))
+    (assert (= (goals/text (jv-get (session/summary a home id) "goal") "status") "active"))
+    (ok (session/pause-goal! a home id))
+    (assert (= (goals/text (goals/view a root "assistant") "status") "paused"))
+    (ok (session/resume-goal! a home id))
+    ;; The person's word resumes a blocked goal.
+    (ok (goals/block! a root "assistant" "Which database?"))
+    (match (session/send! a home id "Use SQLite.") (Ok [_] 0) (Err [why] (do (println "{s}" why) (assert false))))
+    (assert (= (goals/text (goals/view a root "assistant") "status") "active"))
+    (ok (session/clear-goal! a home id))
+    (assert (jv-null? (jv-get (session/summary a home id) "goal")))
+    (session/set-pid! a home id 0)))

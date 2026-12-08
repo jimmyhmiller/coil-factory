@@ -1,0 +1,206 @@
+(module papers.model)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.serde" :use *)
+(import "coil.serde.derive" :use *)
+(import "coil.serde.json" :use [from-json to-json-str])
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "agent.json" :use *)
+(import "factory.proc" :use [env-or])
+(import "factory.text" :use *)
+
+;;; The paper flow's own records, kept under PAPERS_DATA: every paper chosen
+;;; (so no day repeats one), and every entry of the library page. The flow
+;;; engine's state.json says which runs are in progress.
+
+;;; A paper a run chose. `status` is "chosen" once the judge picked it and
+;;; "published" once its article is exported to `output`.
+(defstruct Paper
+  [(run (slice u8))
+   (date (slice u8))
+   (title (slice u8))
+   (url (slice u8))
+   (year i64)
+   (mode (slice u8))
+   (status (slice u8))
+   (output (slice u8))])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        Paper)
+
+(defstruct History [(papers (ArrayList Paper))])
+
+(derive Serialize Deserialize History)
+
+;;; A row of the library page that no longer needs the engine: a published
+;;; article, or a day the old controller failed.
+(defstruct Entry
+  [(id (slice u8))
+   (date (slice u8))
+   ;;; "schedule" or "request".
+   (origin (slice u8))
+   ;;; "published" or "failed".
+   (status (slice u8))
+   (title (slice u8))
+   (output (slice u8))])
+
+(derive (Serialize (rename-all (SnakeCase)))
+        (Deserialize (rename-all (SnakeCase)))
+        Entry)
+
+(defstruct Library [(entries (ArrayList Entry))])
+
+(derive Serialize Deserialize Library)
+
+;;; Where everything is, from the environment the flow gives its commands.
+(defstruct Env
+  [(data (slice u8))
+   (output (slice u8))
+   (archive-url (slice u8))
+   (public-url (slice u8))
+   (request-url (slice u8))
+   (registry (slice u8))
+   (signal-env (slice u8))
+   (schedule (slice u8))
+   (state (slice u8))
+   (run (slice u8))
+   (date (slice u8))
+   (trigger (slice u8))
+   (repo (slice u8))])
+
+(defn env [(a (dyn Allocator))] (-> Env)
+  (Env
+    :data (env-or a "PAPERS_DATA" "")
+    :output (env-or a "PAPERS_OUTPUT" "")
+    :archive-url (env-or a "PAPERS_ARCHIVE_URL" "")
+    :public-url (env-or a "PAPERS_PUBLIC_URL" "")
+    :request-url (env-or a "PAPERS_REQUEST_URL" "")
+    :registry (env-or a "PAPERS_REGISTRY" "")
+    :signal-env (env-or a "PAPERS_SIGNAL_ENV" "")
+    :schedule (env-or a "PAPERS_SCHEDULE" "")
+    :state (env-or a "FLOW_STATE" "")
+    :run (env-or a "FLOW_RUN" "")
+    :date (env-or a "FLOW_DATE" "")
+    :trigger (env-or a "FLOW_TRIGGER" "")
+    :repo (env-or a "FLOW_REPO" "")))
+
+;;; The variables `names` that are empty, as one sentence; "" when all are set.
+(defn missing [(a (dyn Allocator)) (pairs (slice (slice u8)))] (-> (slice u8))
+  (let [(mut out) (StrBuf::new a)
+        (mut i) 0]
+    (loop (if (>= (load i) (len pairs))
+              (break)
+              (do
+                (when (= (len (get pairs (+ (load i) 1))) 0)
+                  (push-str! (mut out) (if (> (len (str (load out))) 0) ", " "set "))
+                  (push-str! (mut out) (get pairs (load i)))
+                  0)
+                (set! i (+ (load i) 2)))))
+    (finish! (mut out))))
+
+(defn encode [(T Serialize)] [(a (dyn Allocator)) (value T)] (-> (slice u8))
+  (match (to-json-str a value)
+    (Ok [text] text)
+    (Err [_] (panic "papers: a record could not be encoded as JSON"))))
+
+(defn history-path [(a (dyn Allocator)) (env Env)] (-> (slice u8))
+  (path-join a (.data env) "history.json"))
+
+(defn library-path [(a (dyn Allocator)) (env Env)] (-> (slice u8))
+  (path-join a (.data env) "library.json"))
+
+(defn read-history [(a (dyn Allocator)) (env Env)] (-> (Result History (slice u8)))
+  (match (read-text a (history-path a env))
+    (Err [why] (Err why))
+    (Ok [found]
+        (match found
+          (None [] (Ok (History :papers (ArrayList::new [Paper] a))))
+          (Some [text]
+                (match (from-json [History] a text)
+                  (Ok [h] (Ok h))
+                  (Err [e] (Err (join a [(history-path a env) " is not paper history (" (.ctx e) ")"])))))))))
+
+(defn write-history [(a (dyn Allocator)) (env Env) (history History)] (-> (Result i64 (slice u8)))
+  (write-text a (history-path a env) (join a [(encode a history) "\n"]) 420))
+
+(defn read-library [(a (dyn Allocator)) (env Env)] (-> (Result Library (slice u8)))
+  (match (read-text a (library-path a env))
+    (Err [why] (Err why))
+    (Ok [found]
+        (match found
+          (None [] (Ok (Library :entries (ArrayList::new [Entry] a))))
+          (Some [text]
+                (match (from-json [Library] a text)
+                  (Ok [l] (Ok l))
+                  (Err [e] (Err (join a [(library-path a env) " is not the paper library (" (.ctx e) ")"])))))))))
+
+(defn write-library [(a (dyn Allocator)) (env Env) (library Library)] (-> (Result i64 (slice u8)))
+  (write-text a (library-path a env) (join a [(encode a library) "\n"]) 420))
+
+;; ---------------------------------------------------------------------------
+;; Telling papers apart
+
+(defn lower [(byte u8)] (-> u8)
+  (let [c (cast i64 byte)]
+    (if (and (>= c 65) (<= c 90)) (cast u8 (+ c 32)) byte)))
+
+;;; A title as compared: letters and digits only, lowercase.
+(defn title-key [(a (dyn Allocator)) (title (slice u8))] (-> (slice u8))
+  (let [(mut out) (StrBuf::new a)]
+    (for byte (iter title)
+      (let [c (cast i64 (lower byte))]
+        (when (or (and (>= c 97) (<= c 122)) (and (>= c 48) (<= c 57)) (>= c 128))
+          (push! (mut out) (cast u8 c))
+          0)))
+    (finish! (mut out))))
+
+;;; A URL as compared: its host without `www.` and its path without a
+;;; trailing slash, lowercase; the scheme, query and fragment do not count.
+(defn url-key [(a (dyn Allocator)) (url (slice u8))] (-> (slice u8))
+  (let [rest (match (find url "://") (Some [at] (subslice url (+ at 3) (len url))) (None [] url))
+        cut (let [(mut end) (len rest)]
+              (for mark (iter ["?" "#"])
+                (match (find rest mark)
+                  (Some [at] (when (< at (load end)) (set! end at) 0))
+                  (None [] 0)))
+              (subslice rest 0 (load end)))
+        (mut out) (StrBuf::new a)]
+    (for byte (iter (if (starts-with cut "www.") (subslice cut 4 (len cut)) cut))
+      (push! (mut out) (lower byte)))
+    (let [text (finish! (mut out))
+          (mut end) (len text)]
+      (loop (if (and (> (load end) 0) (= (get text (- (load end) 1)) #\/))
+                (set! end (- (load end) 1))
+                (break)))
+      (subslice text 0 (load end)))))
+
+(defn same-paper? [(a (dyn Allocator))
+                   (title (slice u8)) (url (slice u8))
+                   (other-title (slice u8)) (other-url (slice u8))] (-> bool)
+  (or (and (> (len (title-key a title)) 0) (= (title-key a title) (title-key a other-title)))
+      (and (> (len (url-key a url)) 0) (= (url-key a url) (url-key a other-url)))))
+
+;; ---------------------------------------------------------------------------
+;; Files agents write
+
+;;; A JSON file in the run's repository, which the step's gate has already
+;;; checked against its schema.
+(defn read-json [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))] (-> (Result JVal (slice u8)))
+  (match (read-required a (path-join a dir name))
+    (Err [why] (Err why))
+    (Ok [text]
+        (match (jv-parse a text)
+          (Some [v] (Ok v))
+          (None [] (Err (join a [name " is not JSON"])))))))
+
+(defn text-of [(a (dyn Allocator)) (value JVal) (key (slice u8))] (-> (slice u8))
+  (copy-bytes a (jv-string-or (jv-get value key) "")))
+
+(defn int-of [(value JVal) (key (slice u8))] (-> i64)
+  (match (jv-get value key)
+    (JInt [n] n)
+    (JFloat [f] (cast i64 f))
+    (_ 0)))

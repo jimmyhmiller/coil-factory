@@ -1,0 +1,439 @@
+(module factory.flow-engine-test)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "agent.json" :use *)
+(import "coil.result" :use [ok?])
+(import "factory.text" :use *)
+(import "factory.flow.clock" :use [local-in])
+(import "factory.flow.engine" :use *)
+(import "factory.flow.native" :use *)
+(import "factory.flow.spec" :use *)
+(import "factory.flow.state" :use *)
+(import "factory.flow-test-support" :use *)
+
+;;; The engine, heartbeat by heartbeat, against a stand-in for the native
+;;; site. Each heartbeat starts from the state on disk, as the real one does.
+;;; The stand-in makes each run's workspace a real git worktree of the run's
+;;; repository at the requested base, as the site does; a test plays the
+;;; agent by writing there and setting the run's status.
+
+(defstruct FakeNative
+  [(home (slice u8))
+   (runs (ArrayList RunView))
+   (created (ArrayList JVal))
+   (cancelled (ArrayList (slice u8)))])
+
+(defn fake-index [(native (ptr FakeNative)) (id (slice u8))] (-> i64)
+  (let [(mut found) -1
+        (mut i) 0]
+    (for run (iter (.runs native))
+      (when (= (.id run) id) (set! found (load i)) 0)
+      (set! i (+ (load i) 1)))
+    (load found)))
+
+(impl Native FakeNative
+  (native-check [(self (ptr FakeNative)) (a (dyn Allocator))] (-> (Result i64 (slice u8)))
+    (Ok 0))
+  (native-create [(self (ptr FakeNative)) (a (dyn Allocator)) (request JVal)] (-> Created)
+    (let [id (join a ["run-" (int-text a (+ (len (.created self)) 1))])
+          workspace (path-join a (path-join a (path-join a (.home self) "runs") id) "workspace")]
+      (ensure-dir a (dir-name workspace) 493)
+      (sh! a (jv-string-or (jv-get request "project") "")
+           (join a ["git worktree add -q -b factory/" id " " workspace " "
+                    (jv-string-or (jv-get request "base") "")]))
+      (push! (field self created) request)
+      (push! (field self runs)
+             (RunView :id id :status "running" :alive true :current "x" :reason ""
+                      :stations (ArrayList::new [StationView] a)))
+      (Created (get (.runs self) (- (len (.runs self)) 1)))))
+  (native-run [(self (ptr FakeNative)) (a (dyn Allocator)) (id (slice u8))] (-> (Result RunView (slice u8)))
+    (let [at (fake-index self id)]
+      (if (< at 0) (Err (join a ["no run " id])) (Ok (get (.runs self) at)))))
+  (native-cancel [(self (ptr FakeNative)) (a (dyn Allocator)) (id (slice u8))] (-> (Result i64 (slice u8)))
+    (let [run (elem (field self runs) (fake-index self id))]
+      (push! (field self cancelled) id)
+      (set! (.status run) "cancelled")
+      (set! (.alive run) false)
+      (Ok 0)))
+  (native-reconcile [(self (ptr FakeNative)) (a (dyn Allocator)) (tag (slice u8))] (-> (Result (slice u8) (slice u8)))
+    (Ok ""))
+  (native-home [(self (ptr FakeNative))] (-> (slice u8))
+    (.home self)))
+
+(defn set-run! [(native (ptr FakeNative)) (id (slice u8)) (status (slice u8)) (alive bool)] (-> i64)
+  (let [run (elem (field native runs) (fake-index native id))]
+    (set! (.status run) status)
+    (set! (.alive run) alive)
+    0))
+
+(defn workspace [(a (dyn Allocator)) (native (ptr FakeNative)) (id (slice u8))] (-> (slice u8))
+  (run-workspace a native id))
+
+(defstruct World
+  [(a (dyn Allocator))
+   (dir (slice u8))
+   (flow Flow)
+   (native (ptr FakeNative))])
+
+(defn strings [(a (dyn Allocator)) (items (slice (slice u8)))] (-> (ArrayList (slice u8)))
+  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+    (for item (iter items) (push! (mut out) item))
+    (load out)))
+
+(defn outputs [(a (dyn Allocator)) (file (slice u8)) (schema (slice u8))] (-> (ArrayList Output))
+  (let [(mut out) (ArrayList::new [Output] a)]
+    (push! (mut out) (Output :file file :schema schema))
+    (load out)))
+
+(defn command [(a (dyn Allocator)) (name (slice u8)) (script (slice u8)) (output (slice u8)) (best-effort bool)] (-> Step)
+  (Step
+    :name name
+    :action (Command (strings a ["sh" "-c" script]) 60)
+    :outputs (if (> (len output) 0) (outputs a output "") (ArrayList::new [Output] a))
+    :checks (ArrayList::new [(ArrayList (slice u8))] a)
+    :may-change (ArrayList::new [(slice u8)] a)
+    :best-effort best-effort))
+
+(defn agent [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))] (-> Step)
+  (Step
+    :name name
+    :action (Agent (path-join a dir "write.md") (strings a ["free" "paid"]) "" 0)
+    :outputs (outputs a "OUT.json" (path-join a dir "out.schema.json"))
+    :checks (ArrayList::new [(ArrayList (slice u8))] a)
+    :may-change (strings a ["OUT.json" "notes/**"])
+    :best-effort false))
+
+(defn sources [(a (dyn Allocator)) (dir (slice u8))] (-> (ArrayList Source))
+  (let [(mut out) (ArrayList::new [Source] a)]
+    (push! (mut out) (Source :name "free" :harness "opencode"
+                             :pick (Ranked (path-join a dir "models.json") 120)))
+    (push! (mut out) (Source :name "paid" :harness "codex" :pick (Fixed "gpt-test")))
+    (load out)))
+
+(defn triggers [(a (dyn Allocator)) (request-dir (slice u8))] (-> (ArrayList Trigger))
+  (let [(mut out) (ArrayList::new [Trigger] a)]
+    (if (> (len request-dir) 0)
+        (push! (mut out) (Requests request-dir "UTC"))
+        (push! (mut out) (Daily "00:00" "UTC")))
+    (load out)))
+
+;;; A world whose flow is `steps`, triggered daily at midnight UTC (or by
+;;; requests in `request-dir`), with a free-model registry ranked at `ranked`.
+(defn world [(a (dyn Allocator)) (label (slice u8)) (steps (ArrayList Step)) (request-dir (slice u8)) (ranked i64)] (-> World)
+  (let [dir (temp-dir a label)]
+    (write! a (path-join a dir "write.md") "# Write it\n\nWrite OUT.json.\n\n## The details\n\nNothing else.")
+    (write! a (path-join a dir "context.md") "You are in a test.")
+    (write! a (path-join a dir "out.schema.json") "{\"type\":\"object\",\"required\":[\"ok\"]}")
+    (write! a (path-join a dir "models.json")
+            (join a ["{\"ranking\": [\"free-model\"], \"ranked\": " (int-text a (/ ranked 1000)) ".5}"]))
+    (World
+      :a a
+      :dir dir
+      :flow
+        (Flow
+          :name "test"
+          :state (path-join a dir "state")
+          :site (Site :home (path-join a dir "site") :port 1)
+          :triggers (triggers a request-dir)
+          :sources (sources a dir)
+          :context (path-join a dir "context.md")
+          :env (strings-env a)
+          :idle-minutes 15
+          :on-change (ArrayList::new [(slice u8)] a)
+          :ignore (strings a ["node_modules/"])
+          :steps steps)
+      :native
+        (box! a FakeNative
+              (FakeNative
+                :home (path-join a dir "site")
+                :runs (ArrayList::new [RunView] a)
+                :created (ArrayList::new [JVal] a)
+                :cancelled (ArrayList::new [(slice u8)] a))))))
+
+(defn strings-env [(a (dyn Allocator))] (-> (ArrayList EnvVar))
+  (let [(mut out) (ArrayList::new [EnvVar] a)]
+    (push! (mut out) (EnvVar :name "GREETING" :value "hello"))
+    (load out)))
+
+;;; One heartbeat at `now`, from the state on disk; the state it leaves.
+(defn tick-at [(w (ptr World)) (now i64)] (-> FlowState)
+  (let [a (.a w)
+        state (match (read-state a (.state (field w flow)) "test")
+                (Ok [s] s)
+                (Err [why] (do (println "{s}" why) (assert false) (empty-state a "test"))))
+        (mut e) (Engine :a a :flow (.flow w) :flow-path "/flows/test.flow" :program "/bin/factory"
+                        :state state :native (.native w) :now now)]
+    (match (tick (mut e))
+      (Ok [_] 0)
+      (Err [why] (do (println "tick failed: {s}" why) (assert false) 0)))
+    (.state e)))
+
+(defn only-run [(state FlowState)] (-> Run)
+  (do (assert (= (len (.runs state)) 1)) (get (.runs state) 0)))
+
+(defn step-of [(run Run) (i i64)] (-> StepState)
+  (get (.steps run) i))
+
+(defn last-of [(step StepState)] (-> Attempt)
+  (get (.attempts step) (- (len (.attempts step)) 1)))
+
+(defn created-text [(w (ptr World)) (i i64) (key (slice u8))] (-> (slice u8))
+  (jv-string-or (jv-get (get (.created (load (.native w))) i) key) ""))
+
+(const T 1792933204000)
+
+(deftest a-run-survives-a-stall-and-bad-work-and-finishes
+         (let [a (malloc-allocator)
+               (mut steps) (ArrayList::new [Step] a)]
+           (push! (mut steps) (command a "seed" "echo seed > SEED && echo $GREETING $FLOW_RUN > ENV" "SEED" false))
+           (push! (mut steps) (agent a "/unused" "write"))
+           (push! (mut steps) (command a "publish" "cp OUT.json PUBLISHED" "PUBLISHED" false))
+           (let [(mut w) (world a "happy" (load steps) "" T)]
+             ;; The flow's own files, now that the world's directory exists.
+             (set! (.action (elem (field (field (mut w) flow) steps) 1))
+                   (Agent (path-join a (.dir w) "write.md") (strings a ["free" "paid"]) "" 0))
+             (set! (.outputs (elem (field (field (mut w) flow) steps) 1))
+                   (outputs a "OUT.json" (path-join a (.dir w) "out.schema.json")))
+             ;; 1. The daily trigger is due: the run starts, seed runs, and the
+             ;;    agent step's first attempt goes to the ranked free model.
+             (let [state (tick-at (mut w) T)
+                   run (only-run state)
+                   date (.date (local-in a "UTC" T))]
+               (assert (= (.id run) date))
+               (assert (= (.trigger run) "daily"))
+               (assert (match (.status run) (Running [] true) (_ false)))
+               (assert (= (.step run) 1))
+               (assert (= (read! a (path-join a (.repo run) "ENV")) (join a ["hello " date "\n"])))
+               (assert (= (read! a (path-join a (.repo run) ".gitignore")) "node_modules/\n"))
+               (let [attempt (last-of (step-of run 1))]
+                 (assert (= (.model attempt) "free-model"))
+                 (assert (= (.harness attempt) "opencode"))
+                 (assert (= (.run-id attempt) "run-1"))
+                 (assert (= (created-text (mut w) 0 "model") "free-model"))
+                 (assert (= (created-text (mut w) 0 "base") (.base (step-of run 1))))
+                 (assert (contains? (created-text (mut w) 0 "factory_text")
+                                    (join a ["gate: /bin/factory flow gate /flows/test.flow --step write --base " (.base (step-of run 1))])))
+                 (assert (contains? (created-text (mut w) 0 "factory_text") "You are in a test."))
+                 ;; The prompt's own headings nest under the station's.
+                 (assert (contains? (created-text (mut w) 0 "factory_text") "\n### Write it\n"))
+                 (assert (contains? (created-text (mut w) 0 "factory_text") "\n#### The details\n\nNothing else."))
+                 (assert (starts-with (created-text (mut w) 0 "brief") (.tag attempt)))))
+             ;; 2. The agent writes half its work, then goes quiet past the limit.
+             (write! a (path-join a (workspace a (.native w) "run-1") "notes/half.md") "half")
+             (let [state (tick-at (mut w) (+ T 960000))
+                   attempt (last-of (step-of (only-run state) 1))]
+               (assert (= (.outcome attempt) "stalled"))
+               (assert (match (.phase attempt) (Stopping [] true) (_ false)))
+               (assert (= (get (.cancelled (load (.native w))) 0) "run-1")))
+             ;; 3. Its worker gone, its work is kept for the next attempt.
+             (let [state (tick-at (mut w) (+ T 970000))
+                   attempt (last-of (step-of (only-run state) 1))]
+               (assert (match (.phase attempt) (Ended [] true) (_ false)))
+               (assert (> (len (.head attempt)) 0)))
+             ;; 4. Attempt 2 is on the next source, from attempt 1's work.
+             (let [state (tick-at (mut w) (+ T 980000))
+                   step (step-of (only-run state) 1)
+                   first (get (.attempts step) 0)
+                   second (last-of step)]
+               (assert (= (len (.attempts step)) 2))
+               (assert (= (.model second) "gpt-test"))
+               (assert (= (.harness second) "codex"))
+               (assert (= (.base second) (.head first)))
+               (assert (contains? (created-text (mut w) 1 "brief") "stalled"))
+               (assert (contains? (created-text (mut w) 1 "brief") "Continue from it"))
+               (assert (= (read! a (path-join a (workspace a (.native w) "run-2") "notes/half.md")) "half")))
+             ;; 5. It claims success with work the step does not accept.
+             (let [ws (workspace a (.native w) "run-2")]
+               (write! a (path-join a ws "OUT.json") "{\"nope\": true}")
+               (write! a (path-join a ws "SEED") "tampered")
+               (sh! a ws "git add -A && git -c user.name=t -c user.email=t@t commit -q -m done")
+               (set-run! (.native w) "run-2" "succeeded" false))
+             (let [state (tick-at (mut w) (+ T 990000))
+                   attempt (last-of (step-of (only-run state) 1))]
+               (assert (= (.outcome attempt) "rejected"))
+               (assert (contains? (.failure attempt) "OUT.json does not match out.schema.json"))
+               (assert (contains? (.failure attempt) "SEED changed")))
+             ;; 6. The chain is used up: its last source again, from that work.
+             (let [state (tick-at (mut w) (+ T 1000000))
+                   attempt (last-of (step-of (only-run state) 1))]
+               (assert (= (.number attempt) 3))
+               (assert (= (.model attempt) "gpt-test"))
+               (assert (contains? (created-text (mut w) 2 "brief") "rejected")))
+             ;; 7. Good work this time: accepted, merged, and the run finishes.
+             (let [ws (workspace a (.native w) "run-3")
+                   base (.base (step-of (only-run (tick-at (mut w) (+ T 1005000))) 1))]
+               (write! a (path-join a ws "OUT.json") "{\"ok\": true}")
+               (sh! a ws (join a ["git checkout -q " base " -- SEED && git add -A && git -c user.name=t -c user.email=t@t commit -q -m fixed"]))
+               (set-run! (.native w) "run-3" "succeeded" false))
+             (let [state (tick-at (mut w) (+ T 1010000))
+                   run (only-run state)]
+               (assert (match (.status run) (Done [] true) (_ false)))
+               (assert (= (.outcome (last-of (step-of run 1))) "passed"))
+               (assert (= (read! a (path-join a (.repo run) "PUBLISHED")) "{\"ok\": true}"))
+               (assert (= (read! a (path-join a (.repo run) "notes/half.md")) "half"))
+               (assert (= (read! a (path-join a (.repo run) "SEED")) "seed\n")))
+             ;; 8. Later the same day nothing new starts.
+             (let [state (tick-at (mut w) (+ T 2000000))]
+               (assert (= (len (.runs state)) 1))))))
+
+(deftest a-provider-refusal-pauses-its-source-without-blame
+         (let [a (malloc-allocator)
+               (mut steps) (ArrayList::new [Step] a)
+               (mut w) (world a "refusal" (ArrayList::new [Step] a) "" T)]
+           (push! (mut steps) (agent a (.dir w) "write"))
+           (set! (.steps (field (mut w) flow)) (load steps))
+           (tick-at (mut w) T)
+           (write! a (path-join a (path-join a (path-join a (.dir w) "site") "runs/run-1") "events.jsonl")
+                   (join a ["{\"t\": " (int-text a (+ T 1000)) ", \"kind\": \"agent.retry\", \"action\": \"free_tier_limit\", "
+                            "\"message\": \"Free quota used up\", \"delay_ms\": 3600000}\n"]))
+           (let [state (tick-at (mut w) (+ T 5000))
+                 attempt (last-of (step-of (only-run state) 0))
+                 pause (get (.pauses state) 0)]
+             (assert (= (.outcome attempt) "refused"))
+             (assert (= (.source pause) "free"))
+             (assert (= (.action pause) "free_tier_limit"))
+             (assert (= (.until pause) (+ T 3601000))))
+           (tick-at (mut w) (+ T 6000))
+           (tick-at (mut w) (+ T 7000))
+           ;; A new run while the pause lasts starts on the paid source.
+           (let [state (tick-at (mut w) (+ T 8000))
+                 attempt (last-of (step-of (only-run state) 0))]
+             (assert (= (.model attempt) "gpt-test")))))
+
+(deftest an-out-of-date-ranking-skips-the-free-source
+         (let [a (malloc-allocator)
+               (mut steps) (ArrayList::new [Step] a)
+               ;; Ranked three hours before the run; the source accepts two.
+               (mut w) (world a "stale" (ArrayList::new [Step] a) "" (- T 10800000))]
+           (push! (mut steps) (agent a (.dir w) "write"))
+           (set! (.steps (field (mut w) flow)) (load steps))
+           (let [state (tick-at (mut w) T)
+                 run (only-run state)
+                 attempt (last-of (step-of run 0))
+                 (mut said) false]
+             (assert (= (.model attempt) "gpt-test"))
+             (assert (= (.number attempt) 1))
+             ;; The run says why the free source was passed over.
+             (for event (iter (.events run))
+               (when (contains? (.message event) "passed over: the model registry's ranking is out of date")
+                 (set! said true)
+                 0))
+             (assert (load said)))))
+
+(deftest requests-become-runs-named-for-their-day
+         (let [a (malloc-allocator)
+               dir (temp-dir a "requests-dir")
+               (mut steps) (ArrayList::new [Step] a)]
+           (push! (mut steps) (command a "seed" "echo $FLOW_REQUEST > REQUEST" "REQUEST" false))
+           (let [(mut w) (world a "requests" (load steps) dir T)
+                 date (.date (local-in a "UTC" T))]
+             (write! a (path-join a dir "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json")
+                     (join a ["{\"id\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"requested\": " (int-text a (+ T 2)) "}"]))
+             (write! a (path-join a dir "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json")
+                     (join a ["{\"id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"requested\": " (int-text a (+ T 1)) "}"]))
+             (write! a (path-join a dir ".cccc.tmp") "being written")
+             (let [state (tick-at (mut w) T)]
+               (assert (= (len (.runs state)) 2))
+               (assert (= (.id (get (.runs state) 0)) (join a [date "-2"])))
+               (assert (contains? (.request (get (.runs state) 0)) "aaaa"))
+               (assert (= (.id (get (.runs state) 1)) (join a [date "-3"])))
+               ;; One at a time: the first finished in this heartbeat.
+               (assert (match (.status (get (.runs state) 0)) (Done [] true) (_ false)))
+               (assert (match (.status (get (.runs state) 1)) (Queued [] true) (_ false))))
+             (let [state (tick-at (mut w) (+ T 1000))]
+               (assert (match (.status (get (.runs state) 1)) (Done [] true) (_ false)))
+               (assert (contains? (read! a (path-join a (.repo (get (.runs state) 1)) "REQUEST")) "bbbb")))
+             ;; A request is queued once, however many heartbeats see it.
+             (let [state (tick-at (mut w) (+ T 2000))]
+               (assert (= (len (.runs state)) 2))))))
+
+(deftest a-failing-command-waits-longer-each-time-and-best-effort-moves-on
+         (let [a (malloc-allocator)
+               (mut steps) (ArrayList::new [Step] a)]
+           (push! (mut steps) (command a "flaky" "echo junk > JUNK; test -f /nonexistent-flow-gate-file" "" false))
+           (let [(mut w) (world a "retry" (load steps) "" T)]
+             (let [state (tick-at (mut w) T)
+                   step (step-of (only-run state) 0)]
+               (assert (= (.failures step) 1))
+               (assert (= (.next-try step) (+ T 60000)))
+               ;; What the failed try left is gone.
+               (assert (not (file-exists? a (path-join a (.repo (only-run state)) "JUNK")))))
+             (let [state (tick-at (mut w) (+ T 30000))]
+               (assert (= (.failures (step-of (only-run state) 0)) 1)))
+             (let [state (tick-at (mut w) (+ T 60000))
+                   step (step-of (only-run state) 0)]
+               (assert (= (.failures step) 2))
+               (assert (= (.next-try step) (+ T 180000))))))
+         (let [a (malloc-allocator)
+               (mut steps) (ArrayList::new [Step] a)]
+           (push! (mut steps) (command a "notify" "exit 1" "" true))
+           (push! (mut steps) (command a "after" "echo done > DONE" "DONE" false))
+           (let [(mut w) (world a "best-effort" (load steps) "" T)
+                 state (tick-at (mut w) T)
+                 run (only-run state)]
+             (assert (match (.status run) (Done [] true) (_ false)))
+             (assert (match (.status (step-of run 0)) (Skipped [] true) (_ false))))))
+
+(deftest a-person-cancelling-the-native-run-stops-the-flow-run
+         (let [a (malloc-allocator)
+               (mut steps) (ArrayList::new [Step] a)
+               (mut w) (world a "cancel" (ArrayList::new [Step] a) "" T)]
+           (push! (mut steps) (agent a (.dir w) "write"))
+           (set! (.steps (field (mut w) flow)) (load steps))
+           (tick-at (mut w) T)
+           (set-run! (.native w) "run-1" "cancelled" false)
+           (let [state (tick-at (mut w) (+ T 1000))
+                 run (only-run state)]
+             (assert (match (.status run) (Stopped [] true) (_ false))))
+           ;; Stopped runs wait for a person, however long.
+           (let [state (tick-at (mut w) (+ T 9000000))]
+             (assert (= (len (.created (load (.native w)))) 1)))
+           (let [state (match (read-state a (.state (field w flow)) "test") (Ok [s] s) (Err [_] (empty-state a "test")))
+                 (mut e) (Engine :a a :flow (.flow w) :flow-path "/f" :program "/p" :state state :native (.native w) :now (+ T 9001000))]
+             (assert (ok? (resume-run (mut e) (.id (only-run state))))))
+           (tick-at (mut w) (+ T 9002000))
+           (let [state (tick-at (mut w) (+ T 9003000))
+                 attempt (last-of (step-of (only-run state) 0))]
+             (assert (= (.number attempt) 2))
+             (assert (match (.status (only-run state)) (Running [] true) (_ false))))))
+
+(deftest prompt-headings-nest-under-the-station
+         (let [a (malloc-allocator)]
+           (assert (= (nested-headings a "# A\n## B\ntext #1\n```\n# kept\n```\n##### five\n###### six\n#nope")
+                      "### A\n#### B\ntext #1\n```\n# kept\n```\n###### five\n###### six\n#nope"))))
+
+(deftest a-new-scheduled-day-supersedes-interrupted-daily-work
+  (let [a (malloc-allocator)
+        (mut steps) (ArrayList::new [Step] a)
+        (mut w) (world a "expired-daily" (ArrayList::new [Step] a) "" T)]
+    (push! (mut steps) (agent a (.dir w) "write"))
+    (set! (.steps (field (mut w) flow)) (load steps))
+    (tick-at (mut w) T)
+    (assert (= (created-text (mut w) 0 "recovery") "controller"))
+    (let [state (tick-at (mut w) (+ T 86400000))]
+      (assert-eq (len (.cancelled (load (.native w)))) 1)
+      (assert (match (.status (get (.runs state) 0)) (Superseding [] true) (_ false))))
+    (let [state (tick-at (mut w) (+ T 86401000))]
+      (assert (match (.status (get (.runs state) 0)) (Superseded [] true) (_ false)))
+      (assert-eq (len (.created (load (.native w)))) 2)
+      (assert (= (.date (get (.runs state) 1)) (.date (local-in a "UTC" (+ T 86401000))))))))
+
+(deftest withdrawn-requests-do-not-replay-after-a-controller-restart
+  (let [a (malloc-allocator)
+        request-dir (temp-dir a "withdrawn-request-input")
+        id "0123456789abcdef0123456789abcdef"
+        path (path-join a request-dir (join a [id ".json"]))
+        (mut w) (world a "withdrawn-request" (ArrayList::new [Step] a) request-dir T)
+        (mut steps) (ArrayList::new [Step] a)]
+    (push! (mut steps) (agent a (.dir w) "write"))
+    (set! (.steps (field (mut w) flow)) (load steps))
+    (write! a path (join a ["{\"id\":\"" id "\",\"requested\":" (int-text a T) "}"]))
+    (tick-at (mut w) T)
+    (sh! a request-dir (join a ["rm " path]))
+    (tick-at (mut w) (+ T 1000))
+    (let [state (tick-at (mut w) (+ T 2000))]
+      (assert (match (.status (only-run state)) (Superseded [] true) (_ false)))
+      (assert-eq (len (.created (load (.native w)))) 1))))

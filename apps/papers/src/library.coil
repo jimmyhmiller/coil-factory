@@ -1,0 +1,229 @@
+(module papers.library)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.try" :use *)
+(import "agent.json" :use *)
+(import "factory.text" :use *)
+(import "papers.model" :use *)
+(import "papers.html" :use *)
+
+;;; The library page, PAPERS_OUTPUT/index.html: every published article,
+;;; every run the engine has in hand, and the button that asks for another
+;;; paper today. The flow's `on-change` program rewrites it whenever the
+;;; engine's state changes, and while anything is queued or running the page
+;;; re-reads itself every two seconds.
+
+(defstruct Row [(id (slice u8)) (date (slice u8)) (requested bool) (request-id (slice u8))
+                (status (slice u8)) (title (slice u8)) (link (slice u8)) (live bool)])
+
+;;; What a run is doing, in the reader's words, by the step it is on.
+(defn stage [(step (slice u8))] (-> (slice u8))
+  (cond (= step "seed") "starting"
+        (= step "nominate") "choosing two papers"
+        (= step "pick") "the judge is picking one"
+        (= step "lock") "the judge picked"
+        (= step "build") "writing the article"
+        (= step "review") "first review"
+        (= step "revise") "revising after review"
+        (= step "final-review") "final review"
+        (= step "publish") "publishing"
+        (= step "notify") "published"
+        :else step))
+
+(defn json-at [(a (dyn Allocator)) (path (slice u8))] (-> JVal)
+  (match (read-text a path)
+    (Ok [found]
+        (match found
+          (Some [text] (match (jv-parse a text) (Some [v] v) (None [] (JNull))))
+          (None [] (JNull))))
+    (Err [_] (JNull))))
+
+(defn article-link [(a (dyn Allocator)) (env Env) (id (slice u8))] (-> (slice u8))
+  (if (> (len (.public-url env)) 0)
+      (join a [(.public-url env) "/" (url-path a id) "/index.html"])
+      (join a [(url-path a id) "/index.html"])))
+
+;;; A row for each engine run not yet in the library, its title from what the
+;;; run has decided so far.
+(defn engine-rows [(a (dyn Allocator)) (env Env) (library Library) (out (ptr (ArrayList Row)))] (-> i64)
+  (let [state (json-at a (.state env))
+        runs (jv-get state "runs")]
+    (for i (range 0 (jv-len runs))
+      (let [run (jv-nth runs i)
+            id (text-of a run "id")
+            (mut listed) false]
+        (for entry (iter (.entries library))
+          (when (= (.id entry) id) (set! listed true) 0))
+        (when (not (load listed))
+          (let [status (jv-string-or (jv-get run "status") "")
+                steps (jv-get run "steps")
+                index (int-of run "step")
+                step (if (< index (jv-len steps)) (jv-string-or (jv-get (jv-nth steps index) "name") "") "")
+                repo (text-of a run "repo")
+                paper (json-at a (path-join a repo "PAPER.json"))
+                request (match (jv-parse a (jv-string-or (jv-get run "request") ""))
+                          (Some [r] r)
+                          (None [] (JNull)))]
+            (push! out
+                   (Row :id id
+                        :date (text-of a run "date")
+                        :requested (!= (jv-string-or (jv-get run "trigger") "") "daily")
+                        :request-id (text-of a request "id")
+                        :status (cond (= status "Queued") "queued"
+                                      (= status "Stopped") (join a ["stopped by a person · " (stage step)])
+                                      (= status "Done") "done"
+                                      :else (join a ["running · " (stage step)]))
+                        :title (let [title (jv-string-or (jv-get paper "title") "")]
+                                 (cond (> (len title) 0) (escape a title)
+                                       (= status "Queued") "Waiting to start"
+                                       :else "Choosing a paper…"))
+                        :link ""
+                        :live (or (= status "Queued") (= status "Running"))))
+            0))
+        0))
+    0))
+
+(defn free-model-line [(a (dyn Allocator)) (env Env)] (-> (slice u8))
+  (if (= (len (.registry env)) 0)
+      ""
+      (let [registry (json-at a (.registry env))
+            model (jv-string-or (jv-nth (jv-get registry "ranking") 0) "")
+            name (jv-string-or (jv-get (jv-get (jv-get registry "models") model) "name") model)]
+        (join a ["<p>Free model now: "
+                 (if (> (len model) 0) (escape a name) "none; runs start on the paid model")
+                 " · <a href=\"models.html\">all free models</a></p>"]))))
+
+(defn request-form [(a (dyn Allocator)) (env Env)] (-> (slice u8))
+  (if (= (len (.request-url env)) 0)
+      ""
+      (join a ["<p><button id=\"request\" type=\"button\" data-url=\"" (escape a (.request-url env))
+               "\">Another paper today</button><span id=\"request-status\" role=\"status\"></span></p>"])))
+
+(defn row-html [(a (dyn Allocator)) (row Row)] (-> (slice u8))
+  (join a ["<tr" (if (> (len (.request-id row)) 0) (join a [" data-request=\"" (escape a (.request-id row)) "\""]) "") ">"
+           "<td>" (escape a (.date row)) (if (.requested row) " <small>requested</small>" "") "</td>"
+           "<td>" (escape a (.status row)) "</td>"
+           "<td>" (if (> (len (.link row)) 0)
+                      (join a ["<a href=\"" (escape a (.link row)) "\">" (.title row) "</a>"])
+                      (.title row))
+           "</td></tr>"]))
+
+;;; Newest first: by date, then by id (DATE before DATE-2 before DATE-3).
+(defn row-before? [(x Row) (y Row)] (-> bool)
+  (let [by-date (cmp (.date x) (.date y))]
+    (or (> by-date 0) (and (= by-date 0) (> (cmp (.id x) (.id y)) 0)))))
+
+(defn sorted [(rows (ArrayList Row))] (-> (ArrayList Row))
+  (let [(mut out) rows
+        (mut i) 1]
+    (loop (if (>= (load i) (len (load out)))
+              (break)
+              (do
+                (let [(mut j) (load i)]
+                  (loop (if (or (<= (load j) 0)
+                                (not (row-before? (get (load out) (load j)) (get (load out) (- (load j) 1)))))
+                            (break)
+                            (let [left (get (load out) (- (load j) 1))]
+                              (set! (mut out) (- (load j) 1) (get (load out) (load j)))
+                              (set! (mut out) (load j) left)
+                              (set! j (- (load j) 1))))))
+                (set! i (+ (load i) 1)))))
+    (load out)))
+
+(defn page [(a (dyn Allocator)) (env Env) (library Library)] (-> (slice u8))
+  (let [(mut rows) (ArrayList::new [Row] a)
+        (mut live) false
+        (mut body) (StrBuf::new a)]
+    (for entry (iter (.entries library))
+      (push! (mut rows)
+             (Row :id (.id entry) :date (.date entry) :requested (= (.origin entry) "request") :request-id ""
+                  :status (if (= (.status entry) "published") "published" "failed")
+                  :title (if (> (len (.title entry)) 0) (escape a (.title entry)) "No paper")
+                  :link (if (= (.status entry) "published") (article-link a env (.id entry)) "")
+                  :live false)))
+    (engine-rows a env library (mut rows))
+    (for row (iter (sorted (load rows)))
+      (when (.live row) (set! live true) 0)
+      (push-str! (mut body) (row-html a row)))
+    (join a ["<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"
+             "<title>Daily paper tutorials</title><style>"
+             "body{font:18px system-ui;max-width:960px;margin:40px auto;padding:0 16px}td,th{padding:12px;text-align:left;border-bottom:1px solid #ddd}"
+             "table{width:100%}a{color:#087c78}small{color:#666}button{font:inherit;padding:8px 16px;border:1px solid #087c78;border-radius:6px;background:#087c78;color:#fff;cursor:pointer}"
+             "button:disabled{opacity:.6;cursor:default}#request-status{margin-left:12px}</style>"
+             "<h1>Daily paper tutorials</h1><p>" (escape a (.schedule env)) "</p>"
+             (free-model-line a env) (request-form a env)
+             "<table id=\"papers\" data-live=\"" (if (load live) "1" "0") "\"><thead><tr><th>Date</th><th>Status</th><th>Paper</th></tr></thead><tbody>"
+             (finish! (mut body))
+             "</tbody></table>" LIVE-SCRIPT "</html>"])))
+
+;;; Rewrite PAPERS_OUTPUT/index.html, atomically and readable by the web server.
+(defn write-page [(a (dyn Allocator)) (env Env)] (-> (Result i64 (slice u8)))
+  (try (let [lacking (missing a ["PAPERS_DATA" (.data env) "PAPERS_OUTPUT" (.output env) "FLOW_STATE" (.state env)])]
+         (when (> (len lacking) 0) (try! (Err [i64 (slice u8)] (join a ["library: " lacking]))))
+         (write-text a (path-join a (.output env) "index.html") (page a env (try! (read-library a env))) 420))))
+
+;; Refreshes the table in place from this same page while any paper is queued
+;; or running, and after a request until the engine has queued it.
+(const LIVE-SCRIPT "<script>
+const table = document.getElementById(\"papers\");
+const button = document.getElementById(\"request\");
+const note = document.getElementById(\"request-status\");
+let awaiting = null;
+let timer = null;
+
+function schedule() {
+  clearTimeout(timer);
+  if (awaiting || table.dataset.live === \"1\") timer = setTimeout(refresh, 2000);
+}
+
+async function refresh() {
+  try {
+    const response = await fetch(location.pathname, {cache: \"no-store\", credentials: \"same-origin\"});
+    if (response.ok) {
+      const fresh = new DOMParser().parseFromString(await response.text(), \"text/html\").getElementById(\"papers\");
+      if (fresh) {
+        table.replaceChildren(...fresh.childNodes);
+        table.dataset.live = fresh.dataset.live;
+        if (awaiting && table.querySelector(`tr[data-request=\"${awaiting}\"]`)) {
+          awaiting = null;
+          note.textContent = \"\";
+        }
+      }
+    }
+  } finally {
+    schedule();
+  }
+}
+
+if (button) button.addEventListener(\"click\", async () => {
+  button.disabled = true;
+  note.textContent = \"Requesting…\";
+  try {
+    const response = await fetch(button.dataset.url, {method: \"POST\", credentials: \"same-origin\",
+      headers: {\"Content-Type\": \"application/json\", \"X-Paper-Request\": \"1\"}, body: \"{}\"});
+    if (response.status === 201) {
+      const request = await response.json();
+      const row = table.tBodies[0].insertRow(0);
+      row.dataset.request = request.id;
+      row.insertCell().innerHTML = \"today <small>requested</small>\";
+      row.insertCell().textContent = \"queued\";
+      row.insertCell().textContent = \"Waiting to start\";
+      note.textContent = \"Requested.\";
+      awaiting = request.id;
+      schedule();
+    } else {
+      let message = \"HTTP \" + response.status;
+      try { message = (await response.json()).error || message; } catch (_) {}
+      note.textContent = response.status === 401 ? \"Your sign-in expired. Reload the page to sign in again.\" : \"Not requested: \" + message;
+    }
+  } catch (error) {
+    note.textContent = \"Not requested: \" + error.message;
+  }
+  button.disabled = false;
+});
+
+schedule();
+</script>")

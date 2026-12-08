@@ -47,8 +47,9 @@ with `set-clipboard on`) and, on a local desktop, through `pbcopy`, `wl-copy` or
 Type `/` to browse and filter commands. The bottom line shows the selected
 command's keyboard shortcut; shortcuts stay available without persistent hints.
 
-The right sidebar also has **Actions**: command buttons shared by conversations
-in the same project. Ask the AI to add a button, or click **New action**. Each
+The right sidebar can also show command buttons shared by conversations
+in the same project. Buttons appear only when added, without a fixed Actions section.
+Ask the AI to add a button, or focus the sidebar and press `n`. Each
 button has **Run/Stop**, **Log**, and **Edit** controls. Focus the sidebar with
 Ctrl-Y; Tab selects an action, Enter runs/stops it, `o` toggles its log, `e` edits
 it, and `n` creates one. The editor uses Tab between fields, Enter to save,
@@ -127,8 +128,8 @@ can start the local hub automatically. Command search is available in forms too.
 results, including delegated work.
 
 Conversations have a persistent **Context** sidebar for results, todos and other
-working context. Agents can create named sections with ordered item lists through
-`sidebar_section`, update individual items through `sidebar_item`, and read the
+working context. Agents can add freeform notes or optional named sections with ordered item lists through
+`sidebar_section` (omit `title` for content without a heading), update individual items through `sidebar_item`, and read the
 board through `sidebar_read`. External harnesses receive these tools over MCP;
 the builtin harness receives them directly. Every conversation or factory station
 has its own board. Item ids let an agent replace the latest benchmark result in
@@ -161,11 +162,45 @@ limits of Claude, Codex and OpenCode are raised to 24 hours; a call that has
 waited 23 hours withdraws its question. A waiting question disappears if its
 agent stops.
 
+A conversation can have a **goal**: an objective the assistant keeps working
+toward, turn after turn, until a reviewer confirms it is achieved. `/goal
+OBJECTIVE` sets one (and starts a new conversation if none is open); the agent
+can also set one itself with `goal_set` when you ask it to keep going until
+something is done. `/goal` alone shows it, `/goal pause` stops continuing after
+the current turn, `/goal resume` picks it back up, and `/goal clear` forgets it;
+`/goal --reviewers NAMES OBJECTIVE` chooses who judges it. The goal's line sits
+at the top of the conversation, with its status.
+
+It works the same in every harness, because the factory drives it: when a turn
+ends and the goal is still active, the factory starts the next one itself
+(`factory.goal-loop`), with the objective and what the last review said.
+Codex's own goals stay off. The agent's word never completes a goal:
+`goal_done` (its claim, with the evidence) asks for a review, and only every
+reviewer's ok verdict marks it complete; any other verdict sends the agent back
+with the reasons. The reviewers are site.json `goal_reviewers`, else the
+bundled `goal` (read-only, verdicts achieved / not_achieved / faked); "none" is
+refused. A reviewer that names no harness runs on the conversation's harness
+and model. There is no budget of tokens, time or turns: Esc stops it (and pauses
+the goal), and three turns in a row that change nothing pause it (in a git
+workspace, nothing changed in the tree; elsewhere, no tool calls). `goal_blocked`
+waits for you, and your next message resumes it. A claim no reviewer could
+judge (no model, an unknown reviewer) pauses the goal with the reason. Goals
+live in `goals/<agent>.json` beside the context board.
+
+Factory agents have goals too, once their run is finished (a conversation in
+the run's workspace): `/goal` in their chat, or `GET`/`POST
+/v1/runs/{run}/agents/{station}/goal` (`{action: set, objective, reviewers?}`,
+`resume`, `pause`, `clear`). So do standalone agents: `factory agent run NAME
+--goal OBJECTIVE [--goal-reviewers NAMES]` keeps the agent going, holds back
+`done` until a reviewer accepts the claim, fails the call if the goal pauses or
+blocks, and puts the goal's last state in the result's `"goal"`.
+
 After building, `coil test tests/live/sidebar_live.coil` exercises real MCP
 discovery, updates, invalid requests, persistence and the station finish tool
 without requiring a model account; `coil test tests/live/questions_live.coil` and
 `python3 -m unittest discover -s tests/live -p test_questions_api.py` do the same
-for questions over MCP and the site API.
+for questions over MCP and the site API, and `python3 -m unittest discover -s
+tests/live -p test_goals_api.py` for goals.
 
 A factory is a Markdown file of stations. Each station is one agent with tools,
 working on its own git branch, and it is not done until it calls `finish` and its
@@ -381,10 +416,12 @@ says so (`"ok": false` and a `failure`, exit 1) rather than looking like an
 agent that found nothing. From Coil, `factory.agentkit`'s `run-agent!` is the
 same thing as a library call.
 
-The research-paper factory also has a [daily macOS scheduler](docs/paper-factory.md).
-It persists each day's archive/inspired coin roll, tries OpenCode's free model,
-escalates failures or rejected work to Codex, and exports independently approved
-implementations with beginner-friendly interactive tutorials.
+Factories can be put on a schedule as [flows](docs/flows.md): typed
+s-expression data that `factory flow tick` runs deterministically, retrying
+stuck work on the next model and never giving up on a run. The
+[daily paper](docs/paper-factory.md) is one: a selector nominates two papers, a
+judge picks one, and the interactive article is written, reviewed, revised,
+and reviewed once more, and those last notes are published inside it.
 
 `apps/coil-bugs` works through the `coil-bugs` pad every day. The Mac posts
 the pad through a Gatekeeper route. On the server, a triage run sorts it into
@@ -450,3 +487,8 @@ as failed, never skipped quietly. Per site (`~/.factory/site.json` →
 run process, the daemon, and the overseer; `agents/<station>.json` is each
 agent's conversation. The daemon's API (`GET /` on `127.0.0.1:7788` describes it)
 is what the CLI and the dashboard use, and what your own tools can use.
+
+Factory-wide status is available at
+[Gatekeeper /factory](https://computer.jimmyhmiller.com/factory).
+[Recovery and source freshness](docs/recovery.md) defines automatic checkpoint
+recovery, controller ownership, durable retries, and retirement of obsolete work.

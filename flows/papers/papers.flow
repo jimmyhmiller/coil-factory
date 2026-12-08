@@ -1,0 +1,112 @@
+; The daily paper: a research paper about programming languages, compilers,
+; runtimes or databases, explained in an interactive article.
+;
+; The selector nominates its two best candidates; the judge picks the more
+; interesting one. The article is written, reviewed, revised, and reviewed a
+; final time; that review is published inside the article. A run never fails:
+; an attempt that stalls or leaves bad work is retried on the next model,
+; forever, until a person stops it.
+;
+; Run by `factory flow tick` (paper-factory-flow.timer on the server). The
+; deterministic steps and checks are `paper-steps` (apps/papers).
+
+(Flow
+  name "papers"
+  state "/home/jimmyhmiller/.local/share/paper-factory/flow"
+  site (Site home "/home/jimmyhmiller/.factory" port 7788)
+
+  triggers
+  ((Daily at "09:00" zone "America/Indiana/Indianapolis")
+   ; "Another paper today" on the library page (Gatekeeper's paper-requests).
+   (Requests dir "/var/lib/paper-requests" zone "America/Indiana/Indianapolis"))
+
+  sources
+  (; The best free model the registry (paper-models.timer) has tested.
+   (Source name "free" harness "opencode"
+           pick (Ranked registry "/home/jimmyhmiller/.local/share/paper-factory/state/models.json"
+                        max-age-minutes 120))
+   (Source name "paid" harness "codex" pick (Fixed model "gpt-6.1-sol"))
+   ; The judge: picks the paper and reviews the article.
+   (Source name "judge" harness "codex" pick (Fixed model "gpt-6.1-sol")))
+
+  context "prompts/context.md"
+  idle-minutes 15
+
+  env
+  ((EnvVar name "PAPERS_DATA" value "/home/jimmyhmiller/.local/share/paper-factory/papers")
+   (EnvVar name "PAPERS_OUTPUT" value "/srv/paper-factory")
+   (EnvVar name "PAPERS_ARCHIVE_URL" value "https://jimmyhmiller.com/readings")
+   (EnvVar name "PAPERS_PUBLIC_URL" value "https://computer.jimmyhmiller.com/papers")
+   (EnvVar name "PAPERS_REQUEST_URL" value "/papers/request")
+   (EnvVar name "PAPERS_REGISTRY" value "/home/jimmyhmiller/.local/share/paper-factory/state/models.json")
+   (EnvVar name "PAPERS_SIGNAL_ENV" value "/home/jimmyhmiller/Documents/Code/signal/.env")
+   (EnvVar name "PAPERS_SCHEDULE" value "09:00 daily · America/Indiana/Indianapolis"))
+
+  ; The library page follows every change.
+  on-change ("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "library")
+
+  ignore ("node_modules/" ".cache/" ".npm-cache/" "__pycache__/" ".venv/" ".DS_Store")
+
+  steps
+  ((Step name "seed"
+         action (Command run ("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "seed"))
+         outputs ((Output file "SELECTION.json")))
+
+   (Step name "nominate"
+         action (Agent prompt "prompts/nominate.md" models ("free" "paid"))
+         outputs ((Output file "NOMINEES.json" schema "schemas/nominees.json")
+                  (Output file "CANDIDATES.md")
+                  (Output file "sources/1/paper.txt")
+                  (Output file "sources/2/paper.txt"))
+         checks (("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "check-nominees"))
+         may-change ("NOMINEES.json" "CANDIDATES.md" "sources/**" "research/**" "ISSUES.md"))
+
+   (Step name "pick"
+         action (Agent prompt "prompts/pick.md" models ("judge"))
+         outputs ((Output file "PICK.json" schema "schemas/pick.json")
+                  (Output file "PICK.md"))
+         may-change ("PICK.json" "PICK.md"))
+
+   (Step name "lock"
+         action (Command run ("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "lock"))
+         outputs ((Output file "PAPER.json")
+                  (Output file "source/paper.pdf")
+                  (Output file "source/paper.txt")))
+
+   (Step name "build"
+         action (Agent prompt "prompts/build.md" models ("free" "paid"))
+         outputs ((Output file "index.html") (Output file "CONTEXT.md"))
+         checks (("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "check-article"))
+         may-change ("index.html" "CONTEXT.md" "PLAN.md" "README.md" "ISSUES.md" "src/**" "research/**"))
+
+   (Step name "review"
+         action (Agent prompt "prompts/review.md" models ("judge"))
+         outputs ((Output file "REVIEW.json" schema "schemas/review.json")
+                  (Output file "REVIEW.md"))
+         may-change ("REVIEW.json" "REVIEW.md" "review/**"))
+
+   (Step name "revise"
+         action (Agent prompt "prompts/revise.md" models ("free" "paid"))
+         outputs ((Output file "REVISIONS.json" schema "schemas/revisions.json")
+                  (Output file "REVISIONS.md")
+                  (Output file "index.html"))
+         checks (("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "check-article")
+                 ("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "check-revisions"))
+         may-change ("index.html" "CONTEXT.md" "PLAN.md" "README.md" "ISSUES.md"
+                     "REVISIONS.json" "REVISIONS.md" "src/**" "research/**"))
+
+   ; No revision follows: these notes are published in the article.
+   (Step name "final-review"
+         action (Agent prompt "prompts/final-review.md" models ("judge"))
+         outputs ((Output file "FINAL_REVIEW.json" schema "schemas/final-review.json")
+                  (Output file "FINAL_REVIEW.md"))
+         may-change ("FINAL_REVIEW.json" "FINAL_REVIEW.md" "review/**"))
+
+   (Step name "publish"
+         action (Command run ("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "publish")
+                         timeout-seconds 300))
+
+   ; Signal is a courtesy: the article is already published.
+   (Step name "notify"
+         action (Command run ("/home/jimmyhmiller/.local/share/paper-factory/bin/paper-steps" "notify"))
+         best-effort true)))

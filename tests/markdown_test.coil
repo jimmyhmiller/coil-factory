@@ -3,6 +3,8 @@
 (import "coil.arraylist" :use *)
 (import "coil.slice" :use *)
 (import "tui.canvas" :use *)
+(import "tui.widgets" :use *)
+(import "factory.ui.fmt" :use *)
 (import "tui.width" :use [text-width])
 (import "factory.ui.markdown" :as md)
 (import "factory.ui.chat" :as chat)
@@ -127,3 +129,41 @@
         (when (= (.text l) "hello") (set! output true)))
       (assert (load heading))
       (assert (load output)))))
+
+(deftest conversation-folds-tool-output-without-losing-expanded-results
+  (let [a (malloc-allocator)
+        (mut c) (zeroed chat/Chat)
+        doc
+          (match (jv-parse a
+                           "{\"transcript\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{\\\"command\\\":\\\"coil test\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\"}]}")
+            (Some [v] v)
+            (_ (JNull)))
+        (mut folded) false
+        (mut last-line) false]
+    (chat/chat-init! (mut c) a)
+    (chat/chat-set-transcript! (mut c) doc 1)
+    (for l (iter (chat/chat-lines (mut c) 40))
+      (when (= (.text l) "… 5 more lines") (set! folded true))
+      (when (= (.text l) "eight") (set! last-line true)))
+    (assert (load folded))
+    (assert (not (load last-line)))
+    (set! (.details c) true)
+    (for l (iter (chat/chat-lines (mut c) 40))
+      (when (= (.text l) "eight") (set! last-line true)))
+    (assert (load last-line))))
+
+(deftest long-tool-command-retains-its-status-in-narrow-conversations
+  (let [a (malloc-allocator)
+        (mut canvas) (canvas-new a 26 2)
+        (mut sv) (zeroed ScrollView)
+        (mut l)
+          (chat/line "  "
+                     (ToneMuted)
+                     "$ a command much longer than the panel"
+                     (TonePlain))]
+    (set! (.suffix l) "✓ 1.5s")
+    (set! (.suffix-tone l) (ToneSuccess))
+    (set! (.status-at-right l) true)
+    (chat/draw-lines! (mut canvas) (rect 0 0 26 2) (mut sv) [l] (theme-default))
+    (assert (str-contains? (render-plain a (mut canvas)) "✓ 1.5s"))
+    (canvas-free! (mut canvas))))

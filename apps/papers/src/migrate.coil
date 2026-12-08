@@ -1,0 +1,80 @@
+(module papers.migrate)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.hashmap" :use [HashMap])
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.try" :use *)
+(import "agent.json" :use *)
+(import "factory.text" :use *)
+(import "papers.model" :use *)
+
+;;; Moving from the old Python controller: its paper history and its days,
+;;; read from its state.json, become history.json and library.json. Done
+;;; once; it refuses to overwrite either file.
+
+(defn paper-of [(a (dyn Allocator)) (value JVal) (run (slice u8)) (date (slice u8)) (status (slice u8)) (output (slice u8))]
+  (-> Paper)
+  (Paper :run run :date date :title (text-of a value "title") :url (text-of a value "url")
+         :year (int-of value "year") :mode (text-of a value "mode") :status status :output output))
+
+(defn known? [(a (dyn Allocator)) (papers (ArrayList Paper)) (value JVal)] (-> bool)
+  (let [(mut found) false]
+    (for p (iter papers)
+      (when (same-paper? a (.title p) (.url p) (jv-string-or (jv-get value "title") "") (jv-string-or (jv-get value "url") ""))
+        (set! found true)
+        0))
+    (load found)))
+
+;;; Migrate `old-state`. Returns what the flow engine must be told: `run ID`
+;;; for each old job, whose id no new run may reuse, and `request ID` for each
+;;; request an old job already answered, which must not be queued again.
+(defn migrate [(a (dyn Allocator)) (env Env) (old-state (slice u8))] (-> (Result (ArrayList (slice u8)) (slice u8)))
+  (try (let [lacking (missing a ["PAPERS_DATA" (.data env)])]
+         (when (> (len lacking) 0) (try! (Err [(ArrayList (slice u8)) (slice u8)] (join a ["migrate: " lacking]))))
+         (when (or (file-exists? a (history-path a env)) (file-exists? a (library-path a env)))
+           (try! (Err [(ArrayList (slice u8)) (slice u8)] "migrate: history.json or library.json already exists")))
+         (let [state (match (jv-parse a (try! (read-required a old-state)))
+                       (Some [v] v)
+                       (None [] (try! (Err [JVal (slice u8)] (join a [old-state " is not JSON"])))))
+               (mut papers) (ArrayList::new [Paper] a)
+               (mut entries) (ArrayList::new [Entry] a)
+               (mut ids) (ArrayList::new [(slice u8)] a)
+               seeds (jv-get state "seeds")
+               jobs (jv-get state "jobs")]
+           (for i (range 0 (jv-len seeds))
+             (let [seed (jv-nth seeds i)]
+               (when (not (known? a (load papers) seed))
+                 (push! (mut papers) (paper-of a seed "" "" "published" ""))
+                 0)))
+           (for key (iter (match jobs
+                            (JObj [o] (load o))
+                            (_ (try! (Err [(HashMap (slice u8) JVal) (slice u8)] (join a [old-state " has no jobs object"]))))))
+             (let [job (jv-get jobs key)
+                   id (let [own (text-of a job "id")] (if (> (len own) 0) own (copy-bytes a key)))
+                   date (text-of a job "date")
+                   status (jv-string-or (jv-get job "status") "")
+                   output (text-of a job "output")
+                   paper (jv-get job "paper")
+                   vetoed (jv-get (jv-get job "veto_draw") "vetoed")
+                   published (and (= status "succeeded") (> (len output) 0))]
+               (push! (mut ids) (join a ["run " id]))
+               (let [request (text-of a (jv-get job "request") "id")]
+                 (when (> (len request) 0) (push! (mut ids) (join a ["request " request])) 0))
+               (when (and (> (len (jv-string-or (jv-get vetoed "title") "")) 0) (not (known? a (load papers) vetoed)))
+                 (push! (mut papers) (paper-of a vetoed id date "chosen" ""))
+                 0)
+               (when (and (> (len (jv-string-or (jv-get paper "title") "")) 0) (not (known? a (load papers) paper)))
+                 (push! (mut papers) (paper-of a paper id date (if published "published" "chosen") (if published output "")))
+                 0)
+               (push! (mut entries)
+                      (Entry :id id :date date
+                             :origin (if (= (jv-string-or (jv-get job "origin") "") "request") "request" "schedule")
+                             :status (if published "published" "failed")
+                             :title (text-of a paper "title")
+                             :output (if published output "")))
+               0))
+           (try! (write-history a env (History :papers (load papers))))
+           (try! (write-library a env (Library :entries (load entries))))
+           (Ok (load ids))))))

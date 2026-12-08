@@ -1,5 +1,6 @@
 (module factory.ui.chat)
 (import "coil.alloc" :use [Allocator free])
+(import "coil.math" :use [max])
 (import "coil.arraylist" :use *)
 (import "coil.slice" :use *)
 (import "coil.str" :use [starts-with trim])
@@ -12,6 +13,7 @@
 (import "tui.widgets" :use *)
 (import "factory.ui.fmt" :use *)
 (import "factory.ui.store" :use *)
+(import "factory.goals" :as goals)
 
 ;;; One agent's conversation. History comes from its transcript checkpoint
 ;;; (full fidelity); what happened since the checkpoint comes from the journal
@@ -33,6 +35,7 @@
    (tone Tone)
    (suffix (slice u8))
    (suffix-tone Tone)
+   (status-at-right bool)
    (rich (slice markdown/Span))])
 
 (defn line [(gutter (slice u8))
@@ -46,6 +49,7 @@
     :tone tone
     :suffix ""
     :suffix-tone (ToneMuted)
+    :status-at-right false
     :rich []))
 
 (defn draw-rich! [(c (ptr Canvas))
@@ -58,8 +62,7 @@
   (let [(mut offset) 0]
     (for span (iter spans)
       (let [base
-              (cond (.code span)
-                      (with-bg (.accent-alt theme) (.bg (.selection theme)))
+              (cond (.code span) (.info theme)
                     (.link span) (.accent theme)
                     :else (tone-style theme tone))
             style (with-attrs base (.attrs span))]
@@ -92,10 +95,18 @@
                                    y
                                    (.gutter l)
                                    (tone-style theme (.gutter-tone l)))
+                      suffix-width (text-width (.suffix l))
+                      body-r
+                        (rect-take-left r
+                                        (if (and (.status-at-right l)
+                                                 (> suffix-width 0))
+                                            (max 0
+                                                 (- (.w r) (+ suffix-width 2)))
+                                            (.w r)))
                       tw
                         (if (= (len (.rich l)) 0)
                             (put-text-ellipsis! c
-                                                r
+                                                body-r
                                                 (+ (.x r) gw)
                                                 y
                                                 (.text l)
@@ -110,7 +121,10 @@
                   (when (> (len (.suffix l)) 0)
                     (put-text-ellipsis! c
                                         r
-                                        (+ (+ (.x r) gw) (+ tw 2))
+                                        (if (.status-at-right l)
+                                            (max (+ (.x r) gw)
+                                                 (- (rect-right r) suffix-width))
+                                            (+ (+ (.x r) gw) (+ tw 2)))
                                         y
                                         (.suffix l)
                                         (tone-style theme (.suffix-tone l))))
@@ -403,6 +417,58 @@
                                                     (first-line (js record
                                                                     "message"))])
                                            (severity-tone (js record "severity"))))
+              (= kind "goal.review")
+                (chat--overlay-push! chat
+                                     (item (ItemEvent)
+                                           "◎"
+                                           (concat a
+                                                   ["reviewing the goal ("
+                                                    (js record "reviewers")
+                                                    ")"])
+                                           (ToneInfo)))
+              (= kind "goal.verdict")
+                (chat--overlay-push! chat
+                                     (item (ItemEvent)
+                                           "◎"
+                                           (concat a
+                                                   [(js record "reviewer")
+                                                    (if (> (len (js record
+                                                                    "failure"))
+                                                           0)
+                                                        (concat a
+                                                                [" gave no verdict: "
+                                                                 (first-line (js record
+                                                                                 "failure"))])
+                                                        (concat a
+                                                                [": "
+                                                                 (js record
+                                                                     "verdict")
+                                                                 " — "
+                                                                 (first-line (js record
+                                                                                 "reason"))]))])
+                                           (cond (> (len (js record "failure"))
+                                                    0)
+                                                   (ToneError)
+                                                 (= (js record "level") "ok")
+                                                   (ToneSuccess)
+                                                 (= (js record "level") "alert")
+                                                   (ToneError)
+                                                 :else (ToneWarning))))
+              (= kind "goal.complete")
+                (chat--overlay-push! chat
+                                     (item (ItemEvent)
+                                           "✓"
+                                           "goal complete"
+                                           (ToneSuccess)))
+              (= kind "goal.paused")
+                (chat--overlay-push! chat
+                                     (item (ItemEvent)
+                                           "◎"
+                                           (concat a
+                                                   ["goal paused: "
+                                                    (first-line (js record
+                                                                    "reason"))])
+                                           (ToneWarning)))
               (= kind "agent.retry")
                 (chat--overlay-push! chat
                                      (item (ItemEvent)
@@ -421,7 +487,9 @@
 (defn tool-result-text-for [(a (dyn Allocator)) (record JVal)] (-> (slice u8))
   (let [ms (ji record "ms")
         took (fmt-ms a ms)]
-    (concat a [(if (jb record "ok") "✓ " "✗ ") took])))
+    (concat a
+            [(if (jb record "ok") "✓" "✗")
+             (if (> ms 0) (concat a [" " took]) "")])))
 
 ;;; Ingest `{"cursor", "records"}` read after `(.cursor chat)`.
 (defn chat-ingest-page! [(chat (ptr Chat)) (page JVal)] (-> i64)
@@ -534,7 +602,8 @@
    (width i64)
    (details bool)
    (agent (slice u8))
-   (speaker (slice u8))])
+   (speaker (slice u8))
+   (block (slice u8))])
 
 (defn b--push! [(b (ptr Builder)) (l Line)] (-> i64)
   (push! (.lines b) l)
@@ -553,7 +622,15 @@
   (when (not (= who (.speaker b)))
     (b--blank! b)
     (b--push! b (line "" tone label (if (= who "you") (ToneAccentAlt) tone)))
-    (set! (.speaker b) who))
+    (set! (.speaker b) who)
+    (set! (.block b) ""))
+  0)
+
+;;; Separate changes of content without drawing a rail through the entire turn.
+(defn b--block! [(b (ptr Builder)) (kind (slice u8))] (-> i64)
+  (when (and (> (len (.block b)) 0) (not (= (.block b) kind)))
+    (b--blank! b))
+  (set! (.block b) kind)
   0)
 
 ;;; `text` wrapped under a gutter; at most `max-lines` rows unless details are on
@@ -611,7 +688,10 @@
       ""))
 
 (defn b--user! [(b (ptr Builder)) (from (slice u8)) (text (slice u8))] (-> i64)
-  (cond (= from "operator")
+  (cond (> (len (goals/message-label (.a b) text)) 0)
+          ;; The factory's own goal messages are long and always alike.
+          (b--event! b "◎" (goals/message-label (.a b) text) (ToneAccent))
+        (= from "operator")
           (do
             (b--speaker! b "you" "you" (ToneAccentAlt))
             (b--body! b text "│ " (ToneAccentAlt) (TonePlain) 0))
@@ -634,16 +714,18 @@
 (defn b--thought! [(b (ptr Builder)) (text (slice u8))] (-> i64)
   (when (> (len (trim text)) 0)
     (b--agent! b)
-    (b--body! b text "┊ " (ToneSubtle) (ToneThought) 2))
+    (b--block! b "thought")
+    (b--body! b text "  " (ToneMuted) (ToneThought) 2))
   0)
 
 (defn b--said! [(b (ptr Builder)) (text (slice u8))] (-> i64)
   (when (> (len (trim text)) 0)
     (b--agent! b)
+    (b--block! b "said")
     (for row (iter (markdown/render (.a b) text (- (.width b) 2)))
       (let [(mut l)
-              (line (concat (.a b) ["│ " (.prefix row)])
-                    (ToneAccent)
+              (line (concat (.a b) ["  " (.prefix row)])
+                    (ToneMuted)
                     (.text row)
                     (TonePlain))]
         (set! (.rich l) (.spans row))
@@ -656,18 +738,20 @@
                 (result-tone Tone)
                 (output (slice u8))] (-> i64)
   (b--agent! b)
+  (b--block! b "tool")
   (b--push! b
             (Line
-              :gutter "│ "
-              :gutter-tone (ToneAccent)
+              :gutter "  "
+              :gutter-tone (ToneMuted)
               :text text
-              :tone (ToneMuted)
+              :tone (TonePlain)
               :suffix result
               :suffix-tone result-tone
+              :status-at-right true
               :rich []))
   (when (> (len (trim output)) 0)
     (let [shown (tool-output/present (.a b) output)]
-      (b--body! b (.text shown) "│   " (ToneAccent) (ToneSubtle) 6)))
+      (b--body! b (.text shown) "    " (ToneMuted) (ToneMuted) 3)))
   0)
 
 (defn b--event! [(b (ptr Builder))
@@ -731,10 +815,8 @@
                                                                        tool
                                                                        (js fun
                                                                            "arguments"))])
-                                                (concat a
-                                                        ["→ "
-                                                         (tool-output/summary a
-                                                                              output)])
+                                                (.status (tool-output/present a
+                                                                              output))
                                                 (ToneSubtle)
                                                 output)
                                       (set! k (+ (load k) 1))))))
@@ -766,8 +848,11 @@
 
 (defn b--pending! [(b (ptr Builder)) (p (ptr PendingSend)) (label (slice u8))]
   (-> i64)
-  (b--speaker! b label label (ToneSubtle))
-  (b--body! b (.text p) "│ " (ToneSubtle) (ToneMuted) 0))
+  (if (> (len (goals/message-label (.a b) (.text p))) 0)
+      (b--event! b "◎" (goals/message-label (.a b) (.text p)) (ToneSubtle))
+      (do
+        (b--speaker! b label label (ToneSubtle))
+        (b--body! b (.text p) "│ " (ToneSubtle) (ToneMuted) 0))))
 
 ;;; The conversation as display lines for `width` columns, rebuilt only when
 ;;; something changed.
@@ -785,7 +870,8 @@
               :width (if (< width 8) 8 width)
               :details (.details chat)
               :agent (.agent chat)
-              :speaker ""))
+              :speaker ""
+              :block ""))
       (b--transcript! (mut b)
                       (jv-get (.value (field chat transcript)) "transcript"))
       (b--overlay! (mut b) (field chat overlay))

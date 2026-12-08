@@ -192,3 +192,34 @@
                 (_ (assert false)))))
       (_ (assert false)))
     (registry-free! (mut registry))))
+
+(deftest untitled-context-persists-and-can-gain-or-remove-a-heading
+  (let [a (malloc-allocator)
+        home (fresh-home a "sidebar-freeform")]
+    (ok (sidebar/update! a
+                         home
+                         "assistant"
+                         2
+                         (json a
+                               "{\"section\":\"notes\",\"items\":[{\"id\":\"note\",\"text\":\"A freeform note\"}]}")))
+    (let [v (ok (sidebar/read-board a home "assistant"))
+          section (jv-nth (jv-get v "sections") 0)]
+      (assert (= (sidebar/text section "title") ""))
+      (assert (= (sidebar/text (jv-nth (jv-get section "items") 0) "text")
+                 "A freeform note")))
+    (for title (iter ["Notes" ""])
+      (let [args (json a "{\"section\":\"notes\"}")]
+        (jv-put! args "title" (JStr title))
+        (ok (sidebar/update! a home "assistant" 2 args))
+        (let [v (ok (sidebar/read-board a home "assistant"))
+              section (jv-nth (jv-get v "sections") 0)]
+          (assert (= (sidebar/text section "title") title))
+          (assert-eq (jv-count (jv-get section "items")) 1))))
+    (assert (match (sidebar/update! a
+                                    home
+                                    "assistant"
+                                    2
+                                    (json a
+                                          "{\"section\":\"notes\",\"title\":42}"))
+              (Err [_] true)
+              (_ false)))))

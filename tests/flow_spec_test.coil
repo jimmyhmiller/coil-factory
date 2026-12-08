@@ -1,0 +1,118 @@
+(module factory.flow-spec-test)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "factory.text" :use *)
+(import "factory.flow.spec" :use *)
+(import "factory.flow-test-support" :use *)
+
+;;; Flow files: decoding the data, resolving its paths, and refusing a flow
+;;; that cannot run.
+
+(defn flow-text [(state (slice u8))] (-> (slice u8))
+  (join (malloc-allocator)
+        ["; The flow under test.\n"
+         "(Flow\n"
+         "  name \"papers\"\n"
+         "  state \"" state "\"\n"
+         "  site (Site home \"/tmp/site\" port 7788)\n"
+         "  triggers ((Daily at \"09:00\" zone \"America/Indiana/Indianapolis\")) ; once a day\n"
+         "  sources ((Source name \"free\" harness \"opencode\" pick (Ranked registry \"/tmp/models.json\" max-age-minutes 120))\n"
+         "           (Source name \"paid\" harness \"codex\" pick (Fixed model \"gpt-test\")))\n"
+         "  context \"prompts/context.md\"\n"
+         "  ignore (\"node_modules/\")\n"
+         "  steps\n"
+         "  ((Step name \"seed\" action (Command run (\"bin/seed\" \"--now\"))\n"
+         "         outputs ((Output file \"SELECTION.json\")))\n"
+         "   (Step name \"pick\" action (Agent prompt \"prompts/pick.md\" models (\"free\" \"paid\"))\n"
+         "         outputs ((Output file \"PICK.json\" schema \"schemas/pick.json\"))\n"
+         "         checks ((\"sh\" \"-c\" \"true\"))\n"
+         "         may-change (\"PICK.json\" \"notes/**\"))))\n"]))
+
+(defn fixture! [(a (dyn Allocator)) (dir (slice u8))] (-> i64)
+  (write! a (path-join a dir "prompts/context.md") "Shared context.")
+  (write! a (path-join a dir "prompts/pick.md") "Pick one.")
+  (write! a (path-join a dir "schemas/pick.json") "{\"type\":\"object\",\"required\":[\"choice\"]}")
+  (write! a (path-join a dir "bin/seed") "#!/bin/sh\n")
+  0)
+
+(deftest decodes-a-flow-and-resolves-its-paths
+         (let [a (malloc-allocator)
+               dir (temp-dir a "decode")]
+           (fixture! a dir)
+           (write! a (path-join a dir "papers.flow") (flow-text (path-join a dir "state")))
+           (match (load-flow a (path-join a dir "papers.flow"))
+             (Err [why] (do (println "{s}" why) (assert false)))
+             (Ok [flow]
+                 (do
+                   (assert (= (.name flow) "papers"))
+                   (assert (= (.idle-minutes flow) 15))
+                   (assert (= (.context flow) (path-join a dir "prompts/context.md")))
+                   (assert (= (len (.steps flow)) 2))
+                   (let [seed (get (.steps flow) 0)
+                         pick (get (.steps flow) 1)]
+                     (match (.action seed)
+                       (Command [run timeout]
+                                (do
+                                  (assert (= (get run 0) (path-join a dir "bin/seed")))
+                                  (assert (= (get run 1) "--now"))
+                                  (assert (= timeout 60))))
+                       (_ (assert false)))
+                     (match (.action pick)
+                       (Agent [prompt models tools idle]
+                              (do
+                                (assert (= prompt (path-join a dir "prompts/pick.md")))
+                                (assert (= (len models) 2))
+                                (assert (= idle 0))))
+                       (_ (assert false)))
+                     ;; A program with no `/` is found on PATH when it runs.
+                     (assert (= (get (get (.checks pick) 0) 0) "sh"))
+                     (assert (= (.schema (get (.outputs pick) 0)) (path-join a dir "schemas/pick.json")))
+                     (assert (= (len (.may-change pick)) 2))
+                     (assert (not (.best-effort seed)))))))))
+
+(deftest refuses-a-flow-that-cannot-run
+         (let [a (malloc-allocator)
+               dir (temp-dir a "refuse")
+               text
+                 (join a
+                       ["(Flow name \"Bad Name\" state \"relative\" site (Site home \"/tmp\" port 0)\n"
+                        " triggers ((Daily at \"9am\" zone \"Mars/Olympus\") (Daily at \"10:00\" zone \"UTC\"))\n"
+                        " sources ((Source name \"paid\" harness \"codex\" pick (Fixed model \"\")))\n"
+                        " steps ((Step name \"a\" action (Agent prompt \"missing.md\" models (\"nobody\")))\n"
+                        "        (Step name \"a\" action (Command run ()) best-effort true\n"
+                        "              outputs ((Output file \"../escape\" schema \"nope.json\"))\n"
+                        "              may-change (\"x\"))))"])]
+           (write! a (path-join a dir "bad.flow") text)
+           (match (load-flow a (path-join a dir "bad.flow"))
+             (Ok [_] (assert false))
+             (Err [why]
+                  (do
+                    (for expected (iter ["the flow's name is lowercase letters, digits and dashes"
+                                         "state must be an absolute path"
+                                         "the site's port must be 1 to 65535"
+                                         "a Daily trigger's at is HH:MM, not 9am"
+                                         "unknown time zone Mars/Olympus"
+                                         "a flow has at most one Daily trigger"
+                                         "model source paid names no model"
+                                         "step a: prompt"
+                                         "step a: no model source is named nobody"
+                                         "two steps are named a"
+                                         "step a runs no program"
+                                         "step a: may-change limits agents"
+                                         "step a: output ../escape is not a path inside the repository"
+                                         "nope.json does not exist"])
+                      (when (not (contains? why expected))
+                        (println "missing problem: {s}\nin: {s}" expected why)
+                        (assert false)
+                        0))
+                    0)))))
+
+(deftest rejects-text-that-is-not-a-flow
+         (let [a (malloc-allocator)
+               dir (temp-dir a "garbage")]
+           (write! a (path-join a dir "x.flow") "(Flow name \"x\" steps")
+           (match (load-flow a (path-join a dir "x.flow"))
+             (Ok [_] (assert false))
+             (Err [why] (assert (contains? why "not a flow"))))))

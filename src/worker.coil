@@ -24,6 +24,7 @@
 (import "factory.prompts" :use *)
 (import "factory.review" :use *)
 (import "factory.approval" :as approval)
+(import "factory.goal-loop" :as goal-loop)
 (import "factory.reviewer"
         :use
         [ReviewerSpec parse-reviewer ReviewerOk ReviewerBad
@@ -519,7 +520,7 @@
               made
                 (match (station-agent a
                                       (field worker config)
-                                      (agent-request worker station gate)
+                                      (agent-request worker station gate false)
                                       observer
                                       control)
                   (AgentReady [ready] ready)
@@ -1560,7 +1561,8 @@
 ;;; What `station-agent` needs to make a station's agent.
 (defn agent-request [(worker (ptr Worker))
                      (station (ptr StationSpec))
-                     (gate (slice u8))] (-> AgentRequest)
+                     (gate (slice u8))
+                     (goals bool)] (-> AgentRequest)
   (AgentRequest
     :service-tier ""
     :harness (harness-for worker station)
@@ -1575,7 +1577,8 @@
     :state-key ""
     :extra-tools (no-extra-tools)
     :agent-server (no-agent-server)
-    :stop-tool ""))
+    :stop-tool ""
+    :goals goals))
 
 (defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
   (let [(mut out) (StrBuf::new a)]
@@ -1688,11 +1691,12 @@
             control
               (journal-control-new a (.events worker) name (field worker state))
             observer (journal-observer a worker name checkpoint)
+            watching (box! a goal-loop/GoalWatch (goal-loop/watch observer))
             agent
               (match (station-agent a
                                     (field worker config)
-                                    (agent-request worker station "")
-                                    observer
+                                    (agent-request worker station "" true)
+                                    watching
                                     control)
                 (AgentReady [ready] (.harness ready))
                 (AgentUnavailable [message]
@@ -1715,7 +1719,19 @@
           (Err [failure] 0))
         (harness-add-user! agent (conversation-note))
         (emit! worker (ev-agent a "conversation.started" name))
-        (let [stop (harness-run! agent)
+        (let [stop (goal-loop/pursue! a
+                                      (goal-loop/GoalScope
+                                        :config (field worker config)
+                                        :root (run-dir a (.home worker) (.id (field worker run)))
+                                        :agent name
+                                        :workspace (.workspace worker)
+                                        :harness (harness-for worker station)
+                                        :model (model-for worker station))
+                                      agent
+                                      watching
+                                      control
+                                      worker
+                                      (goal-loop/reviewer-judge a))
               reply
                 (match stop
                   (Replied [text] text)
@@ -1733,6 +1749,10 @@
                            reply
                            4000))
           0)))))
+
+(impl goal-loop/GoalHost Worker
+  (goal-record! [(self (ptr Worker)) (record JVal)] (-> i64)
+    (emit! self record)))
 
 (defn now-wall [] (-> i64)
   (wall-ms))

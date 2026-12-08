@@ -2,6 +2,8 @@
 (import "factory.actions" :as actions)
 (import "factory.sidebar" :as sidebar)
 (import "factory.questions" :as questions)
+(import "factory.goals" :as goals)
+(import "factory.goal-loop" :as goal-loop)
 (import "coil.alloc" :use *)
 (import "coil.arraylist" :use *)
 (import "coil.serde.value" :use *)
@@ -38,6 +40,11 @@
 ;;; `attempts` times. A reply without a tool call gets one reminder that only
 ;;; tool calls are kept; a second is a failure. A failure is always reported
 ;;; as one (`ok` false and a `failure`), never as an agent that found nothing.
+;;;
+;;; A call with a `goal` gives the agent the goal tools (factory.goals) and
+;;; keeps it working turn after turn (factory.goal-loop); `done` is refused
+;;; until a reviewer accepts its claim, and a goal that pauses or blocks
+;;; fails the call, with the goal's last state in the result.
 
 (defstruct AgentCall
   [(input (slice u8))
@@ -57,7 +64,11 @@
    (state-dir (slice u8))
    ;;; The program that answers `_mcp-agent` for an outside harness; "" is
    ;;; this program, which must then dispatch it to `agent-server-main`.
-   (server-program (slice u8))])
+   (server-program (slice u8))
+   ;;; An objective to pursue until a reviewer confirms it; "" for none.
+   (goal (slice u8))
+   ;;; Who judges the goal; "" for the site's `goal_reviewers`.
+   (goal-reviewers (slice u8))])
 
 (defn agent-call [(input (slice u8)) (workdir (slice u8)) (home (slice u8))]
   (-> AgentCall)
@@ -68,7 +79,9 @@
     :workdir workdir
     :home home
     :state-dir ""
-    :server-program ""))
+    :server-program ""
+    :goal ""
+    :goal-reviewers ""))
 
 (defstruct AgentResult
   [(ok bool)
@@ -88,7 +101,9 @@
    ;;; every run; "" when they are complete.
    (usage-unknown (slice u8))
    ;;; The conversation, for `harness-restore!`; "" when it never started.
-   (checkpoint (slice u8))])
+   (checkpoint (slice u8))
+   ;;; The goal's last state, for a call with one; JNull otherwise.
+   (goal JVal)])
 
 ;;; A control for an agent nobody steers: it never pauses or cancels and
 ;;; brings no messages.
@@ -166,7 +181,8 @@
     :cached-input-tokens 0
     :output-tokens 0
     :usage-unknown ""
-    :checkpoint ""))
+    :checkpoint ""
+    :goal (JNull)))
 
 ;;; Whether the agent runs commands: run tools, mcp servers, or a gate.
 (defn has-commands? [(spec (ptr AgentSpec))] (-> bool)
@@ -257,6 +273,75 @@
 (const REMINDER
        "You replied without calling a tool. Only your tool calls are kept: use your tools, then call `done`.")
 
+;;; What an agent with a goal is told about it, after its instructions.
+(defn goal-note [(a (dyn Allocator)) (prefix (slice u8))] (-> (slice u8))
+  (kit-cat a
+           ["\n\n## Your goal\n\nYou also have a goal, which `"
+            prefix
+            "goal_get` reads. You keep working on it turn after turn. When it is achieved and you have verified it, call `"
+            prefix
+            "goal_done` with each requirement and its evidence, and end your turn: a reviewer judges the claim against the workspace. Call `"
+            prefix
+            DONE-TOOL
+            "` only after the reviewer has accepted it. Call `"
+            prefix
+            "goal_blocked` if you cannot go on."]))
+
+(defn goal-accepted-message [(a (dyn Allocator)) (prefix (slice u8))] (-> (slice u8))
+  (kit-cat a
+           ["[goal] A reviewer accepted your claim: the goal is achieved. Call `"
+            prefix
+            DONE-TOOL
+            "` with a short summary."]))
+
+(defn goal-open-message [(a (dyn Allocator)) (prefix (slice u8)) (status (slice u8))]
+  (-> (slice u8))
+  (kit-cat a
+           ["[goal] The goal is "
+            status
+            ", not achieved: `"
+            prefix
+            DONE-TOOL
+            "` waits until a reviewer accepts it. Finish the work, call `"
+            prefix
+            "goal_done` with the evidence, and end your turn."]))
+
+;;; What a call's goal runs with.
+(defstruct GoalRun
+  [(scope goal-loop/GoalScope)
+   (watching (ptr goal-loop/GoalWatch))
+   (control (dyn AgentControl))
+   (host (dyn goal-loop/GoalHost))
+   (judge (dyn goal-loop/GoalJudge))
+   ;;; What the harness puts in front of the goal tools' names.
+   (prefix (slice u8))])
+
+;;; A call's goal records nothing as it goes; the result carries its last
+;;; state.
+(defstruct Unrecorded [(unused u8)])
+
+(impl goal-loop/GoalHost Unrecorded
+  (goal-record! [(self (ptr Unrecorded)) (record JVal)] (-> i64)
+    0))
+
+(defn run-turn! [(a (dyn Allocator)) (harness (dyn Harness)) (goal (Option GoalRun))]
+  (-> AgentStop)
+  (match goal
+    (None [] (harness-run! harness))
+    (Some [g]
+          (goal-loop/pursue! a
+                             (.scope g)
+                             harness
+                             (.watching g)
+                             (.control g)
+                             (.host g)
+                             (.judge g)))))
+
+(defn goal-doc [(a (dyn Allocator)) (goal (Option GoalRun))] (-> JVal)
+  (match goal
+    (None [] (JNull))
+    (Some [g] (goals/view a (.root (.scope g)) (.agent (.scope g))))))
+
 ;;; The reports as JSON: `[{"number": N, "tool": …, "arguments": {…}}]`.
 (defn reports-json [(a (dyn Allocator)) (reports (ArrayList Report))] (-> JVal)
   (let [out (jv-array a)]
@@ -342,8 +427,12 @@
                  (system (slice u8))
                  (sink (ptr Collected))
                  (gate (dyn ResultGate))
-                 (results-file (slice u8))] (-> AgentResult)
+                 (results-file (slice u8))
+                 (goal (Option GoalRun))] (-> AgentResult)
   (let [(mut reminded) false
+        (mut accepted) false
+        (mut early) 0
+        prefix (match goal (Some [g] (.prefix g)) (None [] ""))
         (mut ok) false
         (mut summary) ""
         (mut failure) ""
@@ -351,13 +440,27 @@
         attempts (agent-attempts spec)]
     (harness-add-system! harness system)
     (harness-add-user! harness (agent-input-message a input))
-    (loop (match (harness-run! harness)
+    (loop (match (run-turn! a harness goal)
             (Finished [call result]
                       (let [said (call-string call "summary")
+                            open
+                              (let [status (goals/text (goal-doc a goal) "status")]
+                                (if (or (= (len status) 0) (= status "complete")) "" status))
                             loaded
                               (if (> (len results-file) 0)
                                   (collected-load! sink results-file)
                                   (Ok [i64 (slice u8)] 0))]
+                        (when (> (len open) 0)
+                          (set! early (+ (load early) 1))
+                          (when (>= (load early) 3)
+                            (set! failure
+                                  (kit-cat a
+                                           ["the agent called done three times while its goal was "
+                                            open
+                                            "; only a reviewer completes it"]))
+                            (break))
+                          (harness-add-user! harness (goal-open-message a prefix open))
+                          (continue))
                         (match loaded
                           (Err [message] (do (set! failure message) (break)))
                           (Ok [_]
@@ -404,6 +507,23 @@
                                                                                    ", then call `done` again."]))
                                                       0))))))))))
             (Replied [text]
+                     (let [doc (goal-doc a goal)
+                           status (goals/text doc "status")]
+                       (cond (and (= status "complete") (not (load accepted)))
+                               (do
+                                 (set! accepted true)
+                                 (harness-add-user! harness (goal-accepted-message a prefix))
+                                 (continue))
+                             (or (= status "paused") (= status "blocked"))
+                               (do
+                                 (set! failure
+                                       (kit-cat a
+                                                ["the goal is "
+                                                 status
+                                                 ": "
+                                                 (goals/text doc "reason")]))
+                                 (break))
+                             :else 0))
                      (if (load reminded)
                          (do
                            (set! failure
@@ -438,7 +558,8 @@
       :cached-input-tokens 0
       :output-tokens 0
       :usage-unknown ""
-      :checkpoint (harness-checkpoint harness a))))
+      :checkpoint (harness-checkpoint harness a)
+      :goal (goal-doc a goal))))
 
 ;; ---------------------------------------------------------------------------
 ;; Running an agent
@@ -549,7 +670,8 @@
     :state-key ""
     :extra-tools (no-extra-tools)
     :agent-server (no-agent-server)
-    :stop-tool DONE-TOOL))
+    :stop-tool DONE-TOOL
+    :goals false))
 
 (defn finish-result [(result (ptr AgentResult))
                      (ready StationAgent)
@@ -562,6 +684,53 @@
     (set! (.usage-unknown result) (.unknown counting))
     0))
 
+;;; What a call's goal runs with, once its agent is made; None without one.
+(defn goal-run [(a (dyn Allocator))
+                (config (ptr SiteConfig))
+                (spec (ptr AgentSpec))
+                (call AgentCall)
+                (root (slice u8))
+                (watching (ptr goal-loop/GoalWatch))
+                (control (dyn AgentControl))
+                (prefix (slice u8))] (-> (Option GoalRun))
+  (if (= (len (.goal call)) 0)
+      (None)
+      (Some (GoalRun
+              :scope
+                (goal-loop/GoalScope
+                  :config config
+                  :root root
+                  :agent (.name spec)
+                  :workspace (.workdir call)
+                  :harness (cond (> (len (.harness call)) 0) (.harness call)
+                                 (> (len (.harness spec)) 0) (.harness spec)
+                                 :else (.default-harness config))
+                  :model (if (> (len (.model call)) 0) (.model call) (.model spec)))
+              :watching watching
+              :control control
+              :host (box! a Unrecorded (Unrecorded :unused 0))
+              :judge (goal-loop/reviewer-judge a)
+              :prefix prefix))))
+
+;;; Set the call's goal in `root` before the agent starts; why not, or "".
+(defn goal-problem [(a (dyn Allocator))
+                    (spec (ptr AgentSpec))
+                    (call AgentCall)
+                    (root (slice u8))] (-> (slice u8))
+  (cond (= (len (.goal call)) 0) ""
+        (= (len (.workdir call)) 0)
+          "a goal needs a directory to work in: its reviewer judges what is there"
+        :else
+          (match (goals/set-goal! a root (.name spec) (.goal call) "you" (.goal-reviewers call))
+            (Ok [_] "")
+            (Err [why] (kit-cat a ["the goal could not be set: " why])))))
+
+(defn with-goal-note [(a (dyn Allocator))
+                      (call AgentCall)
+                      (system (slice u8))
+                      (prefix (slice u8))] (-> (slice u8))
+  (if (= (len (.goal call)) 0) system (kit-cat a [system (goal-note a prefix)])))
+
 ;;; The builtin harness: the tools run here.
 (defn run-in-process! [(a (dyn Allocator))
                        (config (ptr SiteConfig))
@@ -572,42 +741,79 @@
                        (gate (dyn ResultGate))
                        (observer (dyn AgentObserver))
                        (control (dyn AgentControl))] (-> AgentResult)
-  (let [sink (box! a Collected (collected-new a))
-        context (box! a ControlledContext (ControlledContext :control control))]
-    (match (agent-tool-list a spec (.input call) place sink context)
-      (Err [message] (failed-result a message))
-      (Ok [made]
-          (let [(mut tools) made
-                counting (box! a Counting (counting-new a observer))
-                (mut request) (base-request spec call harness-name)]
-            (set! (.extra-tools request) (slice (.tools tools)))
-            (let [result
-                    (match (station-agent a
-                                          config
-                                          (load request)
-                                          counting
-                                          control)
-                      (AgentUnavailable [message] (failed-result a message))
-                      (AgentReady [ready]
-                                  (let [system
-                                          (agent-system-prompt a
-                                                               spec
-                                                               (.workdir call)
-                                                               (.tools-note ready)
-                                                               (.tool-prefix ready))
-                                        (mut result)
-                                          (converse! a
-                                                     (.harness ready)
-                                                     spec
-                                                     (.input call)
-                                                     system
-                                                     sink
-                                                     gate
-                                                     "")]
-                                    (finish-result (mut result) ready counting)
-                                    (load result))))]
-              (agent-tools-close! (mut tools))
-              result))))))
+  (block :inside
+    (let [sink (box! a Collected (collected-new a))
+          context (box! a ControlledContext (ControlledContext :control control))
+          temporary (and (> (len (.goal call)) 0) (= (len (.state-dir call)) 0))
+          root (cond (= (len (.goal call)) 0) ""
+                     temporary
+                       (match (make-temp-dir a (.name spec))
+                         (Err [message] (return-from :inside (failed-result a message)))
+                         (Ok [made] made))
+                     :else
+                       (match (atomic/ensure-dir! a (.state-dir call) 448)
+                         (Err [_]
+                              (return-from :inside
+                                (failed-result a (kit-cat a ["could not create " (.state-dir call)]))))
+                         (Ok [_] (.state-dir call))))
+          problem (goal-problem a spec call root)
+          result
+            (if (> (len problem) 0)
+                (failed-result a problem)
+                (match (agent-tool-list a spec (.input call) place sink context)
+                  (Err [message] (failed-result a message))
+                  (Ok [made]
+                      (let [(mut tools) made
+                            (mut offered) (ArrayList::new [(dyn Tool)] a)
+                            counting (box! a Counting (counting-new a observer))
+                            watching (box! a goal-loop/GoalWatch (goal-loop/watch counting))
+                            (mut request) (base-request spec call harness-name)]
+                        (for tool (iter (.tools tools)) (push-tool! (mut offered) tool))
+                        (when (> (len root) 0)
+                          (for tool (iter (goals/tools a root (.name spec)))
+                            (push-tool! (mut offered) tool))
+                          0)
+                        (set! (.extra-tools request) (slice offered))
+                        (let [result
+                                (match (station-agent a
+                                                      config
+                                                      (load request)
+                                                      watching
+                                                      control)
+                                  (AgentUnavailable [message] (failed-result a message))
+                                  (AgentReady [ready]
+                                              (let [system
+                                                      (with-goal-note a
+                                                                      call
+                                                                      (agent-system-prompt a
+                                                                                           spec
+                                                                                           (.workdir call)
+                                                                                           (.tools-note ready)
+                                                                                           (.tool-prefix ready))
+                                                                      (.tool-prefix ready))
+                                                    (mut result)
+                                                      (converse! a
+                                                                 (.harness ready)
+                                                                 spec
+                                                                 (.input call)
+                                                                 system
+                                                                 sink
+                                                                 gate
+                                                                 ""
+                                                                 (goal-run a
+                                                                           config
+                                                                           spec
+                                                                           call
+                                                                           root
+                                                                           watching
+                                                                           control
+                                                                           (.tool-prefix ready)))]
+                                                (finish-result (mut result) ready counting)
+                                                (load result))))]
+                          (agent-tools-close! (mut tools))
+                          result)))))]
+      (when temporary (atomic/remove-tree! a root) 0)
+      result)))
 
 ;;; OpenCode or Codex: the agent runs in that program, and `_mcp-agent`
 ;;; serves its tools to it.
@@ -665,7 +871,11 @@
                       (mut server) (ArrayList::new [(slice u8)] a)
                       sink (box! a Collected (collected-new a))
                       counting (box! a Counting (counting-new a observer))
+                      watching (box! a goal-loop/GoalWatch (goal-loop/watch counting))
+                      problem (goal-problem a spec call dir)
                       (mut request) (base-request spec call harness-name)]
+                  (when (> (len problem) 0)
+                    (return-from :prepared (failed-result a problem)))
                   (set! (.run-dir request) dir)
                   (for word (iter [program
                                    "_mcp-agent"
@@ -686,20 +896,27 @@
                                    "--isolation"
                                    (.isolation config)])
                     (push! (mut server) word))
+                  (when (> (len (.goal call)) 0)
+                    (for word (iter ["--goal-root" dir "--goal-agent" (.name spec)])
+                      (push! (mut server) word))
+                    0)
                   (set! (.agent-server request) (slice server))
                   (match (station-agent a
                                         config
                                         (load request)
-                                        counting
+                                        watching
                                         control)
                     (AgentUnavailable [message] (failed-result a message))
                     (AgentReady [ready]
                                 (let [system
-                                        (agent-system-prompt a
-                                                             spec
-                                                             (.workdir call)
-                                                             (.tools-note ready)
-                                                             (.tool-prefix ready))
+                                        (with-goal-note a
+                                                        call
+                                                        (agent-system-prompt a
+                                                                             spec
+                                                                             (.workdir call)
+                                                                             (.tools-note ready)
+                                                                             (.tool-prefix ready))
+                                                        (.tool-prefix ready))
                                       (mut result)
                                         (converse! a
                                                    (.harness ready)
@@ -708,7 +925,15 @@
                                                    system
                                                    sink
                                                    gate
-                                                   results-file)]
+                                                   results-file
+                                                   (goal-run a
+                                                             config
+                                                             spec
+                                                             call
+                                                             dir
+                                                             watching
+                                                             control
+                                                             (.tool-prefix ready)))]
                                   (finish-result (mut result) ready counting)
                                   ;; When the tools could not be served, the server said why.
                                   (when (not (.ok result))
@@ -738,7 +963,8 @@
 ;;;      "reports": [{"number": N, "tool": …, "arguments": {…}}],
 ;;;      "model": "…", "usage": {"input_tokens": N, "output_tokens": N}}
 ;;;
-;;; with `"failure": "…"` when `ok` is false.
+;;; with `"failure": "…"` when `ok` is false, and `"goal": {…}` (its last
+;;; state: status, round, reason, the reviewers' notes) for a call with one.
 (defn agent-result-json [(a (dyn Allocator))
                          (name (slice u8))
                          (result (ptr AgentResult))] (-> JVal)
@@ -757,6 +983,7 @@
       (jv-put! usage "incomplete" (JStr (.usage-unknown result)))
       0)
     (jv-put! out "usage" usage)
+    (when (not (jv-null? (.goal result))) (jv-put! out "goal" (.goal result)) 0)
     out))
 
 ;; ---------------------------------------------------------------------------
@@ -773,7 +1000,10 @@
    (isolation (slice u8))
    (ready (slice u8))
    (sidebar-root (slice u8))
-   (sidebar-agent (slice u8))])
+   (sidebar-agent (slice u8))
+   ;;; Where the call's goal is kept, and its scope; "" without a goal.
+   (goal-root (slice u8))
+   (goal-agent (slice u8))])
 
 (defn server-args [(args (slice (slice u8)))] (-> ServerArgs)
   (let [(mut out)
@@ -788,7 +1018,9 @@
             :isolation "none"
             :ready ""
             :sidebar-root ""
-            :sidebar-agent "")
+            :sidebar-agent ""
+            :goal-root ""
+            :goal-agent "")
         (mut i) 0]
     (loop (if (>= (+ (load i) 1) (len args))
               (break)
@@ -806,6 +1038,8 @@
                       (= flag "--sidebar-root") (set! (.sidebar-root out) value)
                       (= flag "--sidebar-agent")
                         (set! (.sidebar-agent out) value)
+                      (= flag "--goal-root") (set! (.goal-root out) value)
+                      (= flag "--goal-agent") (set! (.goal-agent out) value)
                       :else 0)
                 (set! i (+ (load i) 2)))))
     (load out)))
@@ -914,6 +1148,10 @@
                                                                     (mut registry)
                                                                     (.sidebar-root args)
                                                                     (.sidebar-agent args))
+                                               (goals/register! a
+                                                                (mut registry)
+                                                                (.goal-root args)
+                                                                (.goal-agent args))
                                                (for tool (iter (.tools tools))
                                                  (when (not (registry-add! (mut registry)
                                                                            tool))

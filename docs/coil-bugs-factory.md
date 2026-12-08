@@ -30,8 +30,9 @@ the Gatekeeper function. Gatekeeper functions are Rust cdylibs
 
 ## What happens to a bug
 
-1. **Snapshot.** On its first heartbeat of each local day, the Mac posts
-   every live cell of the pad. `launchd` runs the heartbeat every 15 minutes
+1. **Snapshot.** On each heartbeat with changed report content, and at least
+   once each local day, the Mac posts every live cell of the pad. An empty pad
+   withdraws old reports. `launchd` runs the heartbeat every 15 minutes
    while the Mac is awake, at login, and as soon as it wakes, so a day the
    Mac was asleep at any given time is still covered.
 2. **Triage** (`factories/coil-bugs/triage.md`). When a snapshot's cells
@@ -106,11 +107,12 @@ built as a metaprogram. Jimmy edits that file; agents read it.
   minutes without progress, 2 hours inside a gate), the 10-hour limit, an
   agent that stops to ask (nobody answers here; its question goes into the
   note), or a result whose re-checks fail.
-- **Infrastructure failures** halt the factory and keep the bug queued: a run
-  that ends `failed` or `lost`, or a run the site refuses (for example a
-  model Codex won't serve). Fix the cause, then run
-  `coil-bugs controller --config ~/.local/share/coil-bugs/config.json --resume`.
-  The status pad shows the halt.
+- **Infrastructure failures** keep valid work queued and schedule automatic
+  retry with backoff. Every heartbeat revalidates the current pad before work
+  starts. Removed reports retire, changed active reports stop their obsolete
+  attempt, and fresh triage precedes new work. Previously permanent halts migrate
+  automatically. `enabled: false` remains an explicit operator hold. See
+  [Recovery and source freshness](recovery.md).
 
 ## Where things are
 

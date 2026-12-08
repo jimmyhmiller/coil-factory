@@ -1,0 +1,148 @@
+(module json_schema.decimal)
+(import "coil.alloc" :use *)
+(import "coil.math" :use [max])
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+
+(export equal? compare integral? count-bound)
+
+(defstruct Decimal
+  [(negative bool) (digits (slice u8)) (exponent (slice u8)) (adjustment i64)])
+
+;;; Split a parsed JSON number into significant digits and a power of ten.
+;;; The exponent stays in decimal text so even very large powers compare exactly.
+(defn normalize [(text (slice u8)) (buffer (mut StrBuf))] (-> Decimal)
+  (let [negative (= (get text 0) 45)
+        (mut fraction) false
+        (mut fraction-count) 0
+        (mut exponent-start) (len text)
+        (mut last-significant) 0]
+    (for [index (if negative 1 0) (len text)]
+      (let [byte (get text index)]
+        (cond (or (= byte 101) (= byte 69))
+                (do (set! exponent-start (+ index 1)) (break))
+              (= byte 46) (set! fraction true)
+              :else
+                (do
+                  (when (load fraction) (set! fraction-count (+ (load fraction-count) 1)))
+                  (when (or (!= byte 48) (> (len (load buffer)) 0))
+                    (push! (mut buffer) byte)
+                    (when (!= byte 48) (set! last-significant (len (load buffer)))))))))
+    (let [digits (str (load buffer))]
+      (Decimal :negative negative
+               :digits (subslice digits 0 (load last-significant))
+               :exponent (subslice text (load exponent-start) (len text))
+               :adjustment (- (- (len digits) (load last-significant)) (load fraction-count))))))
+
+(defn has-sign? [(exponent (slice u8))] (-> bool)
+  (and (> (len exponent) 0) (or (= (get exponent 0) 43) (= (get exponent 0) 45))))
+
+(defn exponent-sign [(exponent (slice u8))] (-> i64)
+  (if (and (> (len exponent) 0) (= (get exponent 0) 45)) -1 1))
+
+;;; Compute sign * left - sign * right + adjustment, one decimal column at a
+;;; time. A floor-division carry preserves the sign of the final difference.
+(defn compare-powers [(left Decimal) (right Decimal) (offset i64)] (-> i64)
+  (let [lx (.exponent left)
+        rx (.exponent right)
+        left-start (if (has-sign? lx) 1 0)
+        right-start (if (has-sign? rx) 1 0)
+        left-count (- (len lx) left-start)
+        right-count (- (len rx) right-start)
+        left-sign (exponent-sign lx)
+        right-sign (exponent-sign rx)
+        (mut carry) (+ (- (.adjustment left) (.adjustment right)) offset)
+        (mut nonzero) false]
+    (for [column 0 (max left-count right-count)]
+      (let [ld (if (< column left-count) (- (cast i64 (get lx (- (- (len lx) column) 1))) 48) 0)
+            rd (if (< column right-count) (- (cast i64 (get rx (- (- (len rx) column) 1))) 48) 0)
+            total (+ (load carry) (- (* left-sign ld) (* right-sign rd)))]
+        (let [remainder (% total 10)]
+          (when (!= remainder 0) (set! nonzero true))
+          (set! carry (if (< remainder 0) (- (/ total 10) 1) (/ total 10))))))
+    (cond (< (load carry) 0) -1
+          (or (> (load carry) 0) (load nonzero)) 1
+          :else 0)))
+
+(defn equal? [(a (dyn Allocator)) (left (slice u8)) (right (slice u8))] (-> bool)
+  (if (= left right)
+      true
+      (let [(mut left-buffer) (StrBuf::new a)
+            (mut right-buffer) (StrBuf::new a)]
+        (defer (free! (mut right-buffer)))
+        (defer (free! (mut left-buffer)))
+        (let [l (normalize left (mut left-buffer))
+              r (normalize right (mut right-buffer))]
+          (and (= (.digits l) (.digits r))
+               (or (= (len (.digits l)) 0)
+                   (and (= (.negative l) (.negative r)) (= (compare-powers l r 0) 0))))))))
+
+(defn compare-digits [(left (slice u8)) (right (slice u8))] (-> i64)
+  (block :digits
+    (for [index 0 (max (len left) (len right))]
+      (let [ld (if (< index (len left)) (get left index) 48)
+            rd (if (< index (len right)) (get right index) 48)]
+        (when (!= ld rd) (return-from :digits (if (< ld rd) -1 1)))))
+    0))
+
+(defn compare [(a (dyn Allocator)) (left (slice u8)) (right (slice u8))] (-> i64)
+  (let [(mut left-buffer) (StrBuf::new a)
+        (mut right-buffer) (StrBuf::new a)]
+    (defer (free! (mut right-buffer)))
+    (defer (free! (mut left-buffer)))
+    (let [l (normalize left (mut left-buffer))
+          r (normalize right (mut right-buffer))
+          ld (.digits l)
+          rd (.digits r)
+          ls (if (= (len ld) 0) 0 (if (.negative l) -1 1))
+          rs (if (= (len rd) 0) 0 (if (.negative r) -1 1))]
+      (cond (< ls rs) -1
+            (> ls rs) 1
+            (= ls 0) 0
+            :else
+              (let [power (compare-powers l r (- (len ld) (len rd)))]
+                (* ls (if (= power 0) (compare-digits ld rd) power)))))))
+
+;;; Bound callers need the sign and small powers. Once an exponent exceeds
+;;; the mantissa adjustment and 20 further digits, neither can affect them.
+(defn bounded-power [(value Decimal)] (-> i64)
+  (block :power
+    (let [exponent (.exponent value)
+          adjustment (.adjustment value)
+          limit (+ (if (< adjustment 0) (- 0 adjustment) adjustment) 20)
+          sign (exponent-sign exponent)
+          (mut magnitude) 0]
+      (for [index (if (has-sign? exponent) 1 0) (len exponent)]
+        (let [digit (- (cast i64 (get exponent index)) 48)]
+          (when (or (> (load magnitude) (/ limit 10))
+                    (and (= (load magnitude) (/ limit 10)) (> digit (% limit 10))))
+            (return-from :power (+ (* sign limit) adjustment)))
+          (set! magnitude (+ (* (load magnitude) 10) digit))))
+      (+ (* sign (load magnitude)) adjustment))))
+
+(defn integral? [(a (dyn Allocator)) (text (slice u8))] (-> bool)
+  (let [(mut buffer) (StrBuf::new a)]
+    (defer (free! (mut buffer)))
+    (let [value (normalize text (mut buffer))]
+      (or (= (len (.digits value)) 0) (>= (bounded-power value) 0)))))
+
+;;; Lengths fit in i64, so a larger bound can be saturated without changing
+;;; the result of comparing it to the length of an allocated value.
+(defn count-bound [(a (dyn Allocator)) (text (slice u8))] (-> (Option i64))
+  (let [(mut buffer) (StrBuf::new a)]
+    (defer (free! (mut buffer)))
+    (let [value (normalize text (mut buffer))
+          digits (.digits value)
+          power (bounded-power value)]
+      (cond (= (len digits) 0) (Some 0)
+            (or (.negative value) (< power 0)) (None)
+            (or (> power 19) (> (+ (len digits) power) 19)) (Some 9223372036854775807)
+            :else
+              (let [(mut count) 0]
+                (for [index 0 (+ (len digits) power)]
+                  (let [digit (if (< index (len digits)) (- (cast i64 (get digits index)) 48) 0)]
+                    (if (or (> (load count) 922337203685477580)
+                            (and (= (load count) 922337203685477580) (> digit 7)))
+                        (set! count 9223372036854775807)
+                        (set! count (+ (* (load count) 10) digit)))))
+                (Some (load count)))))))

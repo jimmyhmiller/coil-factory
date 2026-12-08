@@ -1,0 +1,124 @@
+(module papers.install)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "coil.try" :use *)
+(import "factory.proc" :use [capture env-or search-path self-executable])
+(import "factory.text" :use *)
+
+;;; Installing the paper flow on the server: this program and the flow (its
+;;; file, prompts and schemas) copied somewhere stable, and the systemd user
+;;; units that run it. Rebuilding the checkout never changes what is running.
+;;;
+;;; - paper-flow.timer runs `factory flow tick` every 5 seconds;
+;;;   paper-flow-requests.path runs it the moment a request file lands.
+;;; - paper-models.timer runs the free-model registry (still Python, in
+;;;   runtime/paper_factory) every minute.
+;;; - paper-factory-signal.service is signal-cli's daemon, on the socket the
+;;;   existing Signal setup names.
+;;;
+;;; Without `--enable` the units are written and checked but not started.
+
+(defn run [(a (dyn Allocator)) (program (slice u8)) (args (slice (slice u8)))] (-> (Result (slice u8) (slice u8)))
+  (let [result (capture a program args "" 120000)]
+    (if (.ok result)
+        (Ok (trim (.output result)))
+        (Err (join a [program " " (get args 0) " failed: " (trim (.error result)) (trim (.output result))])))))
+
+(defn copy-file [(a (dyn Allocator)) (from (slice u8)) (to (slice u8)) (mode i64)] (-> (Result i64 (slice u8)))
+  (match (read-required a from)
+    (Err [why] (Err why))
+    (Ok [bytes] (write-text a to bytes mode))))
+
+;;; Copy the flow directory's files: the flow, prompts/ and schemas/.
+(defn copy-flow [(a (dyn Allocator)) (from (slice u8)) (to (slice u8))] (-> (Result i64 (slice u8)))
+  (try (do
+         (for name (iter (try! (list-names a from)))
+           (when (ends-with? name ".flow")
+             (try! (copy-file a (path-join a from name) (path-join a to name) 420))
+             0))
+         (for dir (iter ["prompts" "schemas"])
+           (for name (iter (try! (list-names a (path-join a from dir))))
+             (try! (copy-file a (path-join a (path-join a from dir) name) (path-join a (path-join a to dir) name) 420))
+             0))
+         (Ok 0))))
+
+(defn unit [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+  (join a parts))
+
+;;; `paper-steps install-linux --factory BIN --flows DIR --signal-cli BIN --signal-env FILE [--enable]`.
+(defn install-linux [(a (dyn Allocator))
+                     (factory (slice u8))
+                     (flows (slice u8))
+                     (signal-cli (slice u8))
+                     (signal-env (slice u8))
+                     (enable bool)] (-> (Result (slice u8) (slice u8)))
+  (block :install
+    (try (let [home (env-or a "HOME" "")
+               root (path-join a home ".local/share/paper-factory")
+               program (path-join a root "bin/paper-steps")
+               flow-dir (path-join a root "flows/papers")
+               flow (path-join a flow-dir "papers.flow")
+               units (path-join a home ".config/systemd/user")
+               path-var (join a [home "/.local/bin:" home "/.npm-global/bin:" home "/.cargo/bin:/usr/local/bin:/usr/bin:/bin"])
+               common (join a ["WorkingDirectory=" root "\nEnvironment=\"PATH=" path-var "\"\n"])
+               (mut written) (ArrayList::new [(slice u8)] a)]
+           (for name (iter ["codex" "opencode" "git" "python3"])
+             (when (match (search-path a name) (Some [_] false) (None [] true))
+               (return-from :install (Err (join a ["missing executable: " name]))))
+             0)
+           (when (not (file-exists? a factory))
+             (return-from :install (Err (join a ["no factory binary at " factory]))))
+           (try! (run a "systemctl" ["--user" "is-active" "--quiet" "factory.service"]))
+           (try! (copy-file a (self-executable a) program 493))
+           (try! (copy-flow a flows flow-dir))
+           (let [checked (capture a factory ["flow" "check" flow] "" 60000)]
+             (when (not (.ok checked))
+               (return-from :install (Err (join a ["the installed flow does not check:\n" (.output checked) (.error checked)]))))
+             0)
+           (for entry (iter [["paper-flow.service"
+                              (unit a ["[Unit]\nDescription=Daily paper flow heartbeat\nAfter=factory.service\nWants=factory.service\n\n"
+                                       "[Service]\nType=oneshot\n" common
+                                       "ExecStart=" factory " flow tick " flow "\nTimeoutStartSec=900\n"])]
+                             ["paper-flow.timer"
+                              (unit a ["[Unit]\nDescription=Move the paper flow along every 5 seconds\n\n"
+                                       "[Timer]\nOnBootSec=60\nOnUnitActiveSec=5\nAccuracySec=1\nUnit=paper-flow.service\n\n"
+                                       "[Install]\nWantedBy=timers.target\n"])]
+                             ["paper-flow-requests.path"
+                              (unit a ["[Unit]\nDescription=Start the paper flow as soon as a paper is requested\n\n"
+                                       "[Path]\nPathChanged=/var/lib/paper-requests\nUnit=paper-flow.service\n\n"
+                                       "[Install]\nWantedBy=default.target\n"])]
+                             ["paper-models.service"
+                              (unit a ["[Unit]\nDescription=Free-model registry heartbeat\nAfter=factory.service\nWants=factory.service\n\n"
+                                       "[Service]\nType=oneshot\n" common
+                                       "Environment=\"PYTHONPATH=" root "/runtime\"\nEnvironment=\"PYTHONDONTWRITEBYTECODE=1\"\n"
+                                       "ExecStart=/usr/bin/python3 -m paper_factory.models --config " root "/config.json\nTimeoutStartSec=300\n"])]
+                             ["paper-models.timer"
+                              (unit a ["[Unit]\nDescription=Discover, test and rank free models every minute\n\n"
+                                       "[Timer]\nOnBootSec=90\nOnUnitActiveSec=60\nAccuracySec=1\nUnit=paper-models.service\n\n"
+                                       "[Install]\nWantedBy=timers.target\n"])]
+                             ["paper-factory-signal.service"
+                              (unit a ["[Unit]\nDescription=Signal account JSON-RPC socket\nAfter=network-online.target\nWants=network-online.target\n\n"
+                                       "[Service]\nType=simple\n" common "EnvironmentFile=" signal-env "\n"
+                                       "ExecStart=" signal-cli " --scrub-log daemon --socket ${SIGNAL_SOCKET_PATH} --no-receive-stdout --receive-mode on-connection\n"
+                                       "Restart=on-failure\nRestartSec=15\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"])]])
+             (try! (write-text a (path-join a units (get entry 0)) (get entry 1) 420))
+             (push! (mut written) (path-join a units (get entry 0))))
+           (try! (run a "systemd-analyze" (slice (let [(mut args) (ArrayList::new [(slice u8)] a)]
+                                                   (push! (mut args) "--user")
+                                                   (push! (mut args) "verify")
+                                                   (for p (iter (load written)) (push! (mut args) p))
+                                                   (load args)))))
+           (try! (run a "systemctl" ["--user" "daemon-reload"]))
+           (if (not enable)
+               (Ok (join a ["Installed " flow " and its units; run again with --enable to start them"]))
+               (do
+                 ;; The Python controller's units, which this flow replaces.
+                 (for old (iter ["paper-factory-daily.timer" "paper-factory-requests.path"])
+                   (capture a "systemctl" ["--user" "disable" "--now" old] "" 60000)
+                   0)
+                 (try! (run a "systemctl" ["--user" "enable" "--now" "paper-flow.timer" "paper-flow-requests.path"
+                                           "paper-models.timer"]))
+                 (try! (run a "systemctl" ["--user" "restart" "paper-factory-signal.service"]))
+                 (Ok (join a ["Installed and started " flow]))))))))

@@ -202,6 +202,44 @@
     (put! (mut item) "content" (input-text a kind text))
     (load item)))
 
+;;; Chat Completions nests the image URL and detail. Responses uses flat
+;;; input_image parts in the original text/image order.
+(defn user-content-part [(a (dyn Allocator)) (part JVal)] (-> (Result JVal (slice u8)))
+  (let [kind (jv-str (jv-get part "type"))
+        (mut item) (object-new a)]
+    (cond (= kind "text")
+            (match (jv-get part "text")
+              (JStr [text]
+                (put! (mut item) "type" (JStr "input_text"))
+                (put! (mut item) "text" (JStr text))
+                (Ok (load item)))
+              (_ (Err "Invalid text in Responses user content")))
+          (= kind "image_url")
+            (let [image (jv-get part "image_url")
+                  url (jv-str (jv-get image "url"))
+                  detail (text-or (jv-get image "detail") "auto")]
+              (if (= url "")
+                  (Err "Image URL is required in Responses user content")
+                  (do
+                    (put! (mut item) "type" (JStr "input_image"))
+                    (put! (mut item) "image_url" (JStr url))
+                    (put! (mut item) "detail" (JStr detail))
+                    (Ok (load item)))))
+          :else (Err "Unsupported Responses user content part"))))
+
+(defn user-item [(a (dyn Allocator)) (content JVal)] (-> (Result JVal (slice u8)))
+  (try (match content
+         (JStr [text] (Ok (role-item a "user" "input_text" text)))
+         (JArr [_]
+           (let [(mut item) (object-new a)
+                 (mut parts) (array-new a)]
+             (for [index 0 (jv-len content)]
+               (push-to! (mut parts) (try! (user-content-part a (jv-nth content index)))))
+             (put! (mut item) "role" (JStr "user"))
+             (put! (mut item) "content" (load parts))
+             (Ok (load item))))
+         (_ (Err "Responses user content must be text or an array of parts")))))
+
 ;;; A Chat Completions tool definition as a Responses one.
 (defn response-tool [(a (dyn Allocator)) (tool JVal)] (-> JVal)
   (let [function (jv-get tool "function")
@@ -216,7 +254,8 @@
     (load out)))
 
 ;;; The request body for `request`, or why it cannot be made.
-(defn responses-payload [(a (dyn Allocator)) (request ChatRequest)] (-> Built)
+(defn responses-payload-with-system-input [(a (dyn Allocator)) (request ChatRequest)
+                                             (system-in-input bool)] (-> Built)
   (block
     :build
       (let [(mut instructions) (StrBuf::new a)
@@ -231,27 +270,31 @@
                     (cond (= role "system")
                             (match content
                               (JStr [text]
+                                (if system-in-input
                                     (do
-                                      (when (> (len (str (load instructions)))
-                                               0)
+                                      (let [prefix (jv-get message "response_prefix_items")]
+                                        (for [at 0 (jv-len prefix)]
+                                          (push-to! (mut input) (jv-nth prefix at))))
+                                      (when (!= text "")
+                                        (let [(mut item) (object-new a)]
+                                          (put! (mut item) "role" (JStr "system"))
+                                          (put! (mut item) "content" (JStr text))
+                                          (push-to! (mut input) (load item))
+                                          0))
+                                      0)
+                                    (do
+                                      (when (> (len (str (load instructions))) 0)
                                         (push-str! (mut instructions) "\n\n")
                                         0)
                                       (push-str! (mut instructions) text)
-                                      0))
+                                      0)))
                               (_ (return-from
                                    :build
                                      (BuiltBad "a system message whose content is not text cannot be sent to a Responses endpoint"))))
                           (= role "user")
-                            (match content
-                              (JStr [text]
-                                    (push-to! (mut input)
-                                              (role-item a
-                                                         "user"
-                                                         "input_text"
-                                                         text)))
-                              (_ (return-from
-                                   :build
-                                     (BuiltBad "a user message whose content is not text cannot be sent to a Responses endpoint"))))
+                            (match (user-item a content)
+                              (Ok [item] (push-to! (mut input) item))
+                              (Err [detail] (return-from :build (BuiltBad detail))))
                           (= role "assistant")
                             (let [kept (jv-get message "response_items")]
                               (if (not (jv-null? kept))
@@ -326,7 +369,9 @@
           (let [text (finish! (mut instructions))
                 session (cache-key a (.model request) text (load input))]
             (put! (mut payload) "model" (JStr (.model request)))
-            (put! (mut payload) "instructions" (JStr text))
+            (unless system-in-input
+              (put! (mut payload) "instructions" (JStr text))
+              0)
             (put! (mut payload) "input" (load input))
             (put! (mut payload) "prompt_cache_key" (JStr session))
             (when (> (jv-len tools) 0)
@@ -349,6 +394,9 @@
               (if (= (len body) 0)
                   (BuiltBad "could not encode the request")
                   (BuiltOk body session))))))))
+
+(defn responses-payload [(a (dyn Allocator)) (request ChatRequest)] (-> Built)
+  (responses-payload-with-system-input a request false))
 
 ;; ---------------------------------------------------------------------------
 ;; The response

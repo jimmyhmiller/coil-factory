@@ -92,7 +92,7 @@
     ;; Clicking an option picks it.
     (app-snapshot d 120 34 0 a)
     (let [w (field d workbench)]
-      (dashboard-key! d (Click (+ (.x (.question-r w)) 4) (+ (.question-rows-y w) 1)))
+      (dashboard-key! d (Click (+ (.x (.question-r w)) 4) (load (index (field w question-row-top) 1))))
       (assert-eq (.question-cursor w) 1)
       (assert (load (question/pick-slot d 0 1))))))
 
@@ -143,3 +143,59 @@
       (question/poll! d)
       (assert (question/active? d))
       (assert (> (len (.toast d)) 0)))))
+
+(const LONG
+       "{\"questions\":[{\"question\":\"Which storage engine should the new build cache use, given that it has to survive crashes and be shared between workers? endofquestion\",\"options\":[{\"label\":\"SQLite in write-ahead-log mode on the shared volume\",\"description\":\"One file per cache, crash safe, but every worker contends for the same writer lock endofsqlite\"},{\"label\":\"Postgres\",\"description\":\"A server to run and back up, though it handles many concurrent writers well endofpostgres\"},{\"label\":\"Plain files\"}]}]}")
+
+(defn ask-long! [(a (dyn Allocator)) (d (ptr Dash)) (root (slice u8))] (-> JVal)
+  (let [doc (ok (questions/ask! a root "assistant" (json a LONG) "wait" (proc/pid)))]
+    (set! (.now d) (+ (.now d) 1000))
+    (poll-personal! d)
+    (question/poll! d)
+    doc))
+
+(deftest long-questions-and-options-wrap-instead-of-being-cut-off
+  (let [a (malloc-allocator)
+        d (standalone a "question-wrap")
+        id (conversation a d)
+        root (session/path a (.home (.workbench d)) id "")
+        w (field d workbench)]
+    (ask-long! a d root)
+    (let [screen (app-snapshot d 60 40 0 a)]
+      (assert (str-contains? screen "endofquestion"))
+      (assert (str-contains? screen "endofsqlite"))
+      (assert (str-contains? screen "endofpostgres"))
+      (assert (str-contains? screen "3. ○ Plain files"))
+      (assert (str-contains? screen "1. ○ SQLite in write-ahead-log mode on the shared")))
+    ;; The first option spans several rows, and a click on any of them picks it.
+    (assert (> (- (load (index (field w question-row-end) 0))
+                  (load (index (field w question-row-top) 0)))
+               2))
+    (dashboard-key! d (Click (+ (.x (.question-r w)) 10)
+                             (- (load (index (field w question-row-end) 0)) 1)))
+    (assert (load (question/pick-slot d 0 0)))
+    (assert-eq (.question-cursor w) 0)))
+
+(deftest a-question-taller-than-the-transcript-scrolls
+  (let [a (malloc-allocator)
+        d (standalone a "question-scroll")
+        id (conversation a d)
+        root (session/path a (.home (.workbench d)) id "")
+        w (field d workbench)]
+    (ask-long! a d root)
+    (let [screen (app-snapshot d 40 16 0 a)]
+      (assert (str-contains? screen "wheel scrolls"))
+      (assert (str-contains? screen "Which storage"))
+      (assert (not (str-contains? screen "Your own answer"))))
+    ;; Moving to one's own answer scrolls it into view.
+    (dashboard-key! d (Down))
+    (dashboard-key! d (Down))
+    (dashboard-key! d (Down))
+    (let [screen (app-snapshot d 40 16 0 a)]
+      (assert (> (.question-scroll w) 0))
+      (assert (str-contains? screen "Your own answer"))
+      (assert (not (str-contains? screen "Which storage"))))
+    ;; The wheel scrolls back up to the question, and the next draw keeps it.
+    (dashboard-key! d (Scroll -40 (+ (.x (.question-r w)) 2) (+ (.y (.question-r w)) 2)))
+    (assert (str-contains? (app-snapshot d 40 16 0 a) "Which storage"))
+    (assert-eq (.question-scroll w) 0)))

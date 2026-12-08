@@ -1,0 +1,500 @@
+(module factory.goal-loop)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.scratch" :as scratch)
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "agent.harness" :use *)
+(import "agent.json" :use *)
+(import "agent.loop" :use *)
+(import "agent.tool" :use [ToolCall])
+(import "factory.config" :use [SiteConfig])
+(import "factory.events" :use *)
+(import "factory.git" :use [git git-work-diff])
+(import "factory.reviewer" :use *)
+(import "factory.review" :use *)
+(import "factory.goals" :as goals)
+(import "factory.questions" :as questions)
+
+;;; Pursuing a goal (see factory.goals). A host that runs an agent calls
+;;; `pursue!` where it would call `harness-run!` once: when a run ends with
+;;; the agent's reply and the goal is still live, `pursue!` starts the next
+;;; turn itself, through the `Harness` trait only, so every harness behaves
+;;; the same. A claim that the goal is achieved goes to its reviewers; only
+;;; their ok verdicts complete it. Turns that change nothing in a row pause
+;;; it for the person; nothing else limits it.
+
+(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+  (let [(mut out) (StrBuf::new a)]
+    (for part (iter parts) (push-str! (mut out) part))
+    (finish! (mut out))))
+
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+  (let [(mut s) (StrBuf::new a)]
+    (push-i64! (mut s) n)
+    (finish! (mut s))))
+
+;;; Where a goal lives and what its agent works on.
+(defstruct GoalScope
+  [(config (ptr SiteConfig))
+   ;;; The directory holding `goals/`, `questions/` and `sidebar/`.
+   (root (slice u8))
+   (agent (slice u8))
+   (workspace (slice u8))
+   ;;; What the conversation runs on. A reviewer that names no harness runs
+   ;;; on these (a model is only borrowed with its harness).
+   (harness (slice u8))
+   (model (slice u8))])
+
+;;; What a host records about the goal: `goal.*` journal records, built with
+;;; `ev-agent` for the scope's agent.
+(deftrait GoalHost [Self]
+  (goal-record! [(self (ptr Self)) (record JVal)] (-> i64)))
+
+;;; The host's observer, wrapped to count the tool calls of each run, which
+;;; tells a turn that did something from one that only talked.
+(defstruct GoalWatch [(inner (dyn AgentObserver)) (tools i64)])
+
+(defn watch [(inner (dyn AgentObserver))] (-> GoalWatch)
+  (GoalWatch :inner inner :tools 0))
+
+(defn reading-goal? [(name (slice u8))] (-> bool)
+  (ends-with? name "goal_get"))
+
+(impl AgentObserver GoalWatch
+  (observe [(self (ptr GoalWatch)) (event AgentEvent)] (-> i64)
+    (match event
+      (ToolStarted [call summary]
+                   (when (not (reading-goal? (.name call)))
+                     (set! (.tools self) (+ (.tools self) 1))
+                     0))
+      (_ 0))
+    (observe (.inner self) event)))
+
+;; ---------------------------------------------------------------------------
+;; Progress
+
+(defn ends-with? [(text (slice u8)) (suffix (slice u8))] (-> bool)
+  (and (>= (len text) (len suffix))
+       (= (subslice text (- (len text) (len suffix)) (len text)) suffix)))
+
+;;; What a git workspace holds now, as a hash: HEAD, the status, every
+;;; change against HEAD, and the contents of untracked files. None when the
+;;; workspace is not a git repository.
+(defn workspace-state [(workspace (slice u8))] (-> (Option i64))
+  (let [(mut arena) (zeroed scratch/ScratchArena)]
+    (scratch/ScratchArena::init (mut arena) (malloc-allocator))
+    (let [a (allocator (mut arena))
+          head (git a workspace ["rev-parse" "HEAD"])
+          result
+            (if (not (.ok head))
+                (None [i64])
+                (let [status (git a workspace ["status" "--porcelain=v1" "-z" "-uall"])
+                      diff (git a workspace ["diff" "--no-ext-diff" "--binary" "HEAD"])
+                      untracked (git a workspace ["ls-files" "--others" "--exclude-standard" "-z"])
+                      (mut state) (StrBuf::new a)
+                      (mut batch) (ArrayList::new [(slice u8)] a)]
+                  (push-str! (mut state) (.output head))
+                  (push-str! (mut state) (.output status))
+                  (push-str! (mut state) (.output diff))
+                  (push! (mut batch) "hash-object")
+                  (push! (mut batch) "--")
+                  (for path (iter (split a (.output untracked) "\x00;"))
+                    (when (> (len path) 0)
+                      (push! (mut batch) path)
+                      (when (>= (len batch) 200)
+                        (push-str! (mut state) (.output (git a workspace (slice batch))))
+                        (clear! (mut batch))
+                        (push! (mut batch) "hash-object")
+                        (push! (mut batch) "--")
+                        0)
+                      0))
+                  (when (> (len batch) 2)
+                    (push-str! (mut state) (.output (git a workspace (slice batch))))
+                    0)
+                  (Some (key-hash (finish! (mut state))))))]
+      (close! (mut arena))
+      result)))
+
+(defn head-of [(a (dyn Allocator)) (workspace (slice u8))] (-> (slice u8))
+  (let [head (git a workspace ["rev-parse" "HEAD"])]
+    (if (.ok head) (trim (.output head)) "")))
+
+;;; Whether a run moved the goal along: it called tools other than reading
+;;; the goal, and, in a git workspace, it left the workspace changed.
+(defn progressed? [(tools i64) (before (Option i64)) (after (Option i64))] (-> bool)
+  (and (> tools 0)
+       (match before
+         (None [] true)
+         (Some [b] (match after (Some [c] (!= b c)) (None [] true))))))
+
+;; ---------------------------------------------------------------------------
+;; Review
+
+(defsum Judgment
+  (Approved [(notes (slice u8))])
+  (Rejected [(reasons (slice u8))])
+  ;;; No verdict (a reviewer could not be loaded or run, or replied with
+  ;;; something else); a goal is never completed without one.
+  (Unjudged [(message (slice u8))])
+  (JudgeCancelled))
+
+(defn goal-review-system-prompt [(a (dyn Allocator)) (spec (ptr ReviewerSpec))]
+  (-> (slice u8))
+  (cat a
+       ["You are judging whether an AI coding agent has achieved a goal set for its conversation. "
+        "The agent has claimed it is achieved. Your verdict decides what happens next: an ok verdict ("
+        (quoted-alternatives a (.ok spec))
+        ") completes the goal; any other verdict sends the agent back to work, with your reason and advice. "
+        "Judge the workspace, not the agent's description of it.\n\n"
+        (reviewer-system-prompt a spec)]))
+
+(defn goal-review-context [(a (dyn Allocator))
+                           (spec (ptr ReviewerSpec))
+                           (doc JVal)
+                           (workspace (slice u8))
+                           (diff (slice u8))] (-> (slice u8))
+  (let [base (goals/text doc "base")]
+    (cat a
+         ["## The goal (set by "
+          (if (= (goals/text doc "set_by") "agent") "the agent, at the user's request" "the user")
+          ")\n"
+          (goals/text doc "objective")
+          "\n\n## The agent's claim that it is achieved (review "
+          (int-text a (+ (jv-int (jv-get doc "round")) 1))
+          ")\n"
+          (goals/text doc "evidence")
+          (if (> (len (goals/text doc "feedback")) 0)
+              (cat a ["\n\n## The previous review's reasons\n" (goals/text doc "feedback")])
+              "")
+          (if (> (len base) 0)
+              (cat a
+                   ["\n\n## What changed since the goal was set (against `"
+                    base
+                    "`; untracked files are shown as new)\n```diff\n"
+                    (if (> (len (trim diff)) 0) diff "(no changes)")
+                    "\n```"])
+              "\n\n## Changes\n(the workspace is not a git repository, so there is no diff)")
+          (if (= (.tools spec) "read")
+              (cat a
+                   ["\n\n## Workspace\n`"
+                    workspace
+                    "`"
+                    (if (> (len base) 0)
+                        (cat a [" (read it, and run `git diff " base "` there for anything the diff above cut off)"])
+                        " (read it to check every requirement)")])
+              "")])))
+
+(defn verdict-record [(a (dyn Allocator)) (agent (slice u8)) (o ReviewOutcome)] (-> JVal)
+  (ev-int! (ev-int! (ev-put! (ev-str! (ev-str! (ev-str! (ev-str! (ev-text! a
+                                                                           (ev-text! a
+                                                                                     (ev-text! a
+                                                                                               (ev-agent a "goal.verdict" agent)
+                                                                                               "reason"
+                                                                                               (.reason o)
+                                                                                               2000)
+                                                                                     "advice"
+                                                                                     (.advice o)
+                                                                                     2000)
+                                                                           "failure"
+                                                                           (.failure o)
+                                                                           2000)
+                                                                 "reviewer"
+                                                                 (.reviewer o))
+                                                        "model"
+                                                        (.label o))
+                                               "verdict"
+                                               (.verdict o))
+                                      "level"
+                                      (.level o))
+                             "confidence"
+                             (JFloat (.confidence o)))
+                    "input"
+                    (.input-tokens o))
+           "output"
+           (.output-tokens o)))
+
+;;; Have the goal's reviewers (its own choice, else the site's) judge the
+;;; agent's claim, all at once. Approved only when every one of them gives an
+;;; ok verdict.
+(defn judge! [(a (dyn Allocator))
+              (scope GoalScope)
+              (doc JVal)
+              (control (dyn AgentControl))
+              (host (dyn GoalHost))] (-> Judgment)
+  (block :judge
+    (let [config (.config scope)
+          own (goals/text doc "reviewers")
+          choice (if (> (len own) 0) own (.goal-reviewers config))
+          copies (match (load-reviewers a (.home config) choice)
+                   (ChosenBad [message]
+                              (return-from :judge
+                                (Unjudged (cat a ["The goal's reviewers could not be loaded: " message]))))
+                   (ChosenOk [found] found))
+          (mut specs) (ArrayList::new [(ptr ReviewerSpec)] a)
+          (mut names) (StrBuf::new a)
+          (mut systems) (ArrayList::new [(slice u8)] a)
+          (mut contexts) (ArrayList::new [(slice u8)] a)
+          base (goals/text doc "base")
+          diff (if (> (len base) 0) (git-work-diff a (.workspace scope) base 200000) "")]
+      (when (= (len copies) 0)
+        (return-from :judge
+          (Unjudged "A goal is only completed by a reviewer, and none is chosen (\"none\" is not allowed for goals); name one with goal_reviewers in site.json or /goal --reviewers.")))
+      (for copy (iter copies)
+        (match (parse-reviewer a (.text copy))
+          (ReviewerBad [problems]
+                       (return-from :judge
+                         (Unjudged (reviewer-problems-text a (.name copy) problems))))
+          (ReviewerOk [spec]
+                      (let [held (box! a ReviewerSpec spec)]
+                        (when (= (len (.harness held)) 0)
+                          (set! (.harness held) (.harness scope))
+                          (when (= (len (.model held)) 0) (set! (.model held) (.model scope)) 0)
+                          0)
+                        (when (> (len specs) 0) (push-str! (mut names) ", ") 0)
+                        (push-str! (mut names) (.name held))
+                        (push! (mut specs) held)
+                        (push! (mut systems) (goal-review-system-prompt a held))
+                        (push! (mut contexts)
+                               (goal-review-context a held doc (.workspace scope) diff))
+                        0))))
+      (goal-record! host
+                    (ev-int! (ev-str! (ev-agent a "goal.review" (.agent scope))
+                                      "reviewers"
+                                      (finish! (mut names)))
+                             "round"
+                             (+ (jv-int (jv-get doc "round")) 1)))
+      (match (run-reviews! a
+                           config
+                           (slice specs)
+                           (slice systems)
+                           (slice contexts)
+                           (.workspace scope)
+                           (.root scope)
+                           (cat a ["goal-" (.agent scope)])
+                           control)
+        (ReviewsCancelled [] (JudgeCancelled))
+        (ReviewsDone [outcomes]
+                     (let [(mut reasons) (StrBuf::new a)
+                           (mut notes) (StrBuf::new a)
+                           (mut failures) (StrBuf::new a)
+                           (mut rejected) false]
+                       (for outcome (iter outcomes)
+                         (goal-record! host (verdict-record a (.agent scope) outcome))
+                         (cond (> (len (.failure outcome)) 0)
+                                 (do
+                                   (push-str! (mut failures)
+                                              (cat a
+                                                   ["reviewer "
+                                                    (.reviewer outcome)
+                                                    " gave no verdict: "
+                                                    (.failure outcome)
+                                                    "\n"]))
+                                   0)
+                               (not (= (.level outcome) "ok"))
+                                 (do
+                                   (set! rejected true)
+                                   (push-str! (mut reasons)
+                                              (cat a
+                                                   ["- "
+                                                    (.reviewer outcome)
+                                                    " ("
+                                                    (.verdict outcome)
+                                                    "): "
+                                                    (.reason outcome)
+                                                    "\n"
+                                                    (if (> (len (trim (.advice outcome))) 0)
+                                                        (cat a ["  What to change: " (.advice outcome) "\n"])
+                                                        "")]))
+                                   0)
+                               :else
+                                 (do
+                                   (push-str! (mut notes)
+                                              (cat a
+                                                   ["- "
+                                                    (.reviewer outcome)
+                                                    " ("
+                                                    (.verdict outcome)
+                                                    "): "
+                                                    (.reason outcome)
+                                                    "\n"]))
+                                   0)))
+                       (let [failed (finish! (mut failures))]
+                         (cond (> (len failed) 0)
+                                 (Unjudged (cat a ["The claim could not be reviewed, so the goal is not complete:\n" failed]))
+                               (load rejected) (Rejected (finish! (mut reasons)))
+                               :else (Approved (finish! (mut notes)))))))))))
+
+;;; Who decides a claim. Every host uses `reviewer-judge`; the trait lets the
+;;; loop be tested without a model.
+(deftrait GoalJudge [Self]
+  (goal-judge! [(self (ptr Self))
+                (a (dyn Allocator))
+                (scope GoalScope)
+                (doc JVal)
+                (control (dyn AgentControl))
+                (host (dyn GoalHost))] (-> Judgment)))
+
+(defstruct ReviewerJudge [(unused u8)])
+
+(impl GoalJudge ReviewerJudge
+  (goal-judge! [(self (ptr ReviewerJudge))
+                (a (dyn Allocator))
+                (scope GoalScope)
+                (doc JVal)
+                (control (dyn AgentControl))
+                (host (dyn GoalHost))] (-> Judgment)
+    (judge! a scope doc control host)))
+
+(defn reviewer-judge [(a (dyn Allocator))] (-> (dyn GoalJudge))
+  (box! a ReviewerJudge (ReviewerJudge :unused 0)))
+
+;; ---------------------------------------------------------------------------
+;; The loop
+
+(defn status-record [(a (dyn Allocator))
+                     (kind (slice u8))
+                     (agent (slice u8))
+                     (doc JVal)] (-> JVal)
+  (ev-int! (ev-text! a
+                     (ev-text! a
+                               (ev-str! (ev-str! (ev-agent a kind agent) "goal" (goals/text doc "id"))
+                                        "status"
+                                        (goals/text doc "status"))
+                               "objective"
+                               (goals/text doc "objective")
+                               400)
+                     "reason"
+                     (goals/text doc "reason")
+                     2000)
+           "round"
+           (jv-int (jv-get doc "round"))))
+
+;;; Pause the live goal `id` for `reason`, and record it.
+(defn pause-for! [(a (dyn Allocator))
+                  (scope GoalScope)
+                  (host (dyn GoalHost))
+                  (id (slice u8))
+                  (reason (slice u8))] (-> i64)
+  (match (goals/pause! a (.root scope) (.agent scope) id reason)
+    (Ok [doc] (goal-record! host (status-record a "goal.paused" (.agent scope) doc)))
+    (Err [_] 0)))
+
+;;; Run the agent as `harness-run!` would, and keep running it while its goal
+;;; is live. `watch` must be the observer the harness was built with.
+(defn pursue! [(a (dyn Allocator))
+               (scope GoalScope)
+               (h (dyn Harness))
+               (watching (ptr GoalWatch))
+               (control (dyn AgentControl))
+               (host (dyn GoalHost))
+               (judge (dyn GoalJudge))] (-> AgentStop)
+  (block :pursue
+    (loop
+      (let [before (workspace-state (.workspace scope))
+            head (head-of a (.workspace scope))]
+        (set! (.tools watching) 0)
+        (let [stop (harness-run! h)
+              doc (goals/view a (.root scope) (.agent scope))
+              id (goals/text doc "id")
+              live (goals/live? (goals/text doc "status"))]
+          (match stop
+            (Replied [_] 0)
+            (Finished [_ _] (return-from :pursue stop))
+            (Cancelled []
+                       (do
+                         (when live
+                           (pause-for! a scope host id "You stopped the assistant.")
+                           0)
+                         (return-from :pursue stop)))
+            (Failed [error]
+                    (do
+                      (when live
+                        (pause-for! a
+                                    scope
+                                    host
+                                    id
+                                    (cat a ["The assistant failed: " (first-line a (.message error) 400)]))
+                        0)
+                      (return-from :pursue stop))))
+          (when (not live) (return-from :pursue stop))
+          ;; The agent asked and ended its turn: the answer arrives as a
+          ;; message, which starts the next turn.
+          (when (not (jv-null? (questions/view a (.root scope) (.agent scope))))
+            (return-from :pursue stop))
+          (let [claimed (= (goals/text doc "status") "reviewing")
+                counted
+                  (match (goals/turned! a
+                                        (.root scope)
+                                        (.agent scope)
+                                        id
+                                        (or claimed
+                                            (progressed? (.tools watching)
+                                                         before
+                                                         (workspace-state (.workspace scope))))
+                                        head)
+                    (Ok [v] v)
+                    (Err [_] (return-from :pursue stop)))
+                (mut rejected) false]
+            (if claimed
+                (match (goal-judge! judge a scope counted control host)
+                  (JudgeCancelled []
+                                  (do
+                                    (pause-for! a scope host id "You stopped the assistant during the review.")
+                                    (return-from :pursue (Cancelled))))
+                  (Unjudged [message]
+                            (do
+                              (pause-for! a scope host id message)
+                              (return-from :pursue stop)))
+                  (Approved [notes]
+                            (do
+                              (match (goals/judged! a (.root scope) (.agent scope) id true notes)
+                                (Ok [done]
+                                    (goal-record! host
+                                                  (ev-text! a
+                                                            (status-record a "goal.complete" (.agent scope) done)
+                                                            "notes"
+                                                            notes
+                                                            4000)))
+                                (Err [_] 0))
+                              (return-from :pursue stop)))
+                  (Rejected [reasons]
+                            (match (goals/judged! a (.root scope) (.agent scope) id false reasons)
+                              (Ok [back]
+                                  (do
+                                    (goal-record! host
+                                                  (ev-text! a
+                                                            (status-record a "goal.rejected" (.agent scope) back)
+                                                            "reasons"
+                                                            reasons
+                                                            4000))
+                                    (set! rejected true)
+                                    0))
+                              (Err [_] (return-from :pursue stop)))))
+                (when (>= (jv-int (jv-get counted "stalled")) goals/STALL-LIMIT)
+                  (pause-for! a
+                              scope
+                              host
+                              id
+                              (cat a
+                                   ["No progress in "
+                                    (int-text a goals/STALL-LIMIT)
+                                    " turns in a row; resume it with /goal resume."]))
+                  (return-from :pursue stop)))
+            (match (control-check control)
+              (Cancel []
+                      (do
+                        (pause-for! a scope host id "You stopped the assistant.")
+                        (return-from :pursue (Cancelled))))
+              (_ 0))
+            ;; The person may have paused or replaced it meanwhile.
+            (let [now (goals/view a (.root scope) (.agent scope))]
+              (when (or (not (= (goals/text now "id") id))
+                        (not (= (goals/text now "status") "active")))
+                (return-from :pursue stop))
+              (harness-add-user! h (goals/continuation-message a now (load rejected)))
+              (goal-record! host
+                            (ev-int! (ev-str! (ev-agent a "goal.continued" (.agent scope)) "goal" id)
+                                     "turn"
+                                     (jv-int (jv-get now "turns")))))))))))

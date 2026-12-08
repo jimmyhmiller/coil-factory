@@ -8,6 +8,10 @@
 (import "factory.sidebar-test" :use [json ok])
 (import "factory.session-test" :use [fresh-home])
 (import "durable.atomic" :as disk)
+(import "coil.str" :use *)
+(import "agent.fail" :use *)
+(import "factory.proc" :as proc)
+(import "agent_tools.workspace" :as ws)
 
 (deftest action-storage-and-stale-edits
   (let [a (malloc-allocator)
@@ -25,6 +29,48 @@
                 (Err [_] true)
                 (_ false)))
       (assert-eq (jv-int (jv-get saved "revision")) 1))))
+
+;;; A run whose supervisor vanished leaves its app running. It must not block
+;;; Run, and stopping it must take the leftover process group down with it.
+(deftest a-run-whose-supervisor-vanished-is-reaped-not-stuck
+  (let [a (malloc-allocator)
+        home (fresh-home a "actions-lost")
+        project
+          (match (ws/workspace-open a home)
+            (Ok [v] (ws/workspace-root v))
+            (Err [why] (fail [(slice u8)] why)))
+        root (actions/runtime a home project)
+        leftover
+          (proc/capture a
+                        "/bin/sh"
+                        ["-c" "set -m; sleep 60 >/dev/null 2>&1 & echo $!"]
+                        ""
+                        5000)
+        group
+          (match (parse-int (trim (.output leftover)))
+            (Some [n] n)
+            (None [] 0))
+        run (jv-object a)]
+    (assert (> group 0))
+    (assert (proc/group-alive? group))
+    (disk/ensure-dir! a root 448)
+    (jv-put! run "run_id" (JStr "lostrun"))
+    (jv-put! run "action_id" (JStr "dev"))
+    (jv-put! run "state" (JStr "running"))
+    (jv-put! run "started" (JInt 1))
+    (jv-put! run "process_group" (JInt group))
+    (assert (actions/save! a (actions/run-path a root "lostrun" ".json") run))
+    (let [status-args (jv-object a)]
+      (jv-put! status-args "run_id" (JStr "lostrun"))
+      (let [seen (ok (actions/operate a home home "none" 5 status-args))]
+        (assert-eq (text seen "state") "interrupted")
+        (assert (not (actions/active? seen))))
+      (let [stopped (ok (actions/operate a home home "none" 7 status-args))]
+        (assert-eq (text stopped "state") "stopped"))
+      (assert (not (proc/group-alive? group)))
+      (assert-eq (text (ok (actions/operate a home home "none" 5 status-args))
+                       "state")
+                 "stopped"))))
 
 (deftest invalid-actions-and-workspace-escapes
   (let [a (malloc-allocator)

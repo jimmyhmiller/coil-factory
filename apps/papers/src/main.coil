@@ -1,0 +1,88 @@
+(module papers.main)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "factory.proc" :use [remember-argv0!])
+(import "factory.text" :use *)
+(import "papers.model" :use *)
+(import "papers.steps" :use *)
+(import "papers.library" :use [write-page article-link])
+(import "papers.signal" :use [send-message])
+(import "papers.migrate" :use [migrate])
+(import "papers.install" :use [install-linux])
+
+;;; paper-steps — the deterministic steps and checks of the daily paper flow
+;;; (flows/papers/papers.flow). The flow engine runs them; see each command.
+
+(const USAGE
+       "usage:
+  paper-steps seed              SELECTION.json: the coin and every earlier paper
+  paper-steps check-nominees    NOMINEES.json: two new papers, their sources downloaded
+  paper-steps lock              PAPER.json and source/ from the judge's pick
+  paper-steps check-article     index.html: standalone, offline, interactive
+  paper-steps check-revisions   REVISIONS.json answers every revision in REVIEW.json
+  paper-steps publish           the final review into the article; export; the library page
+  paper-steps notify            tell Jimmy on Signal that the article is ready
+  paper-steps library           rewrite the library page (the flow's on-change)
+  paper-steps migrate --from STATE.json   import the old controller's history, once
+  paper-steps install-linux --factory BIN --flows DIR --signal-cli BIN --signal-env FILE [--enable]")
+
+(defn arg [(argv (ptr (ptr i8))) (i i64)] (-> (slice u8))
+  (from-cstr (load (index argv i))))
+
+;;; The value after `--name` in argv, or "".
+(defn flag [(argc i32) (argv (ptr (ptr i8))) (name (slice u8))] (-> (slice u8))
+  (let [(mut found) ""]
+    (for i (range 2 (- (cast i64 argc) 1))
+      (when (= (arg argv i) name) (set! found (arg argv (+ i 1))) 0))
+    (load found)))
+
+(defn has? [(argc i32) (argv (ptr (ptr i8))) (name (slice u8))] (-> bool)
+  (let [(mut found) false]
+    (for i (range 2 (cast i64 argc))
+      (when (= (arg argv i) name) (set! found true) 0))
+    (load found)))
+
+(defn report [(what (slice u8)) (result (Result i64 (slice u8)))] (-> i64)
+  (match result
+    (Ok [_] 0)
+    (Err [why] (do (println "paper-steps {s}:\n{s}" what why) 1))))
+
+(defn notify [(a (dyn Allocator)) (env Env)] (-> (Result i64 (slice u8)))
+  (let [lacking (missing a ["PAPERS_SIGNAL_ENV" (.signal-env env) "FLOW_REPO" (.repo env)])]
+    (if (> (len lacking) 0)
+        (Err (join a ["notify: " lacking]))
+        (match (read-json a (.repo env) "PAPER.json")
+          (Err [why] (Err why))
+          (Ok [paper]
+              (send-message a (.signal-env env)
+                            (join a ["Paper ready (" (.run env) "):\n" (text-of a paper "title") "\n"
+                                     (article-link a env (.run env))])))))))
+
+(defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
+  (let [a (malloc-allocator)
+        command (if (> argc 1) (arg argv 1) "")
+        env (env a)]
+    (remember-argv0! (arg argv 0))
+    (cond (= command "seed") (report command (seed a env))
+          (= command "check-nominees") (report command (check-nominees a "."))
+          (= command "lock") (report command (lock a env))
+          (= command "check-article") (report command (check-article a "."))
+          (= command "check-revisions") (report command (check-revisions a "."))
+          (= command "publish") (report command (publish a env))
+          (= command "notify") (report command (notify a env))
+          (= command "library") (report command (write-page a env))
+          (and (= command "migrate") (= argc 4) (= (arg argv 2) "--from"))
+            (match (migrate a env (arg argv 3))
+              (Err [why] (do (println "paper-steps migrate: {s}" why) 1))
+              (Ok [ids] (do (for id (iter ids) (println "{s}" id)) 0)))
+          (and (= command "install-linux")
+               (> (len (flag argc argv "--factory")) 0) (> (len (flag argc argv "--flows")) 0)
+               (> (len (flag argc argv "--signal-cli")) 0) (> (len (flag argc argv "--signal-env")) 0))
+            (match (install-linux a (flag argc argv "--factory") (flag argc argv "--flows")
+                                  (flag argc argv "--signal-cli") (flag argc argv "--signal-env")
+                                  (has? argc argv "--enable"))
+              (Ok [message] (do (println "paper-steps: {s}" message) 0))
+              (Err [why] (do (println "paper-steps install-linux: {s}" why) 1)))
+          :else (do (println "{s}" USAGE) 64))))

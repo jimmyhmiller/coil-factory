@@ -1,0 +1,329 @@
+(module papers.steps-test)
+(import "coil.alloc" :use *)
+(import "coil.arraylist" :use *)
+(import "coil.os" :as os)
+(import "coil.process" :as process)
+(import "coil.serde.sexp" :use [from-sexp])
+(import "coil.serde.value" :use *)
+(import "coil.slice" :use *)
+(import "coil.str" :use *)
+(import "agent.json" :use *)
+(import "durable.atomic" :as atomic)
+(import "factory.proc" :use [capture env-or])
+(import "factory.text" :use *)
+(import "factory.flow.spec" :use *)
+(import "factory.flow.engine" :use [checked-station-text])
+(import "papers.model" :use *)
+(import "papers.steps" :use *)
+(import "papers.library" :use [page write-page])
+(import "papers.migrate" :use [migrate])
+(import "papers.signal" :use [env-value])
+
+;;; The paper flow's deterministic steps and checks, on scratch repositories.
+
+(defn temp-dir [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+  (let [path (path-join a (env-or a "TMPDIR" "/tmp") (join a ["papers-test-" (int-text a (process/id)) "-" label]))]
+    (atomic/remove-tree! a path)
+    (ensure-dir a path 448)
+    path))
+
+(defn write! [(a (dyn Allocator)) (path (slice u8)) (text (slice u8))] (-> i64)
+  (match (write-text a path text 420)
+    (Ok [_] 0)
+    (Err [why] (do (println "{s}" why) (assert false) 0))))
+
+(defn read! [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+  (match (read-required a path)
+    (Ok [text] text)
+    (Err [why] (do (println "{s}" why) (assert false) ""))))
+
+(defn sh! [(a (dyn Allocator)) (dir (slice u8)) (script (slice u8))] (-> (slice u8))
+  (let [result (capture a "/bin/sh" ["-c" script] dir 120000)]
+    (when (not (.ok result))
+      (println "sh failed: {s}\n{s}{s}" script (.output result) (.error result))
+      (assert false)
+      0)
+    (trim (.output result))))
+
+(defn env-for [(a (dyn Allocator)) (dir (slice u8))] (-> Env)
+  (Env
+    :data (path-join a dir "data")
+    :output (path-join a dir "srv")
+    :archive-url "https://jimmyhmiller.com/readings"
+    :public-url "https://example.test/papers"
+    :request-url "/papers/request"
+    :registry ""
+    :signal-env ""
+    :schedule "09:00 daily"
+    :state (path-join a dir "state.json")
+    :run "2026-10-25"
+    :date "2026-10-25"
+    :trigger "daily"
+    :repo (path-join a dir "repo")))
+
+(defn ok! [(result (Result i64 (slice u8)))] (-> i64)
+  (match result
+    (Ok [_] 0)
+    (Err [why] (do (println "unexpected failure: {s}" why) (assert false) 0))))
+
+(defn fails-with! [(result (Result i64 (slice u8))) (expected (slice u8))] (-> i64)
+  (match result
+    (Ok [_] (do (println "expected a failure mentioning: {s}" expected) (assert false) 0))
+    (Err [why]
+         (do
+           (when (not (contains? why expected))
+             (println "expected {s}\nin: {s}" expected why)
+             (assert false)
+             0)
+           0))))
+
+(defn repeat-text [(a (dyn Allocator)) (text (slice u8)) (n i64)] (-> (slice u8))
+  (let [(mut out) (StrBuf::new a)]
+    (for i (range 0 n) (push-str! (mut out) text))
+    (finish! (mut out))))
+
+(defn source! [(a (dyn Allocator)) (repo (slice u8)) (n (slice u8)) (title (slice u8))] (-> i64)
+  (write! a (path-join a repo (join a ["sources/" n "/paper.pdf"])) (join a ["%PDF-1.4\n" (repeat-text a "x" 12000)]))
+  (write! a (path-join a repo (join a ["sources/" n "/paper.txt"])) (join a [title "\n" (repeat-text a "words " 300)])))
+
+(defn nominee [(title (slice u8)) (url (slice u8)) (mode (slice u8))] (-> (slice u8))
+  (join (malloc-allocator)
+        ["{\"title\": \"" title "\", \"authors\": [\"A. Author\"], \"year\": 1999, \"url\": \"" url "\", \"mode\": \"" mode "\"}"]))
+
+(defn history-with [(a (dyn Allocator)) (env Env)] (-> i64)
+  (let [(mut papers) (ArrayList::new [Paper] a)]
+    (push! (mut papers) (Paper :run "2026-10-01" :date "2026-10-01" :title "Provenance Semirings"
+                               :url "https://example.test/semirings.pdf" :year 2007 :mode "archive"
+                               :status "published" :output "/srv/x"))
+    (ok! (write-history a env (History :papers (load papers))))))
+
+(deftest seed-fixes-the-coin-and-lists-earlier-papers
+         (let [a (malloc-allocator)
+               dir (temp-dir a "seed")
+               env (env-for a dir)]
+           (ensure-dir a (.repo env) 493)
+           (history-with a env)
+           (ok! (seed a env))
+           (match (jv-parse a (read! a (path-join a (.repo env) "SELECTION.json")))
+             (None [] (assert false))
+             (Some [selection]
+                   (do
+                     (assert (or (= (jv-string-or (jv-get selection "mode") "") "archive")
+                                 (= (jv-string-or (jv-get selection "mode") "") "inspired")))
+                     (assert (= (jv-string-or (jv-get selection "date") "") "2026-10-25"))
+                     (assert (= (jv-len (jv-get selection "prior_papers")) 1))
+                     (assert (= (jv-string-or (jv-get (jv-nth (jv-get selection "prior_papers") 0) "title") "")
+                                "Provenance Semirings")))))))
+
+(deftest nominees-are-two-new-papers-with-their-sources
+         (let [a (malloc-allocator)
+               dir (temp-dir a "nominees")
+               repo (path-join a dir "repo")]
+           (write! a (path-join a repo "SELECTION.json")
+                   "{\"mode\": \"archive\", \"prior_papers\": [{\"title\": \"Provenance Semirings\", \"url\": \"https://example.test/semirings.pdf\"}]}")
+           (source! a repo "1" "Worlds")
+           (source! a repo "2" "Linear types")
+           (write! a (path-join a repo "NOMINEES.json")
+                   (join a ["{\"nominees\": [" (nominee "Worlds" "https://example.test/worlds.pdf" "archive") ", "
+                            (nominee "Linear types can change the world" "https://example.test/linear.pdf" "archive") "]}"]))
+           (ok! (check-nominees a repo))
+           ;; An earlier day's paper, under another URL, is still the same paper.
+           (write! a (path-join a repo "NOMINEES.json")
+                   (join a ["{\"nominees\": [" (nominee "Provenance  semirings!" "https://other.test/p.pdf" "archive") ", "
+                            (nominee "Worlds" "https://example.test/worlds.pdf" "inspired") "]}"]))
+           (let [result (check-nominees a repo)]
+             (fails-with! result "nominee 1 (Provenance  semirings!): an earlier day already chose this paper")
+             (fails-with! result "nominee 2 (Worlds): its mode must be the selection's, archive"))
+           (write! a (path-join a repo "NOMINEES.json")
+                   (join a ["{\"nominees\": [" (nominee "Worlds" "https://example.test/worlds.pdf" "archive") ", "
+                            (nominee "Worlds, again" "https://www.example.test/worlds.pdf/" "archive") "]}"]))
+           (fails-with! (check-nominees a repo) "the two nominees are the same paper")
+           (write! a (path-join a repo "sources/2/paper.pdf") "<html>not a pdf</html>")
+           (fails-with! (check-nominees a repo) "sources/2/paper.pdf is not a PDF")))
+
+(deftest lock-takes-the-judges-pick-into-the-history
+         (let [a (malloc-allocator)
+               dir (temp-dir a "lock")
+               env (env-for a dir)
+               repo (.repo env)]
+           (history-with a env)
+           (source! a repo "1" "Worlds")
+           (source! a repo "2" "Linear types")
+           (write! a (path-join a repo "NOMINEES.json")
+                   (join a ["{\"nominees\": [" (nominee "Worlds" "https://example.test/worlds.pdf" "archive") ", "
+                            (nominee "Linear types can change the world" "https://example.test/linear.pdf" "archive") "]}"]))
+           (write! a (path-join a repo "PICK.json") "{\"choice\": 2, \"reason\": \"More surprising.\", \"comparison\": \"…\"}")
+           (ok! (lock a env))
+           (ok! (lock a env))
+           (match (jv-parse a (read! a (path-join a repo "PAPER.json")))
+             (None [] (assert false))
+             (Some [paper]
+                   (do
+                     (assert (= (jv-string-or (jv-get paper "title") "") "Linear types can change the world"))
+                     (assert (= (jv-string-or (jv-get paper "selected_by") "") "judge"))
+                     (assert (= (jv-string-or (jv-get paper "runner_up") "") "Worlds")))))
+           (assert (starts-with (read! a (path-join a repo "source/paper.txt")) "Linear types"))
+           (match (read-history a env)
+             (Err [_] (assert false))
+             (Ok [history]
+                 (do
+                   ;; Locking twice records the paper once.
+                   (assert (= (len (.papers history)) 2))
+                   (assert (= (.status (get (.papers history) 1)) "chosen"))
+                   (assert (= (.run (get (.papers history) 1)) "2026-10-25")))))))
+
+(deftest the-article-is-standalone-offline-and-interactive
+         (let [a (malloc-allocator)
+               dir (temp-dir a "article")]
+           (write! a (path-join a dir "index.html")
+                   "<!doctype html><html><body><p>Words.</p><input type=range><script>run()</script></body></html>")
+           (ok! (check-article a dir))
+           (write! a (path-join a dir "index.html")
+                   "<html><body><script src=\"https://cdn.example/d3.js\"></script><button>go</button></body></html>")
+           (fails-with! (check-article a dir) "loads `src=\"http…` from the network")
+           (write! a (path-join a dir "index.html") "<html><body><p>Only words.</p><script>x()</script></body></html>")
+           (fails-with! (check-article a dir) "has no controls")))
+
+(deftest every-revision-is-answered
+         (let [a (malloc-allocator)
+               dir (temp-dir a "revisions")]
+           (write! a (path-join a dir "REVIEW.json") "{\"revisions\": [{\"id\": \"R1\"}, {\"id\": \"R2\"}]}")
+           (write! a (path-join a dir "REVISIONS.json") "{\"responses\": [{\"id\": \"R1\", \"action\": \"changed\"}, {\"id\": \"R9\"}]}")
+           (let [result (check-revisions a dir)]
+             (fails-with! result "revision R2 has no response")
+             (fails-with! result "answers R9, which REVIEW.json did not ask for"))
+           (write! a (path-join a dir "REVISIONS.json")
+                   "{\"responses\": [{\"id\": \"R2\", \"action\": \"declined\"}, {\"id\": \"R1\", \"action\": \"changed\"}]}")
+           (ok! (check-revisions a dir))))
+
+(deftest publish-puts-the-final-review-in-the-article-and-exports-it
+         (let [a (malloc-allocator)
+               dir (temp-dir a "publish")
+               env (env-for a dir)
+               repo (.repo env)]
+           (history-with a env)
+           (write! a (path-join a repo "index.html") "<!doctype html><html><body class=\"x\"><h1>Linear</h1></body></html>")
+           (write! a (path-join a repo "PAPER.json") "{\"title\": \"Linear types can change the world\"}")
+           (write! a (path-join a repo "FINAL_REVIEW.json")
+                   "{\"summary\": \"Clear <and> careful.\", \"notes\": [{\"kind\": \"strength\", \"text\": \"The figures run the mechanism.\"}, {\"kind\": \"correction\", \"where\": \"Costs\", \"text\": \"The 1990 date is 1989.\"}]}")
+           (write! a (.state env) "{\"runs\": [{\"id\": \"2026-10-25\", \"steps\": []}]}")
+           (sh! a repo "git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -q -m start")
+           (ok! (publish a env))
+           (let [out (path-join a (.output env) "2026-10-25")
+                 article (read! a (path-join a out "index.html"))]
+             (assert (contains? article "<section id=\"reviewer-notes\""))
+             (assert (contains? article "Clear &lt;and&gt; careful."))
+             (assert (contains? article "<h3>Corrections</h3>\n<ul>\n<li><strong>Costs:</strong> The 1990 date is 1989.</li>"))
+             ;; The section closes the body; the banner opens it.
+             (assert (contains? article "</section>\n</body></html>"))
+             (assert (contains? article "<body class=\"x\">\n<p style="))
+             (assert (contains? (read! a (path-join a out "RUN.json")) "Linear types can change the world"))
+             (assert (file-exists? a (path-join a out "bundle.zip")))
+             (assert (file-exists? a (path-join a out "PAPER.json")))
+             ;; The article in the repository is the published one.
+             (assert (= (read! a (path-join a repo "index.html")) article)))
+           ;; Published again (a retry after a later failure): nothing changes.
+           (ok! (publish a env))
+           (match (read-library a env)
+             (Err [_] (assert false))
+             (Ok [library]
+                 (do
+                   (assert (= (len (.entries library)) 1))
+                   (assert (= (.status (get (.entries library) 0)) "published")))))
+           (let [index (read! a (path-join a (.output env) "index.html"))]
+             (assert (contains? index "<a href=\"https://example.test/papers/2026-10-25/index.html\">Linear types can change the world</a>")))))
+
+(deftest the-library-shows-runs-in-progress
+         (let [a (malloc-allocator)
+               dir (temp-dir a "library")
+               env (env-for a dir)]
+           (write! a (path-join a (.repo env) "PAPER.json") "{\"title\": \"Worlds\"}")
+           (write! a (.state env)
+                   (join a ["{\"runs\": ["
+                            "{\"id\": \"2026-10-25\", \"date\": \"2026-10-25\", \"trigger\": \"daily\", \"request\": \"\", \"status\": \"Running\", \"step\": 1,"
+                            " \"steps\": [{\"name\": \"lock\"}, {\"name\": \"build\"}], \"repo\": \"" (.repo env) "\"},"
+                            "{\"id\": \"2026-10-25-2\", \"date\": \"2026-10-25\", \"trigger\": \"request\", \"request\": \"{\\\"id\\\": \\\"abc\\\"}\", \"status\": \"Queued\", \"step\": 0,"
+                            " \"steps\": [{\"name\": \"seed\"}], \"repo\": \"/nowhere\"}]}"]))
+           (let [text (page a env (Library :entries (ArrayList::new [Entry] a)))]
+             (assert (contains? text "data-live=\"1\""))
+             (assert (contains? text "<td>running · writing the article</td><td>Worlds</td>"))
+             (assert (contains? text "<tr data-request=\"abc\"><td>2026-10-25 <small>requested</small></td><td>queued</td><td>Waiting to start</td>"))
+             (assert (contains? text "Another paper today")))))
+
+(deftest migrate-imports-the-old-controllers-days
+         (let [a (malloc-allocator)
+               dir (temp-dir a "migrate")
+               env (env-for a dir)
+               old (path-join a dir "old-state.json")]
+           (write! a old
+                   (join a ["{\"version\": 1, \"seeds\": [{\"title\": \"WOOT\", \"url\": \"https://example.test/woot\", \"year\": 2006, \"mode\": \"inspired\"}],"
+                            " \"jobs\": {"
+                            "\"2026-10-23\": {\"id\": \"2026-10-23\", \"date\": \"2026-10-23\", \"origin\": \"schedule\", \"status\": \"succeeded\", \"output\": \"/srv/paper-factory/2026-10-23\","
+                            "  \"paper\": {\"title\": \"Linear types can change the world!\", \"url\": \"https://example.test/linear\", \"year\": 1990, \"mode\": \"archive\"}},"
+                            "\"2026-10-25-2\": {\"id\": \"2026-10-25-2\", \"date\": \"2026-10-25\", \"origin\": \"request\", \"request\": {\"id\": \"ffff\"}, \"status\": \"failed\", \"output\": null,"
+                            "  \"paper\": {\"title\": \"Continuation Marks\", \"url\": \"https://example.test/marks\", \"year\": 2020, \"mode\": \"archive\"},"
+                            "  \"veto_draw\": {\"vetoed\": {\"title\": \"Arbitrary Code Execution in the UTM\", \"url\": \"https://example.test/utm\", \"year\": 2021, \"mode\": \"archive\"}}}}}"]))
+           (match (migrate a env old)
+             (Err [why] (do (println "{s}" why) (assert false)))
+             (Ok [ids]
+                 (do
+                   (assert (= (len ids) 3))
+                   (assert (or (= (get ids 0) "run 2026-10-23") (= (get ids 0) "run 2026-10-25-2")))
+                   (let [(mut joined) (StrBuf::new a)]
+                     (for id (iter ids) (push-str! (mut joined) id) (push-str! (mut joined) ";"))
+                     (assert (contains? (finish! (mut joined)) "request ffff;"))))))
+           (match (read-history a env)
+             (Err [_] (assert false))
+             (Ok [history] (assert (= (len (.papers history)) 4))))
+           (match (read-library a env)
+             (Err [_] (assert false))
+             (Ok [library]
+                 (for entry (iter (.entries library))
+                   (if (= (.id entry) "2026-10-23")
+                       (assert (= (.status entry) "published"))
+                       (assert (= (.status entry) "failed"))))))
+           ;; Once only.
+           (match (migrate a env old) (Ok [_] (assert false)) (Err [_] 0))))
+
+(deftest signal-settings-come-from-the-env-file
+         (let [a (malloc-allocator)
+               text "# Signal\nexport SIGNAL_PHONE_NUMBER=\"+15550000\"\nSIGNAL_SOCKET_PATH=/run/signal.sock\nALLOWED_SENDERS='+15551111'\n"]
+           (assert (= (env-value a text "SIGNAL_PHONE_NUMBER") "+15550000"))
+           (assert (= (env-value a text "SIGNAL_SOCKET_PATH") "/run/signal.sock"))
+           (assert (= (env-value a text "ALLOWED_SENDERS") "+15551111"))
+           (assert (= (env-value a text "MISSING") ""))))
+
+;;; The real flow: it decodes, and its prompts and schemas are usable. Its
+;;; programs and directories are the server's, so `factory flow check` there
+;;; covers the rest.
+(deftest the-paper-flow-decodes-with-usable-prompts-and-schemas
+         (let [a (malloc-allocator)
+               here (match (os/current-dir a) (Ok [d] (slice d)) (Err [_] "."))
+               path (path-join a here "../../flows/papers/papers.flow")]
+           (match (from-sexp [Flow] a (read! a path))
+             (Err [e] (do (println "papers.flow: {s} at {}" (.ctx e) (.offset e)) (assert false)))
+             (Ok [decoded]
+                 (let [(mut flow) decoded]
+                   (resolve-paths! a (mut flow) (dir-name path))
+                   (assert (file-exists? a (.context flow)))
+                   (let [(mut names) (StrBuf::new a)]
+                     (for step (iter (.steps flow))
+                       (push-str! (mut names) (.name step))
+                       (push-str! (mut names) " ")
+                       (match (.action step)
+                         (Agent [prompt models tools idle]
+                                (do
+                                  (assert (file-exists? a prompt))
+                                  (for model (iter models) (assert (>= (source-index (mut flow) model) 0)))
+                                  ;; The station the native site will run parses.
+                                  (match (checked-station-text a (load flow) "/bin/factory" path step "BASE")
+                                    (Ok [_] 0)
+                                    (Err [why] (do (println "{s}" why) (assert false) 0)))
+                                  0))
+                         (Command [run timeout] 0))
+                       (for output (iter (.outputs step))
+                         (when (> (len (.schema output)) 0)
+                           (assert (= (schema-problem a (.schema output)) ""))
+                           0)))
+                     (assert (= (finish! (mut names))
+                                "seed nominate pick lock build review revise final-review publish notify "))))))))

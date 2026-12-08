@@ -11,7 +11,8 @@
 (import "coilbugs.model" :use *)
 (import "coilbugs.server" :use [load-server-state])
 (import "coilbugs.services" :use *)
-(import "coilbugs.text" :use *)
+(import "factory.flow.native" :use *)
+(import "factory.text" :use *)
 (import "coilbugs.test-support" :use *)
 
 ;;; The controller, heartbeat by heartbeat, against stand-ins for its native
@@ -859,3 +860,87 @@
       (assert (contains? (created-field (mut e) last "brief")
                          "Jimmy ruled it in scope: A crash is a crash; fix it."))
       (assert (contains? (created-text (mut e) last) "SCOPE.md")))))
+
+(deftest removed-reports-are-retired-before-any-old-bug-can-start
+  (let [a (malloc-allocator) (mut e) (env a "removed-reports")]
+    (snapshot! (mut e) "0001-a" CELLS)
+    (triage! (mut e) TRIAGED)
+    (snapshot! (mut e) "0002-b" [(get CELLS 0)])
+    (let [state (tick! (mut e))]
+      (assert (status-is (the-bug state "b1") "skipped"))
+      (assert (status-is (the-bug state "b3") "skipped"))
+      (assert (contains? (.reason (the-bug state "b1")) "removed"))
+      (assert-eq (len (.created (.native e))) 2)
+      (assert (contains? (created-field (mut e) 1 "brief") "Triage")))))
+
+(deftest infrastructure-failures-retry-with-backoff-across-heartbeats
+  (let [a (malloc-allocator) (mut e) (env a "auto-retry")]
+    (snapshot! (mut e) "0001-a" CELLS)
+    (triage! (mut e) TRIAGED)
+    (let [state (start-bug! (mut e))]
+      (finish-run! (mut e) (.run-id (.watch (the-bug state "b1"))) "lost" ["reproduce"] "worker interrupted"))
+    (let [state (tick! (mut e))]
+      (assert (status-is (the-bug state "b1") "queued"))
+      (assert (> (.retry-at (.halted state)) (.now e)))
+      (assert-eq (.attempts (.halted state)) 1))
+    (let [created (len (.created (.native e)))]
+      (tick! (mut e))
+      (assert-eq (len (.created (.native e))) created)
+      (match (beat (mut e) 60000)
+        (Ok [state] (do (assert (= (.reason (.halted state)) ""))
+                        (assert-eq (.retry-at (.halted state)) 0)))
+        (Err [_] (assert false)))
+      (assert (> (len (.created (.native e))) created)))))
+
+(deftest removing-a-report-during-an-attempt-cancels-before-replacement-work
+  (let [a (malloc-allocator) (mut e) (env a "remove-active")]
+    (snapshot! (mut e) "0001-a" CELLS)
+    (triage! (mut e) TRIAGED)
+    (let [state (start-bug! (mut e))
+          run-id (.run-id (.watch (the-bug state "b1")))]
+      (snapshot! (mut e) "0002-b" [(get CELLS 0)])
+      (tick! (mut e))
+      (assert-eq (len (.cancelled (.native e))) 1)
+      (assert (= (get (.cancelled (.native e)) 0) run-id))
+      (tick! (mut e))
+      (let [after (tick! (mut e))]
+        (assert (status-is (the-bug after "b1") "skipped"))
+        (assert-eq (len (bug-notes (mut e))) 0)))))
+
+(deftest a-legacy-permanent-halt-becomes-a-durable-automatic-retry
+  (let [a (malloc-allocator) (mut e) (env a "legacy-recovery")]
+    (snapshot! (mut e) "0001-a" CELLS)
+    (triage! (mut e) TRIAGED)
+    (let [(mut state) (state-of (mut e))]
+      (set! (.halted state) (Halt :reason "Native run old lost" :time "2026-10-12T13:01:13Z" :retry-at 0 :attempts 0))
+      (match (write-json-file a (path-join a (.state-dir (.config e)) "state.json") (load state) 384)
+        (Ok [_] 0) (Err [_] (assert false))))
+    (let [after (tick! (mut e))]
+      (assert (> (.retry-at (.halted after)) (.now e)))
+      (assert (contains? (.reason (.halted after)) "old")))
+    (snapshot! (mut e) "0002-b" [(get CELLS 0)])
+    (let [after (tick! (mut e))]
+      (assert (status-is (the-bug after "b1") "skipped")))))
+
+(deftest an-empty-authoritative-pad-retires-the-queue-without-an-agent
+  (let [a (malloc-allocator) (mut e) (env a "empty-source")]
+    (snapshot! (mut e) "0001-a" CELLS)
+    (triage! (mut e) TRIAGED)
+    (snapshot! (mut e) "0002-b" [])
+    (let [state (tick! (mut e))]
+      (assert (status-is (the-bug state "b1") "skipped"))
+      (assert (status-is (the-bug state "b3") "skipped"))
+      (assert-eq (len (.created (.native e))) 1))))
+
+(deftest edited-source-stops-the-old-attempt-and-retriages
+  (let [a (malloc-allocator) (mut e) (env a "edited-source")]
+    (snapshot! (mut e) "0001-a" CELLS)
+    (triage! (mut e) TRIAGED)
+    (start-bug! (mut e))
+    (snapshot! (mut e) "0002-b" [(get CELLS 0) (cell "b1" "New bug: the original report has been completely replaced.") (get CELLS 2) (get CELLS 3)])
+    (tick! (mut e))
+    (assert-eq (len (.cancelled (.native e))) 1)
+    (tick! (mut e))
+    (let [state (tick! (mut e))]
+      (assert (match (.phase (.triage state)) (TriageRunning [] true) (_ false)))
+      (assert-eq (len (bug-notes (mut e))) 0))))

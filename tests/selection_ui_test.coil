@@ -9,6 +9,8 @@
 (import "factory.session" :as session)
 (import "durable.atomic" :as disk)
 (import "factory.ui.model" :use *)
+(import "factory.ui.store" :use *)
+(import "factory.sidebar-test" :use [json])
 (import "factory.ui.dashboard" :use *)
 (import "factory.ui.chat" :use [chat-add-local!])
 (import "factory.ui.clipboard" :as clipboard)
@@ -18,18 +20,20 @@
 ;;; The cell where `needle` first appears on a plain snapshot, as (x, y).
 (defstruct Spot [(x i64) (y i64)])
 
-(defn spot [(a (dyn Allocator)) (screen (slice u8)) (needle (slice u8))] (-> Spot)
-  (block :spot
-    (let [lines (split a screen "\n")]
-      (for y (range 0 (len lines))
-        (let [line (get lines y)]
-          (match (find line needle)
-            (Some [at]
-                  (return-from :spot
-                    (Spot :x (text-width (subslice line 0 at)) :y y)))
-            (None [] 0))))
-      (assert false)
-      (Spot :x 0 :y 0))))
+(defn spot [(a (dyn Allocator)) (screen (slice u8)) (needle (slice u8))]
+  (-> Spot)
+  (block
+    :spot
+      (let [lines (split a screen "\n")]
+        (for y (range 0 (len lines))
+          (let [line (get lines y)]
+            (match (find line needle)
+              (Some [at]
+                    (return-from
+                      :spot (Spot :x (text-width (subslice line 0 at)) :y y)))
+              (None [] 0))))
+        (assert false)
+        (Spot :x 0 :y 0))))
 
 (deftest dragging-over-the-transcript-copies-just-that-text
   (let [a (malloc-allocator)
@@ -55,13 +59,18 @@
       (dashboard-key! d (Drag (+ (.x at) 3) (.y at)))
       (app-event d (KeyEvent (Char #\x)))
       (assert (not (.dragging (.selection d)))))
-    ;; The context board's text is selectable too; its buttons still act.
-    (let [at (spot a (app-snapshot d 120 30 0 a) "Actions")]
+    ;; Real context content is selectable without requiring any fixed heading.
+    (let [w (field d workbench)]
+      (snap-commit! (field w current)
+                    (json (snap-spare (field w current))
+                          "{\"sidebar\":{\"sections\":[{\"id\":\"notes\",\"items\":[{\"id\":\"note\",\"text\":\"Sidebar\"}]}]}}")
+                    0))
+    (let [at (spot a (app-snapshot d 120 30 0 a) "Sidebar")]
       (dashboard-key! d (Click (.x at) (.y at)))
       (assert (.dragging (.selection d)))
       (dashboard-key! d (Release (+ (.x at) 6) (.y at)))
       (app-snapshot d 120 30 0 a)
-      (assert (= (.copy-text d) "Actions")))))
+      (assert (= (.copy-text d) "Sidebar")))))
 
 (deftest a-native-copy-receives-the-whole-text
   (let [a (malloc-allocator)
@@ -70,6 +79,9 @@
         text "first line\nsecond line with ünïcode"]
     (assert (clipboard/pipe-to! a ["/bin/sh" "-c" "cat > \"$0\"" file] text))
     (match (disk/read-file-if-exists a file)
-      (Ok [found] (match found (Some [data] (assert (= data text))) (None [] (assert false))))
+      (Ok [found]
+          (match found
+            (Some [data] (assert (= data text)))
+            (None [] (assert false))))
       (_ (assert false)))
     (assert (not (clipboard/pipe-to! a ["/bin/sh" "-c" "exit 3"] text)))))

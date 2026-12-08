@@ -21,6 +21,8 @@
 (import "factory.journal" :use [append-record! AppendedAt AppendFailed])
 (import "factory.sidebar" :as sidebar)
 (import "factory.questions" :as questions)
+(import "factory.goals" :as goals)
+(import "factory.goal-loop" :as goal-loop)
 
 ;;; Personal coding conversations are independent of factory runs. They work
 ;;; directly in the chosen directory, persist under sessions/, and need no hub.
@@ -226,6 +228,8 @@
         (return-from
           :send
             (Err "The assistant is stopping. Your draft is kept; send it once stopping finishes.")))
+      ;; The person's word is what a blocked goal waits for.
+      (goals/unblock! a (path a home id "") "assistant")
       (let [message (ev-str! (ev a "message.sent") "text" text)
             appended (append-record! a (path a home id "inbox.jsonl") message)
             process (worker-pid a home id)]
@@ -268,7 +272,8 @@
           (Ok [doc]
               (let [out (jv-object a)]
                 (jv-put! out "status" (jv-get doc "status"))
-                (if (and (= (str doc "status") "answered") (= (str doc "mode") "turn"))
+                (if (and (= (str doc "status") "answered")
+                         (= (str doc "mode") "turn"))
                     (let [text (questions/answer-message a doc)]
                       (match (send! a home id text)
                         (Err [why] (Err why))
@@ -278,6 +283,62 @@
                               (jv-put! out "text" (JStr text))
                               (Ok out)))))
                     (Ok out))))))))
+
+;;; Set the conversation's goal and start working on it. `reviewers` names
+;;; who judges it ("" for the site's `goal_reviewers`).
+(defn set-goal! [(a (dyn Allocator))
+                 (home (slice u8))
+                 (id (slice u8))
+                 (objective (slice u8))
+                 (reviewers (slice u8))] (-> (Result JVal (slice u8)))
+  (if (not (valid-id? id))
+      (Err "The conversation no longer exists.")
+      (match (goals/set-goal! a
+                              (path a home id "")
+                              "assistant"
+                              objective
+                              "you"
+                              reviewers)
+        (Err [why] (Err why))
+        (Ok [doc] (start-goal! a home id doc)))))
+
+;;; Resume a paused or blocked goal and start working on it again.
+(defn resume-goal! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (if (not (valid-id? id))
+      (Err "The conversation no longer exists.")
+      (match (goals/resume! a (path a home id "") "assistant")
+        (Err [why] (Err why))
+        (Ok [doc] (start-goal! a home id doc)))))
+
+;;; Send the message that starts work on `doc`. The result is the goal, with
+;;; the message's `ref` and `text`.
+(defn start-goal! [(a (dyn Allocator))
+                   (home (slice u8))
+                   (id (slice u8))
+                   (doc JVal)]
+  (-> (Result JVal (slice u8)))
+  (let [text (goals/start-message a doc)]
+    (match (send! a home id text)
+      (Err [why] (Err why))
+      (Ok [ref]
+          (let [out (jv-clone a doc)]
+            (jv-put! out "ref" (JInt ref))
+            (jv-put! out "text" (JStr text))
+            (Ok out))))))
+
+;;; Stop continuing the goal after the current turn.
+(defn pause-goal! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (if (not (valid-id? id))
+      (Err "The conversation no longer exists.")
+      (goals/pause! a (path a home id "") "assistant" "" "You paused it.")))
+
+(defn clear-goal! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+  (-> (Result JVal (slice u8)))
+  (if (not (valid-id? id))
+      (Err "The conversation no longer exists.")
+      (goals/clear! a (path a home id "") "assistant")))
 
 (defn cancel! [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))] (-> bool)
   (and (valid-id? id)
@@ -506,6 +567,10 @@
         (_ 0))
       0)))
 
+(impl goal-loop/GoalHost Worker
+  (goal-record! [(self (ptr Worker)) (record JVal)] (-> i64)
+    (record! self record)))
+
 (defn setup [(a (dyn Allocator))
              (config (ptr SiteConfig))
              (meta JVal)
@@ -526,7 +591,8 @@
             :state-key "conversation"
             :extra-tools (no-extra-tools)
             :agent-server (no-agent-server)
-            :stop-tool "")]
+            :stop-tool ""
+            :goals true)]
     (cond (= (.harness request) "claude")
             (claude-agent a config request observer control)
           (= (.harness request) "codex")
@@ -534,7 +600,7 @@
           :else (station-agent a config request observer control))))
 
 (const PERSONAL-INSTRUCTIONS
-       "You are the user's coding assistant. Work directly in the chosen project directory, follow its instructions, and collaborate in an ongoing conversation. This is a personal session, not a factory station: there is no finish tool, gate, or automatic commit. Use the sidebar tools to keep the latest benchmark results, todos and important working context visible beside the conversation. Create named sections and update items by stable id; the tools save automatically. When a decision is the user's to make, ask it with ask_user_and_wait (or ask_user, then end your turn) instead of burying the question in prose. Use subagents when the user asks or project instructions call for them.")
+       "You are the user's coding assistant. Work directly in the chosen project directory, follow its instructions, and collaborate in an ongoing conversation. This is a personal session, not a factory station: there is no finish tool, gate, or automatic commit. Use the sidebar tools to keep the latest benchmark results, todos and important working context visible beside the conversation. Add freeform notes without headings, or use named sections when useful, and update items by stable id; the tools save automatically. When a decision is the user's to make, ask it with ask_user_and_wait (or ask_user, then end your turn) instead of burying the question in prose. Use subagents when the user asks or project instructions call for them.")
 
 ;;; Provider checkpoints are private to each harness. Keep previous segments as
 ;;; structured chat history and supply them as context when changing harnesses;
@@ -653,8 +719,11 @@
                       :history (JNull)
                       :status "running"
                       :error ""
-                      :failed false))]
-        (match (setup a config meta (path a home id "") w w)
+                      :failed false))
+            ;; The harness reports to the worker through this, which counts
+            ;; each run's tool calls for the goal (factory.goal-loop).
+            watching (box! a goal-loop/GoalWatch (goal-loop/watch w))]
+        (match (setup a config meta (path a home id "") watching w)
           (AgentUnavailable [why]
                             (do
                               (set! (.status w) "failed")
@@ -667,7 +736,21 @@
                                 "The saved conversation checkpoint is invalid; it was preserved."))
                         (save! w)
                         (when (not (.failed w))
-                          (match (harness-run! h)
+                          (match (goal-loop/pursue! a
+                                                    (goal-loop/GoalScope
+                                                      :config config
+                                                      :root (path a home id "")
+                                                      :agent "assistant"
+                                                      :workspace
+                                                        (str meta "workdir")
+                                                      :harness
+                                                        (str meta "harness")
+                                                      :model (str meta "model"))
+                                                    h
+                                                    watching
+                                                    w
+                                                    w
+                                                    (goal-loop/reviewer-judge a))
                             (Replied [_] (set! (.status w) "idle"))
                             (Finished [_ _] (set! (.status w) "idle"))
                             (Cancelled [] (set! (.status w) "cancelled"))
@@ -788,6 +871,7 @@
           (jv-put! meta
                    "question"
                    (questions/view a (path a home id "") "assistant"))
+          (jv-put! meta "goal" (goals/view a (path a home id "") "assistant"))
           0)
         meta)))
 

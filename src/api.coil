@@ -2,6 +2,7 @@
 (import "factory.actions" :as actions)
 (import "factory.sidebar" :as sidebar)
 (import "factory.questions" :as questions)
+(import "factory.goals" :as goals)
 (import "coil.alloc" :use *)
 (import "coil.arraylist" :use *)
 (import "coil.serde.value" :use *)
@@ -52,6 +53,8 @@
   (GetSidebar)
   (GetQuestion)
   (AnswerQuestion)
+  (GetGoal)
+  (PostGoal)
   (ProjectActions)
   (PostMessage)
   (GetDiff)
@@ -433,6 +436,7 @@
         body (json-body a ctx)
         request
           (NewRun
+            :recovery (jv-string-or (jv-get body "recovery") "resume")
             :factory (jv-string-or (jv-get body "factory") "")
             :factory-text (jv-string-or (jv-get body "factory_text") "")
             :brief (jv-string-or (jv-get body "brief") "")
@@ -668,7 +672,11 @@
                    (entry (ptr RunEntry))] (-> app/Response)
   (let [site (.site self)
         status (.status (field entry state))]
-    (cond (= status "paused")
+    (cond (and (= (.recovery (field entry state)) "controller")
+               (or (= status "lost") (= status "failed")))
+            (problem-reply a 409 "controller_owned"
+                           "This run belongs to a workflow controller; it must revalidate current work before retrying. Resume the workflow, not its obsolete native attempt.")
+          (= status "paused")
             (append-or-fail site
                             a
                             (.id entry)
@@ -842,6 +850,12 @@
                                   " has no station named \""
                                   name
                                   "\""]))
+          (and (= (.recovery (field entry state)) "controller")
+               (or (= (.status (field entry state)) "lost")
+                   (= (.status (field entry state)) "failed")
+                   (= (.status (field entry state)) "blocked")))
+            (problem-reply a 409 "controller_owned"
+                           "This interrupted attempt is owned by its workflow. Send updated work through the controller so source is revalidated before retrying.")
           (= (len (trim text)) 0)
             (problem-reply a 400 "missing_text" "send {\"text\": \"...\"}")
           :else
@@ -865,6 +879,8 @@
                       (name (slice u8))
                       (from (slice u8))
                       (text (slice u8))] (-> Appended)
+  ;; The person's word is what a blocked goal waits for.
+  (goals/unblock! a (run-dir a (.home site) (.id entry)) name)
   (let [appended
           (append-run-event! a
                              (.home site)
@@ -920,6 +936,63 @@
                                     (json-reply a 200 out))))
                     (json-reply a 200 out))))))))
 
+;;; Whether a run's agents are past their stations, so talking to one is a
+;;; conversation in its workspace: only those agents pursue goals.
+(defn conversing? [(entry (ptr RunEntry))] (-> bool)
+  (let [status (.status (field entry state))]
+    (or (= status "succeeded") (= status "cancelled"))))
+
+;;; `{action: "set", objective, reviewers?}` sets the agent's goal and starts
+;;; working on it; `{action: "resume"}` resumes a paused or blocked one;
+;;; `{action: "pause"}` stops continuing it after the current turn;
+;;; `{action: "clear"}` forgets it.
+(defn post-goal-body [(self (ptr Api))
+                      (a (dyn Allocator))
+                      (ctx app/RequestContext)
+                      (entry (ptr RunEntry))] (-> app/Response)
+  (let [name (app/param ctx "agent")
+        site (.site self)
+        body (json-body a ctx)
+        action (jv-string-or (jv-get body "action") "")
+        root (run-dir a (.home site) (.id entry))]
+    (cond (not (station-known? entry name))
+            (problem-reply a 404 "agent_not_found" "This run has no such agent.")
+          (and (or (= action "set") (= action "resume")) (not (conversing? entry)))
+            (problem-reply a
+                           409
+                           "run_not_finished"
+                           "Goals are for conversations with a finished run's agents; this run's stations are still working.")
+          (or (= action "set") (= action "resume"))
+            (match (if (= action "set")
+                       (goals/set-goal! a
+                                        root
+                                        name
+                                        (jv-string-or (jv-get body "objective") "")
+                                        "you"
+                                        (jv-string-or (jv-get body "reviewers") ""))
+                       (goals/resume! a root name))
+              (Err [why] (problem-reply a 409 "goal_refused" why))
+              (Ok [doc]
+                  (match (send-to-agent! site a entry name "operator" (goals/start-message a doc))
+                    (AppendFailed [message]
+                                  (problem-reply a 500 "journal_unwritable" message))
+                    (AppendedAt [offset]
+                                (let [out (jv-object a)]
+                                  (jv-put! out "goal" doc)
+                                  (jv-put! out "ref" (JInt offset))
+                                  (json-reply a 200 out))))))
+          (or (= action "pause") (= action "clear"))
+            (match (if (= action "pause")
+                       (goals/pause! a root name "" "You paused it.")
+                       (goals/clear! a root name))
+              (Err [why] (problem-reply a 409 "goal_refused" why))
+              (Ok [doc]
+                  (let [out (jv-object a)]
+                    (jv-put! out "goal" (if (= action "pause") doc (JNull)))
+                    (json-reply a 200 out))))
+          :else
+            (problem-reply a 400 "bad_action" "send {\"action\": \"set\" | \"resume\" | \"pause\" | \"clear\"}"))))
+
 (defn get-diff-body [(self (ptr Api))
                      (a (dyn Allocator))
                      (ctx app/RequestContext)
@@ -949,7 +1022,7 @@
                 "text/plain; charset=utf-8"
                 (join a
                       [(guide-text)
-                       "\nGET  /v1/runs/{run}/agents/{station}/sidebar  saved context sections and item lists (version, revision, updated, sections)\nPOST /v1/runs/{run}/agents/{station}/actions  {kind: 1..7, args, output_run?} project command buttons and supervised runs; kinds: list, set, remove, start, status, logs, stop\nGET  /v1/runs/{run}/agents/{station}/question  the agent's open question for the person ({question: null} when none)\nPOST /v1/runs/{run}/agents/{station}/question  {id, answers: [{selected: [labels], other}]} or {id, dismiss: true}\n"])))
+                       "\nGET  /v1/runs/{run}/agents/{station}/sidebar  saved context sections and item lists (version, revision, updated, sections)\nPOST /v1/runs/{run}/agents/{station}/actions  {kind: 1..7, args, output_run?} project command buttons and supervised runs; kinds: list, set, remove, start, status, logs, stop\nGET  /v1/runs/{run}/agents/{station}/question  the agent's open question for the person ({question: null} when none)\nPOST /v1/runs/{run}/agents/{station}/question  {id, answers: [{selected: [labels], other}]} or {id, dismiss: true}\nGET  /v1/runs/{run}/agents/{station}/goal  the agent's goal ({goal: null} when none); statuses: active, reviewing, blocked, paused, complete\nPOST /v1/runs/{run}/agents/{station}/goal  {action: set, objective, reviewers?} | {action: resume | pause | clear}; set and resume need a finished run\n"])))
 
 (defn guide-text [] (-> (slice u8))
   "FACTORY SITE API\n\nThis is a factory site: it runs software factories (Markdown recipes of agent stations) in isolated git worktrees and records everything they do in a journal per run.\n\nAuthenticate every /v1 request with `Authorization: Bearer <token>`; the token is in ~/.factory/token on this machine. Bodies are JSON. Errors are {\"error\": {\"code\", \"message\"}}. Run ids accept a unique prefix.\n\nGET  /v1/site                              this site: name, capacity, isolation, default model\nGET  /v1/overview                          every run's folded state, newest first\nGET  /v1/factories                         the factory library\nGET  /v1/factories/{name}                  one factory, with its Markdown\nGET  /v1/reviewers                         reviewers a run can name, and what each runs on\nPOST /v1/factories/check  {text}           validate a factory's Markdown\nGET  /v1/runs                              runs, newest first\nPOST /v1/runs  {factory | factory_text, brief, project, base, model, harness, reviewers}\n                                           start a run; project is a repository path on this site;\n                                           reviewers: comma-separated names, or \"none\"\nGET  /v1/runs/{run}                        stations, agents (what each is doing now), findings, pending messages\nGET  /v1/runs/{run}/events?after=&limit=   journal page; ?tail=N for the last N records\nGET  /v1/runs/{run}/events/stream          Server-Sent Events; id is the cursor; Last-Event-ID resumes; ?follow=1 never ends\nPOST /v1/runs/{run}/pause | resume | cancel\nGET  /v1/runs/{run}/agents/{station}       one agent's state and full transcript\nPOST /v1/runs/{run}/agents/{station}/messages  {text}\n                                           talk to an agent: running agents read it at their next turn, blocked\n                                           ones resume with it as the answer, finished ones reply in their workspace\nGET  /v1/runs/{run}/diff                   the run branch's changes\n\nRun status: queued, running, paused, blocked (waiting for a person), succeeded, failed, cancelled, lost.\nJournal records: {t, kind, agent?, ...}; kinds include run.*, station.*, gate.*, agent.turn, agent.streaming, agent.text, agent.thought, agent.usage, tool.started, tool.finished, message.sent, message.received, control, finding, oversight.\n")
@@ -977,6 +1050,8 @@
     (GetSidebar [] (with-run self a ctx))
     (GetQuestion [] (with-run self a ctx))
     (AnswerQuestion [] (with-run self a ctx))
+    (GetGoal [] (with-run self a ctx))
+    (PostGoal [] (with-run self a ctx))
     (ProjectActions [] (with-run self a ctx))
     (PostMessage [] (with-run self a ctx))
     (GetDiff [] (with-run self a ctx))
@@ -1069,6 +1144,8 @@
             "POST"
             "/v1/runs/{run}/agents/{agent}/question"
             (AnswerQuestion))
+    (route! a router site hub "GET" "/v1/runs/{run}/agents/{agent}/goal" (GetGoal))
+    (route! a router site hub "POST" "/v1/runs/{run}/agents/{agent}/goal" (PostGoal))
     (route! a
             router
             site
@@ -1126,6 +1203,17 @@
                        (json-reply a 200 out))
                      (problem-reply a 404 "agent_not_found" "This run has no such agent.")))
     (AnswerQuestion [] (answer-question-body self a ctx entry))
+    (GetGoal []
+             (if (station-known? entry (app/param ctx "agent"))
+                 (let [out (jv-object a)]
+                   (jv-put! out
+                            "goal"
+                            (goals/view a
+                                        (run-dir a (.home (.site self)) (.id entry))
+                                        (app/param ctx "agent")))
+                   (json-reply a 200 out))
+                 (problem-reply a 404 "agent_not_found" "This run has no such agent.")))
+    (PostGoal [] (post-goal-body self a ctx entry))
     (PostMessage [] (post-message-body self a ctx entry))
     (GetDiff [] (get-diff-body self a ctx entry))
     (_ (problem-reply a 500 "internal" "not a run operation"))))

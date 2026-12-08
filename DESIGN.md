@@ -134,6 +134,17 @@ Station settings are `key: value` lines directly under the heading: `gate`,
 `attempts`, `model`, `harness`, `tools`, `review`, `approve`. Everything else is prose for
 the model.
 
+## Flows
+
+A flow is the layer above factories: steps that run on a schedule, written as
+typed s-expression data (`flows/*/NAME.flow`, decoded with `coil.serde.sexp`) and
+run by a deterministic engine, `factory flow tick` (`src/flow/`). A step is a
+command or an agent; each agent attempt is a one-station native run whose gate
+is the step's own output checks (`factory flow gate`). The engine picks each
+attempt's model from a chain of sources, stops attempts that make no progress,
+keeps their work for the next attempt, and never gives up on a run. The daily
+paper is a flow. See [docs/flows.md](docs/flows.md).
+
 ## Standalone agents
 
 A standalone agent (`factory.agentspec`) is a Markdown file like a factory:

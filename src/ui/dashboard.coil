@@ -30,6 +30,8 @@
 (import "tui.term" :use [TermError NotATerminal])
 (import "factory.ui.clipboard" :as clipboard)
 (import "factory.ui.question" :as question)
+(import "factory.ui.goal" :as goal)
+(import "factory.ui.goal-command" :as goal-command)
 (import "factory.client"
         :use
         [Hub Reply ReplyOk ReplyFailed hub-call reply-ok? reply-body reply-error])
@@ -225,6 +227,7 @@
   (poll-personal! d)
   (poll-sidebar! d)
   (question/poll! d)
+  (goal/poll! d)
   (let [now (.now d)]
     (match (.view d)
       (ViewPersonal [] (refresh-factory-background! d))
@@ -274,6 +277,7 @@
             (chat-open! chat (.run-id d) agent)
             (snap-reset! (field (field d workbench) sidebar))
             (question/chat-opened! d)
+            (goal/chat-opened! d)
             (set! (.sidebar-polled (.workbench d)) 0)
             (set! (.sidebar-sv (.workbench d)) (scroll-view-new))
             (tree-free! (field d inspection))
@@ -511,7 +515,7 @@
     (ViewOverview [] (default-agent (selected-run d)))))
 
 (defn command-name [(id i64)] (-> (slice u8))
-  (if (and (> id 0) (<= id 26))
+  (if (and (> id 0) (<= id 27))
       (get ["factory"
             "open"
             "agent"
@@ -537,12 +541,13 @@
             ""
             ""
             "model"
-            "sidebars"]
+            "sidebars"
+            "goal"]
            (- id 1))
       ""))
 
 (defn command-shortcut [(id i64)] (-> (slice u8))
-  (if (and (> id 0) (<= id 26))
+  (if (and (> id 0) (<= id 27))
       (get ["Ctrl-F"
             "Enter"
             "c"
@@ -565,6 +570,7 @@
             "Ctrl-S"
             "y"
             "Esc"
+            ""
             ""
             ""
             ""
@@ -720,7 +726,12 @@
                           :id 26
                           :title "Configure sidebars"
                           :detail "--hide, --show, --toggle left|right|all"
-                          :enabled true)])
+                          :enabled true)
+                        (Command
+                          :id 27
+                          :title "Set a goal"
+                          :detail "Keep working until a reviewer confirms it · pause, resume, clear"
+                          :enabled (goal/conversation? d))])
       (push! (mut commands)
              (Command
                :id (.id command)
@@ -755,7 +766,8 @@
             (= id 16)
             (= id 19)
             (= id 25)
-            (= id 26))
+            (= id 26)
+            (= id 27))
     (set! (.settings-open (.workbench d)) false)
     (set! (.connections-open (.workbench d)) false)
     (set! (.inspection-open d) false)
@@ -830,6 +842,7 @@
             (open-models! d)
             (Continue))
         (= id 26) (open-slash! d "sidebars ")
+        (= id 27) (open-slash! d "goal ")
         :else (Continue)))
 
 (defn submit-launch! [(d (ptr Dash))] (-> i64)
@@ -888,6 +901,28 @@
   (set! (.commands-open d) true)
   (Continue))
 
+;;; Replaces the word under the cursor with the selected suggestion.
+(defn sidebars-complete! [(d (ptr Dash))
+                          (items (ArrayList sidebar-command/Suggestion))] (-> bool)
+  (block :complete
+    (when (= (len items) 0) (return-from :complete false))
+    (let [p (field d commands)
+          input (field p input)
+          a (io-allocator d)
+          query (input-text input)
+          item (get items (.selected (.list p)))
+          (mut end) (.cursor input)]
+      (loop (when (or (>= (load end) (len query))
+                      (sidebar-command/space? (get query (load end))))
+              (break))
+        (set! end (+ (load end) 1)))
+      (let [value (.value item)
+            tail (trim (subslice query (load end) (len query)))]
+        (input-set-text! input (concat a [value tail]))
+        (set! (.cursor input) (len value)))
+      (list-select! (field p list) 0)
+      true)))
+
 (defn sidebars-key! [(d (ptr Dash)) (key Key)] (-> AppFlow)
   (let [w (field d workbench)
         p (field d commands)
@@ -906,22 +941,22 @@
       (Down [] (list-move! (field p list) 1))
       (PageUp [] (list-move! (field p list) -8))
       (PageDown [] (list-move! (field p list) 8))
-      (Tab []
-           (when (> (len items) 0)
-             (let [item (get items (.selected (.list p)))
-                   (mut end) (.cursor input)]
-               (loop (when (or (>= (load end) (len query))
-                               (sidebar-command/space? (get query (load end))))
-                       (break))
-                 (set! end (+ (load end) 1)))
-               (let [value (.value item)
-                     tail (trim (subslice query (load end) (len query)))]
-                 (input-set-text! input (concat a [value tail]))
-                 (set! (.cursor input) (len value)))
-               (list-select! (field p list) 0))))
+      (Tab [] (sidebars-complete! d items))
       (Enter []
-             (let [plan (sidebar-command/parse a query)]
-               (cond (> (len (.error plan)) 0)
+             (let [plan (sidebar-command/parse a query)
+                   incomplete
+                     (or (> (len (.error plan)) 0)
+                         (and (not (.help plan))
+                              (= (.left plan) 0)
+                              (= (.right plan) 0)))]
+               ;; An unfinished command takes the selected suggestion and
+               ;; moves on to the next option; a complete one applies. The
+               ;; bare command only opens, ready for its first option.
+               (cond (and incomplete
+                          (!= (trim query) "sidebars")
+                          (sidebars-complete! d items))
+                       0
+                     (> (len (.error plan)) 0)
                        (toast! d (.error plan) (ToneError))
                      (or (.help plan)
                          (and (= (.left plan) 0) (= (.right plan) 0)))
@@ -962,10 +997,41 @@
       (_ (do (input-handle-key! input key) (list-select! (field p list) 0))))
     (Continue)))
 
+(defn goal-key! [(d (ptr Dash)) (key Key)] (-> AppFlow)
+  (let [p (field d commands)
+        input (field p input)
+        a (io-allocator d)
+        query (input-text input)
+        items (goal-command/suggestions a (subslice query 0 (.cursor input)))]
+    (list-set-count! (field p list) (len items))
+    (match key
+      (Escape [] (set! (.commands-open d) false))
+      (Up [] (list-move! (field p list) -1))
+      (Down [] (list-move! (field p list) 1))
+      (Tab []
+           (when (> (len items) 0)
+             (let [value (.value (get items (.selected (.list p))))]
+               (input-set-text! input value)
+               (set! (.cursor input) (len value))
+               (list-select! (field p list) 0))))
+      (Enter []
+             (let [plan (goal-command/parse a query)]
+               (cond (> (len (.error plan)) 0) (toast! d (.error plan) (ToneError))
+                     (match (.action plan) (goal-command/GoalHelp [] true) (_ false))
+                       (do (input-set-text! input "goal --help") (list-select! (field p list) 0))
+                     :else
+                       (do
+                         (set! (.commands-open d) false)
+                         (goal/run! d plan)))))
+      (_ (do (input-handle-key! input key) (list-select! (field p list) 0))))
+    (Continue)))
+
 (defn slash-key! [(d (ptr Dash)) (key Key)] (-> AppFlow)
   (block :slash
     (when (sidebar-command/active? (input-text (field (field d commands) input)))
       (return-from :slash (sidebars-key! d key)))
+    (when (goal-command/active? (input-text (field (field d commands) input)))
+      (return-from :slash (goal-key! d key)))
     (let [a (io-allocator d)
           commands (dashboard-commands d a)]
       (match (palette-key! (field d commands) a (slice commands) key)
@@ -989,6 +1055,7 @@
               (.confirm-stop d)
               (.help d))
             0
+          (question/wheel! d amount x y) 0
           :else
             (match (.view d)
               (ViewPersonal []
@@ -1329,6 +1396,15 @@
                                  (.theme d)
                                  (.workspace-visible (.workbench d))
                                  (.sidebar-visible (.workbench d)))))
+    (when (goal-command/active? (input-text (field (field d commands) input)))
+      (return-from
+        :draw
+          (goal-command/draw! (field d commands)
+                              (.canvas frame)
+                              (.scratch frame)
+                              (canvas-rect (.canvas frame))
+                              (.theme d)
+                              (goal/status-line (.scratch frame) (goal/current d)))))
     (let [a (.scratch frame)
           c (.canvas frame)
           bounds (canvas-rect c)
@@ -1531,16 +1607,7 @@
       (when (= (len text) 0) (return-from :send 0))
       (let [a (io-allocator d)]
         (when (= (len (.session-id w)) 0)
-          (match (session/create-tier! a
-                                       (.home w)
-                                       (trim (workbench/value w 1))
-                                       (trim (workbench/value w 2))
-                                       (workbench/value w 0)
-                                       (first-line text)
-                                       (if (= (trim (workbench/value w 1))
-                                              "codex")
-                                           (.service-tier w)
-                                           ""))
+          (match (workbench/create-session w a (first-line text))
             (Ok [id] (own! d (field w session-id) id))
             (Err [why] (do (toast! d why (ToneError)) (return-from :send 0)))))
         (match (session/send! a (.home w) (.session-id w) text)
