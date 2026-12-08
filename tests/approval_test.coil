@@ -7,25 +7,25 @@
 (import "agent.json" :use *)
 (import "factory.approval" :use *)
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle) (Some [at] true) (None [] false)))
 
-(defn summary-of [(a (dyn Allocator)) (kind (slice u8)) (reply (slice u8))] (-> Summary)
+(defn summary-of [(a (dyn Allocator)) (kind String) (reply String)] (-> Summary)
   (match (parse-summary a kind reply)
     (Ok [s] s)
-    (Err [why] (do (println "{s}" why) (assert false) (empty-summary)))))
+    (Err [why] (do (println "{s}" (cast String why)) (assert false) (empty-summary)))))
 
 (defn empty-summary [] (-> Summary)
   (Summary :title "" :summary "" :proposals (ArrayList::new [Proposal] (malloc-allocator)) :questions (ArrayList::new [Question] (malloc-allocator))))
 
-(defn refusal [(a (dyn Allocator)) (kind (slice u8)) (reply (slice u8))] (-> (slice u8))
+(defn refusal [(a (dyn Allocator)) (kind String) (reply String)] (-> String)
   (match (parse-summary a kind reply)
     (Ok [_] "")
-    (Err [why] why)))
+    (Err [why] (cast String why))))
 
 (const WHAT "In experiments/host_attachment.coil the program defines f returning 1 and caller calling f, opens a JIT session, and redefines f there to return 2; the program's own caller still returns 1 afterwards.")
 
-(defn proposal-json [(a (dyn Allocator)) (title (slice u8)) (what (slice u8))] (-> (slice u8))
+(defn proposal-json [(a (dyn Allocator)) (title String) (what String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "{\"title\": \"")
     (push-str! (mut out) title)
@@ -34,7 +34,7 @@
     (push-str! (mut out) "\", \"why\": \"It decides the design.\", \"if_approved\": \"It is treated as established.\", \"if_rejected\": \"The agent investigates further.\", \"evidence\": \"host-after=1\"}")
     (finish! (mut out))))
 
-(defn reply-with [(a (dyn Allocator)) (proposals (slice u8)) (questions (slice u8))] (-> (slice u8))
+(defn reply-with [(a (dyn Allocator)) (proposals String) (questions String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "{\"title\": \"plan: host attachment\", \"summary\": \"It says X.\", \"proposals\": [")
     (push-str! (mut out) proposals)
@@ -73,13 +73,13 @@
     ;; A stopped agent may only ask.
     (assert (= (refusal a "question" (reply-with a "" "{\"text\": \"Which?\", \"context\": \"c\"}")) ""))))
 
-(defn str-replace-why [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn str-replace-why [(a (dyn Allocator)) (text String)] (-> String)
   (match (find text "\"why\": \"It decides the design.\"")
     (None [] text)
     (Some [at] (let [(mut out) (StrBuf::new a)]
-                 (push-str! (mut out) (subslice text 0 at))
+                 (push-str! (mut out) (String::sub text 0 at))
                  (push-str! (mut out) "\"why\": \"\"")
-                 (push-str! (mut out) (subslice text (+ at 31) (len text)))
+                 (push-str! (mut out) (String::sub text (+ at 31) (len text)))
                  (finish! (mut out))))))
 
 (deftest reads-a-summarizer

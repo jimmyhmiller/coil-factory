@@ -72,32 +72,32 @@
 
 (defstruct CodexOptions
   ;;; The codex executable.
-  [(program (slice u8))
-   (workdir (slice u8))
+  [(program String)
+   (workdir String)
    ;;; Codex's home (CODEX_HOME), where it keeps each thread's session log;
    ;;; "" when not known, and then a run stopped early has unknown usage.
-   (home (slice u8))
+   (home String)
    ;;; The model, as Codex names it, such as `gpt-6.1-sol`.
-   (model (slice u8))
+   (model String)
    ;;; Codex's sandbox for the agent's commands: `workspace-write` or `read-only`.
-   (sandbox (slice u8))
+   (sandbox String)
    ;;; The stop tool's MCP server: its name, and the command that serves it
    ;;; (program first). An empty command means the agent has no stop tool and
    ;;; its runs end with `Replied`.
-   (stop-server (slice u8))
-   (stop-command (slice (slice u8)))
-   (stop-tool (slice u8))
+   (stop-server String)
+   (stop-command (slice String))
+   (stop-tool String)
    ;;; The name `Finished` carries (`finish`).
-   (stop-tool-as (slice u8))
+   (stop-tool-as String)
    ;;; A file the stop tool's server creates when Codex initializes it; ""
    ;;; skips the check that it did.
-   (ready-file (slice u8))
+   (ready-file String)
    ;;; More `-c key=value` overrides, as given to Codex.
-   (settings (slice (slice u8)))
+   (settings (slice String))
    ;;; While this file exists a tool call is waiting on a person (a question
    ;;; the agent asked), so the silence is not a stall and the idle timeout
    ;;; does not apply. Cleared when each invocation starts; "" for none.
-   (wait-file (slice u8))
+   (wait-file String)
    ;;; A run that reports nothing for this long is stopped and fails.
    (idle-timeout-ms i64)])
 
@@ -107,13 +107,13 @@
    (observer (dyn AgentObserver))
    (control (dyn AgentControl))
    ;;; The Codex thread id, once the first run has started one.
-   (session (slice u8))
-   (system (slice u8))
+   (session String)
+   (system String)
    ;;; Transient transport, never persisted in checkpoints.
-   (instructions-file (slice u8))
-   (context (slice u8))
+   (instructions-file String)
+   (context String)
    ;;; Text for the next run, in order, not yet sent to Codex.
-   (pending (ArrayList (slice u8)))
+   (pending (ArrayList String))
    ;;; Messages from people, not yet sent; each is acknowledged when it is.
    (inbound (ArrayList Inbound))
    ;;; What happened, as chat messages, for people to read. Codex holds the
@@ -134,18 +134,18 @@
     :system ""
     :instructions-file ""
     :context ""
-    :pending (ArrayList::new [(slice u8)] a)
+    :pending (ArrayList::new [String] a)
     :inbound (ArrayList::new [Inbound] a)
     :messages (jv-array a)
     :turns 0))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
 ;;; Whether a tool call is waiting on a person (see `wait-file`).
-(defn waiting-on-person? [(a (dyn Allocator)) (wait-file (slice u8))] (-> bool)
+(defn waiting-on-person? [(a (dyn Allocator)) (wait-file String)] (-> bool)
   (and (> (len wait-file) 0)
        (match (atomic/file-exists? a wait-file) (Ok [found] found) (_ false))))
 
@@ -154,7 +154,7 @@
     (Ok [ms] ms)
     (Err [failure] 0)))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut t) (StrBuf::new a)]
     (push-i64! (mut t) n)
     (finish! (mut t))))
@@ -167,10 +167,10 @@
 
 ;;; `text` as a TOML basic string, quotes included: the form Codex parses a
 ;;; `-c key=value` value in. Bytes of 0x80 and up are UTF-8 and pass through.
-(defn toml-string [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn toml-string [(a (dyn Allocator)) (text String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "\"")
-    (for byte (iter text)
+    (for byte (iter (cast (slice u8) text))
       (let [c (cast i64 byte)]
         (cond (= c 34) (push-str! (mut out) "\\\"")
               (= c 92) (push-str! (mut out) "\\\\")
@@ -187,8 +187,8 @@
     (push-str! (mut out) "\"")
     (finish! (mut out))))
 
-(defn toml-array [(a (dyn Allocator)) (items (slice (slice u8)))]
-  (-> (slice u8))
+(defn toml-array [(a (dyn Allocator)) (items (slice String))]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut first) true]
     (push-str! (mut out) "[")
@@ -232,9 +232,9 @@
   (> (len (.stop-command (field h options))) 0))
 
 (defn setting! [(a (dyn Allocator))
-                (argv (mut (ArrayList (slice u8))))
-                (key (slice u8))
-                (value (slice u8))] (-> i64)
+                (argv (mut (ArrayList String)))
+                (key String)
+                (value String)] (-> i64)
   (push! (mut argv) "-c")
   (push! (mut argv) (join a [key "=" value]))
   0)
@@ -242,10 +242,10 @@
 ;;; The complete argv for one run: a new thread when there is none yet,
 ;;; otherwise the thread continued. The prompt itself goes on stdin.
 (defn codex-argv [(a (dyn Allocator)) (h (ptr CodexHarness))]
-  (-> (ArrayList (slice u8)))
+  (-> (ArrayList String))
   (let [options (field h options)
         resuming (> (len (.session h)) 0)
-        (mut argv) (ArrayList::new [(slice u8)] a)]
+        (mut argv) (ArrayList::new [String] a)]
     (push! (mut argv) (.program options))
     (push! (mut argv) "exec")
     (when resuming (push! (mut argv) "resume") 0)
@@ -301,10 +301,10 @@
    ;;; Reset after each line when not null.
    (arena (ptr scratch/ScratchArena))
    (finish (Option ToolCall))
-   (finish-output (slice u8))
-   (last-text (slice u8))
-   (error (slice u8))
-   (noise (slice u8))
+   (finish-output String)
+   (last-text String)
+   (error String)
+   (noise String)
    ;;; Stop at the next item boundary (a pause, or messages arrived).
    (interrupt bool)
    ;;; The process was stopped at an item boundary for `interrupt`.
@@ -315,7 +315,7 @@
    (started bool)
    (usage-seen bool)
    ;;; Ids of items Codex reported started and has not completed.
-   (open (ArrayList (slice u8)))
+   (open (ArrayList String))
    (last-event-ms i64)
    (last-inbox-ms i64)])
 
@@ -337,19 +337,19 @@
     :idle false
     :started false
     :usage-seen false
-    :open (ArrayList::new [(slice u8)] (.allocator h))
+    :open (ArrayList::new [String] (.allocator h))
     :last-event-ms (now-ms)
     :last-inbox-ms 0))
 
 (defn mirror! [(h (ptr CodexHarness)) (message JVal)] (-> i64)
   (jv-push! (.messages h) message))
 
-(defn mirror-text! [(h (ptr CodexHarness)) (role (slice u8)) (text (slice u8))]
+(defn mirror-text! [(h (ptr CodexHarness)) (role String) (text String)]
   (-> i64)
   (mirror! h (chat-message (.allocator h) role text)))
 
 ;;; The assistant's tool call and its result, as the built-in loop records them.
-(defn mirror-tool! [(h (ptr CodexHarness)) (call ToolCall) (output (slice u8))]
+(defn mirror-tool! [(h (ptr CodexHarness)) (call ToolCall) (output String)]
   (-> i64)
   (let [a (.allocator h)
         assistant (jv-object a)
@@ -372,31 +372,31 @@
     (mirror! h assistant)
     (mirror! h result)))
 
-(defn relative-to [(path (slice u8)) (root (slice u8))] (-> (slice u8))
+(defn relative-to [(path String) (root String)] (-> String)
   (cond (and (> (len root) 0) (= path root)) "."
         (and (> (len root) 0)
              (> (len path) (len root))
              (starts-with path root)
              (= (cast i64 (get path (len root))) 47))
-          (subslice path (+ (len root) 1) (len path))
+          (String::sub path (+ (len root) 1) (len path))
         :else path))
 
 ;;; The command a person would have typed: Codex runs every command as
 ;;; `SHELL -lc "COMMAND"`, which is shown as COMMAND.
-(defn shown-command [(command (slice u8))] (-> (slice u8))
+(defn shown-command [(command String)] (-> String)
   (match (find command " -lc ")
     (None [] command)
     (Some [at]
-          (let [rest (subslice command (+ at 5) (len command))
+          (let [rest (String::sub command (+ at 5) (len command))
                 n (len rest)]
             (if (and (>= n 2)
                      (or (= (cast i64 (get rest 0)) 34)
                          (= (cast i64 (get rest 0)) 39))
                      (= (cast i64 (get rest (- n 1))) (cast i64 (get rest 0))))
-                (subslice rest 1 (- n 1))
+                (String::sub rest 1 (- n 1))
                 rest)))))
 
-(defn mcp-output [(a (dyn Allocator)) (item JVal)] (-> (slice u8))
+(defn mcp-output [(a (dyn Allocator)) (item JVal)] (-> String)
   (let [error (jv-get item "error")
         content (jv-get (jv-get item "result") "content")
         (mut out) (StrBuf::new a)
@@ -416,7 +416,7 @@
           (finish! (mut out))))))
 
 (defn file-change-paths [(a (dyn Allocator)) (h (ptr CodexHarness)) (item JVal)]
-  (-> (slice u8))
+  (-> String)
   (let [changes (jv-get item "changes")
         (mut out) (StrBuf::new a)
         (mut i) 0]
@@ -486,7 +486,7 @@
           :else (None))))
 
 (defn item-summary [(a (dyn Allocator)) (h (ptr CodexHarness)) (item JVal)]
-  (-> (slice u8))
+  (-> String)
   (let [kind (jv-string-or (jv-get item "type") "")]
     (cond (= kind "command_execution")
             (join a
@@ -524,7 +524,7 @@
         (= status "completed"))))
 
 (defn item-output [(a (dyn Allocator)) (h (ptr CodexHarness)) (item JVal)]
-  (-> (slice u8))
+  (-> String)
   (let [kind (jv-string-or (jv-get item "type") "")]
     (cond (= kind "command_execution")
             (jv-string-or (jv-get item "aggregated_output") "")
@@ -537,7 +537,7 @@
           (= kind "collab_agent_tool_call") (jv-encode a item)
           :else (jv-string-or (jv-get item "status") ""))))
 
-(defn open-index [(turn (ptr Turn)) (id (slice u8))] (-> i64)
+(defn open-index [(turn (ptr Turn)) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for open (iter (.open turn))
@@ -553,13 +553,13 @@
     0))
 
 ;;; Items that are not work: what the agent thinks and says.
-(defn quiet-item? [(kind (slice u8))] (-> bool)
+(defn quiet-item? [(kind String)] (-> bool)
   (or (= kind "agent_message") (= kind "reasoning")))
 
 ;;; Whether the process should stop before an item of `kind` starts: the stop
 ;;; tool has been called and this is new work (the agent should not go on
 ;;; working), or an interrupt is due.
-(defn stop-here? [(turn (ptr Turn)) (kind (slice u8))] (-> bool)
+(defn stop-here? [(turn (ptr Turn)) (kind String)] (-> bool)
   (cond (and (match (.finish turn) (Some [_] true) (None [] false))
              (not (quiet-item? kind)))
           (let [h (.harness turn)]
@@ -582,7 +582,7 @@
 ;;; Apply one line of `codex exec --json` output. Returns false when the
 ;;; process should be stopped: an item boundary after the stop tool was
 ;;; called, or after an interrupt became due.
-(defn apply-event! [(turn (ptr Turn)) (line (slice u8))] (-> bool)
+(defn apply-event! [(turn (ptr Turn)) (line String)] (-> bool)
   (let [h (.harness turn)
         a (.allocator h)
         scratch (.allocator turn)]
@@ -735,7 +735,7 @@
                     :else true))))))
 
 (impl stream/LineSink Turn
-  (on-line [(self (ptr Turn)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr Turn)) (line String)] (-> bool)
     (let [go (apply-event! self line)]
       (when (!= (cast i64 (.arena self)) 0)
         (reset! (.arena self))
@@ -771,22 +771,22 @@
 ;; ---------------------------------------------------------------------------
 ;; Token usage from Codex's session log
 
-(defn suffix? [(text (slice u8)) (end (slice u8))] (-> bool)
+(defn suffix? [(text String) (end String)] (-> bool)
   (and (>= (len text) (len end))
-       (= (subslice text (- (len text) (len end)) (len text)) end)))
+       (= (String::sub text (- (len text) (len end)) (len text)) end)))
 
 ;;; The names in `dir`; none when it cannot be read.
-(defn names-in [(a (dyn Allocator)) (dir (slice u8))] (-> (slice (slice u8)))
+(defn names-in [(a (dyn Allocator)) (dir String)] (-> (slice String))
   (try (let [(mut found)
                (try-or! (fs/Directory::list a dir)
-                        (let [(mut none) (ArrayList::new [(slice u8)] a)]
+                        (let [(mut none) (ArrayList::new [String] a)]
                           (slice none)))]
          (slice found))))
 
 ;;; Codex's session log for `thread`: `HOME/sessions/YYYY/MM/DD/rollout-…-THREAD.jsonl`.
 (defn find-session-log [(a (dyn Allocator))
-                        (home (slice u8))
-                        (thread (slice u8))] (-> (Option (slice u8)))
+                        (home String)
+                        (thread String)] (-> (Option (slice u8)))
   (let [sessions (join a [home "/sessions"])
         wanted (join a ["-" thread ".jsonl"])]
     (block :found
@@ -799,7 +799,7 @@
                   (for name (iter (names-in a d))
                     (when (and (starts-with name "rollout-")
                                (suffix? name wanted))
-                      (return-from :found (Some (join a [d "/" name])))))))))))
+                      (return-from :found (Some (cast (slice u8) (join a [d "/" name]))))))))))))
       (None))))
 
 ;;; What a session log says the last turn in it used. `in-flight` is set when
@@ -808,7 +808,7 @@
 (defstruct LoggedUsage
   [(found bool) (input i64) (cached i64) (output i64) (in-flight bool)])
 
-(defn logged-usage [(a (dyn Allocator)) (log (slice u8))] (-> LoggedUsage)
+(defn logged-usage [(a (dyn Allocator)) (log String)] (-> LoggedUsage)
   (let [(mut out)
           (LoggedUsage
             :found false
@@ -888,22 +888,22 @@
                                                   "/sessions"]))))
               (Some [path]
                     (try (let [read
-                                 (try-or! (atomic/read-file-if-exists a path)
+                                 (try-or! (atomic/read-file-if-exists a (cast String path))
                                           (observe (.observer h)
                                                    (UsageUnknown (join a
                                                                        [stopped
                                                                         ", and its session log "
-                                                                        path
+                                                                        (cast String path)
                                                                         " cannot be read"]))))]
                            (match read
                              (Some [text]
-                                   (let [logged (logged-usage a text)]
+                                   (let [logged (logged-usage a (cast String text))]
                                      (if (not (.found logged))
                                          (observe (.observer h)
                                                   (UsageUnknown (join a
                                                                       [stopped
                                                                        ", and its session log "
-                                                                       path
+                                                                       (cast String path)
                                                                        " records none for the run's turn"])))
                                          (do
                                            (observe (.observer h)
@@ -924,7 +924,7 @@
                                             (UsageUnknown (join a
                                                                 [stopped
                                                                  ", and its session log "
-                                                                 path
+                                                                 (cast String path)
                                                                  " is gone"]))))))))))
     (close! arena)
     0))
@@ -952,7 +952,7 @@
 
 ;;; Everything waiting to be said, as one prompt; messages from people are
 ;;; acknowledged as delivered. Empty when there is nothing.
-(defn take-prompt! [(h (ptr CodexHarness))] (-> (slice u8))
+(defn take-prompt! [(h (ptr CodexHarness))] (-> String)
   (let [a (.allocator h)
         (mut arrived) (control-inbox (.control h) a)
         (mut out) (StrBuf::new a)
@@ -978,11 +978,11 @@
     (clear! (mut (.inbound h)))
     (finish! (mut out))))
 
-(defn harness-failure [(a (dyn Allocator)) (message (slice u8))] (-> AgentStop)
+(defn harness-failure [(a (dyn Allocator)) (message String)] (-> AgentStop)
   (Failed (chat/chat-error "harness" 0 (copy-bytes a message))))
 
 ;;; The last line of `text` that has anything in it.
-(defn last-line [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn last-line [(a (dyn Allocator)) (text String)] (-> String)
   (let [(mut result) ""]
     (for line (iter (split a text "\n"))
       (when (> (len (trim line)) 0) (set! result (trim line)) 0))
@@ -1018,15 +1018,15 @@
                   (join a ["Cannot prepare Codex instructions: "
                            (durable-error/error-describe a e)]))))
               (Ok [path]
-                (match (atomic/write-temp a path (.system h) 384)
+                (match (atomic/write-temp a (cast String path) (.system h) 384)
                   (Err [e]
                     (do
-                      (atomic/unlink-path a path)
+                      (atomic/unlink-path a (cast String path))
                       (free-bytes a path 1)
                       (return-from :run (harness-failure a
                         (join a ["Cannot write Codex instructions: "
                                  (durable-error/error-describe a e)])))))
-                  (Ok [_] (set! (.instructions-file h) path)))))
+                  (Ok [_] (set! (.instructions-file h) (cast String path))))))
             0)
           (let [(mut argv) (codex-argv a h)
                 all (slice argv)
@@ -1050,7 +1050,7 @@
               (let [path (.instructions-file h)
                     removed (atomic/unlink-path a path)]
                 (set! (.instructions-file h) "")
-                (free-bytes a path 1)
+                (free-bytes a (cast (slice u8) path) 1)
                 (match removed
                   (Err [e]
                     (do
@@ -1065,7 +1065,7 @@
               (recover-usage! h)
               0)
             (match ended
-              (Err [message] (return-from :run (harness-failure a message)))
+              (Err [message] (return-from :run (harness-failure a (cast String message))))
               (Ok [end]
                   (cond (.cancelled turn) (return-from :run (Cancelled))
                         (match (.finish turn) (Some [_] true) (None [] false))
@@ -1132,7 +1132,7 @@
       (Cancelled))))
 
 (defn checkpoint-json [(a (dyn Allocator)) (h (ptr CodexHarness))]
-  (-> (slice u8))
+  (-> String)
   (let [root (jv-object a)
         pending (jv-array a)]
     (for text (iter (.pending h)) (jv-push! pending (JStr text)))
@@ -1145,7 +1145,7 @@
     (jv-put! root "messages" (.messages h))
     (jv-encode a root)))
 
-(defn restore! [(h (ptr CodexHarness)) (text (slice u8))] (-> bool)
+(defn restore! [(h (ptr CodexHarness)) (text String)] (-> bool)
   (let [a (.allocator h)]
     (match (jv-parse a text)
       (None [] false)
@@ -1179,20 +1179,20 @@
                   true))))))
 
 (impl Harness CodexHarness
-  (harness-add-system! [(self (ptr CodexHarness)) (text (slice u8))] (-> i64)
+  (harness-add-system! [(self (ptr CodexHarness)) (text String)] (-> i64)
     (do
       (set! (.system self) (copy-bytes (.allocator self) text))
       (mirror-text! self "system" text)))
-  (harness-add-context! [(self (ptr CodexHarness)) (text (slice u8))] (-> i64)
+  (harness-add-context! [(self (ptr CodexHarness)) (text String)] (-> i64)
     (set! (.context self) (copy-bytes (.allocator self) text))
     0)
-  (harness-add-user! [(self (ptr CodexHarness)) (text (slice u8))] (-> i64)
+  (harness-add-user! [(self (ptr CodexHarness)) (text String)] (-> i64)
     (do (push! (mut (.pending self)) (copy-bytes (.allocator self) text)) 0))
   (harness-run! [(self (ptr CodexHarness))] (-> AgentStop)
     (run-codex! self))
   (harness-checkpoint [(self (ptr CodexHarness)) (a (dyn Allocator))]
-    (-> (slice u8))
+    (-> String)
     (checkpoint-json a self))
-  (harness-restore! [(self (ptr CodexHarness)) (checkpoint (slice u8))]
+  (harness-restore! [(self (ptr CodexHarness)) (checkpoint String)]
     (-> bool)
     (restore! self checkpoint)))

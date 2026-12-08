@@ -13,15 +13,18 @@
 (import "factory.sidebar-test" :use [json ok])
 (import "factory.sidebar" :as sidebar)
 
-(defn connect [(a (dyn Allocator)) (root (slice u8)) (station bool)]
+(defn connect [(a (dyn Allocator)) (root String) (station bool)]
   (-> (ptr McpClient))
   (let [program
           (match (real-path a "./build/release/factory")
             (Some [p] p)
-            (_ (do (assert false) "")))
-        (mut args) (ArrayList::new [(slice u8)] a)]
-    (for arg (iter [program "_mcp-harness" root "assistant"])
-      (push! (mut args) arg))
+            (_ (do (assert false) (cast (slice u8) ""))))
+        (mut args) (ArrayList::new [String] a)]
+    (for arg (iter [program
+                    (cast (slice u8) "_mcp-harness")
+                    (cast (slice u8) root)
+                    (cast (slice u8) "assistant")])
+      (push! (mut args) (cast String arg)))
     (when station (push! (mut args) "--finish") 0)
     (match (mcp-connect a
                         (slice args)
@@ -31,12 +34,15 @@
                         (box! a NeverCancelled (NeverCancelled :unused 0)))
       (Ok [client] client)
       (Err [why]
-           (do (println "{s}" why) (assert false) (cast (ptr McpClient) 0))))))
+           (do
+             (println "{s}" (cast String why))
+             (assert false)
+             (cast (ptr McpClient) 0))))))
 
 (defn invoke [(a (dyn Allocator))
               (client (ptr McpClient))
-              (name (slice u8))
-              (args (slice u8))] (-> McpCallResult)
+              (name String)
+              (args String)] (-> McpCallResult)
   (match (mcp-call-tool! client
                          a
                          name
@@ -44,7 +50,11 @@
                          10000
                          (box! a NeverCancelled (NeverCancelled :unused 0)))
     (Ok [result] result)
-    (Err [why] (do (println "{s}" why) (assert false) (zeroed McpCallResult)))))
+    (Err [why]
+         (do
+           (println "{s}" (cast String why))
+           (assert false)
+           (zeroed McpCallResult)))))
 
 (deftest real-mcp-server-exposes-sidebar-tools-without-a-finish-tool-for-personal-sessions
   (let [a (malloc-allocator)

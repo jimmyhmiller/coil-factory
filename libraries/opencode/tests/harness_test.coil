@@ -20,9 +20,9 @@
 ;; Test doubles
 
 ;;; Records the kind of every event, and the text of the interesting ones.
-(defstruct Recorder [(allocator (dyn Allocator)) (seen (ArrayList (slice u8)))])
+(defstruct Recorder [(allocator (dyn Allocator)) (seen (ArrayList String))])
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -61,7 +61,7 @@
       (push! (mut (.seen self)) line)
       0)))
 
-(defn saw? [(r (ptr Recorder)) (line (slice u8))] (-> bool)
+(defn saw? [(r (ptr Recorder)) (line String)] (-> bool)
   (let [(mut found) false]
     (for seen (iter (.seen r)) (when (= seen line) (set! found true) 0))
     (load found)))
@@ -95,8 +95,8 @@
     (sys/sleep-ms 50)))
 
 (defn run-status [(a (dyn Allocator))
-                  (program (slice u8))
-                  (args (slice (slice u8)))] (-> i64)
+                  (program String)
+                  (args (slice String))] (-> i64)
   (let [child (primitive/alloc-stack subprocess/Child)]
     (match (subprocess/Child::spawn a
                                     child
@@ -116,7 +116,7 @@
 ;; A fake `opencode`: a shell script that records how it was called and
 ;; replays `reply.N` (the Nth call), which is sourced as shell.
 
-(defn fresh-dir [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn fresh-dir [(a (dyn Allocator)) (label String)] (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) "/private/tmp/opencode-test-")
     (push-i64! (mut b) (process/id))
@@ -128,15 +128,15 @@
         (Ok [_] dir)
         (Err [code] (do (assert false) dir))))))
 
-(defn write! [(a (dyn Allocator)) (path (slice u8)) (text (slice u8))] (-> i64)
+(defn write! [(a (dyn Allocator)) (path String) (text String)] (-> i64)
   (match (fs/write-file a path text)
     (Ok [_] 0)
     (Err [_] (do (println "cannot write {}" path) (assert false) 0))))
 
-(defn read [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
-  (try (let [bytes (try-or! (fs/read-file a path) "")] bytes)))
+(defn read [(a (dyn Allocator)) (path String)] (-> String)
+  (try (let [bytes (try-or! (fs/read-file a path) "")] (cast String bytes))))
 
-(defn contains? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [_] true) (None [] false)))
 
 (const FAKE
@@ -149,50 +149,50 @@ env > \"$dir/env.$n\"
 . \"$dir/reply.$n\"
 ")
 
-(defn ev [(a (dyn Allocator)) (body (slice u8))] (-> (slice u8))
+(defn ev [(a (dyn Allocator)) (body String)] (-> String)
   (cat a ["echo '{\"sessionID\":\"ses_1\"," body "}'\n"]))
 
-(defn step-start [(a (dyn Allocator))] (-> (slice u8))
+(defn step-start [(a (dyn Allocator))] (-> String)
   (ev a "\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}"))
 
-(defn step-finish [(a (dyn Allocator)) (reason (slice u8))] (-> (slice u8))
+(defn step-finish [(a (dyn Allocator)) (reason String)] (-> String)
   (ev a
       (cat a
            ["\"type\":\"step_finish\",\"part\":{\"reason\":\""
             reason
             "\",\"tokens\":{\"input\":100,\"output\":20,\"reasoning\":5,\"cache\":{\"read\":50,\"write\":0}}}"])))
 
-(defn text-event [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn text-event [(a (dyn Allocator)) (text String)] (-> String)
   (ev a
       (cat a
            ["\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\""
             text
             "\"}"])))
 
-(defn bash-event [(a (dyn Allocator))] (-> (slice u8))
+(defn bash-event [(a (dyn Allocator))] (-> String)
   (ev a
       "\"type\":\"tool_use\",\"part\":{\"type\":\"tool\",\"tool\":\"bash\",\"callID\":\"c1\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\"},\"output\":\"a.txt\",\"title\":\"ls\",\"time\":{\"start\":10,\"end\":15}}}"))
 
-(defn finish-event [(a (dyn Allocator))] (-> (slice u8))
+(defn finish-event [(a (dyn Allocator))] (-> String)
   (ev a
       "\"type\":\"tool_use\",\"part\":{\"type\":\"tool\",\"tool\":\"factory_finish\",\"callID\":\"c2\",\"state\":{\"status\":\"completed\",\"input\":{\"outcome\":\"done\",\"summary\":\"did it\"},\"output\":\"Recorded.\",\"title\":\"\",\"time\":{\"start\":20,\"end\":21}}}"))
 
 (defstruct Fixture
-  [(dir (slice u8))
+  [(dir String)
    (harness (ptr OpenCodeHarness))
    (recorder (ptr Recorder))
    (control (ptr Script))])
 
 (defn fixture [(a (dyn Allocator))
-               (label (slice u8))
-               (replies (slice (slice u8)))
+               (label String)
+               (replies (slice String))
                (control (ptr Script))] (-> Fixture)
   (let [dir (fresh-dir a label)
         program (cat a [dir "/opencode"])
         recorder
           (box! a
                 Recorder
-                (Recorder :allocator a :seen (ArrayList::new [(slice u8)] a)))
+                (Recorder :allocator a :seen (ArrayList::new [String] a)))
         (mut i) 0]
     (write! a program FAKE)
     (run-status a "/bin/chmod" ["+x" program])
@@ -214,7 +214,7 @@ env > \"$dir/env.$n\"
                                   (OpenCodeOptions
                                     :program program
                                     :launcher
-                                      (slice::new (primitive/cast (ptr (slice u8))
+                                      (slice::new (primitive/cast (ptr String)
                                                                   0)
                                                   0)
                                     :workdir dir
@@ -570,7 +570,7 @@ env > \"$dir/env.$n\"
 
 ;;; A silent stretch past the idle limit fails the run, unless a tool call is
 ;;; waiting on a person (its server keeps the wait file meanwhile).
-(defn silent-run [(a (dyn Allocator)) (label (slice u8)) (marks bool)] (-> AgentStop)
+(defn silent-run [(a (dyn Allocator)) (label String) (marks bool)] (-> AgentStop)
   (let [f (fixture a
                    label
                    [(cat a

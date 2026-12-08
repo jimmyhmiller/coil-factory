@@ -18,13 +18,13 @@
 (import "factory.session-test" :use [fresh-home])
 (import "factory.sidebar-test" :use [json ok])
 
-(defn failed [(r (Result JVal (slice u8)))] (-> (slice u8))
-  (match r (Ok [_] (do (assert false) "")) (Err [why] why)))
+(defn failed [(r (Result JVal (slice u8)))] (-> String)
+  (match r (Ok [_] (do (assert false) "")) (Err [why] (cast String why))))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle) (Some [_] true) (None [] false)))
 
-(defn status [(a (dyn Allocator)) (root (slice u8))] (-> (slice u8))
+(defn status [(a (dyn Allocator)) (root String)] (-> String)
   (goals/text (goals/view a root "assistant") "status"))
 
 (deftest goals-move-through-their-statuses
@@ -88,8 +88,8 @@
 
 (defn run-tool [(a (dyn Allocator))
                 (registry (ptr ToolRegistry))
-                (name (slice u8))
-                (args (slice u8))] (-> ToolOutcome)
+                (name String)
+                (args String)] (-> ToolOutcome)
   (match (registry-find registry name)
     (Some [tool]
           (tool-run tool
@@ -128,21 +128,21 @@
 
 (defstruct Scripted
   [(a (dyn Allocator))
-   (root (slice u8))
-   (workspace (slice u8))
+   (root String)
+   (workspace String)
    (observer (dyn AgentObserver))
    (steps (ArrayList Step))
    (at i64)
-   (users (ArrayList (slice u8)))])
+   (users (ArrayList String))])
 
-(defn tool-started! [(h (ptr Scripted)) (name (slice u8))] (-> i64)
+(defn tool-started! [(h (ptr Scripted)) (name String)] (-> i64)
   (observe (.observer h)
            (ToolStarted (ToolCall :id "t" :name name :arguments (JNull) :arguments-json "{}") name)))
 
 (impl Harness Scripted
-  (harness-add-system! [(self (ptr Scripted)) (text (slice u8))] (-> i64) 0)
-  (harness-add-context! [(self (ptr Scripted)) (text (slice u8))] (-> i64) 0)
-  (harness-add-user! [(self (ptr Scripted)) (text (slice u8))] (-> i64)
+  (harness-add-system! [(self (ptr Scripted)) (text String)] (-> i64) 0)
+  (harness-add-context! [(self (ptr Scripted)) (text String)] (-> i64) 0)
+  (harness-add-user! [(self (ptr Scripted)) (text String)] (-> i64)
     (push! (mut (.users self)) (copy-bytes (.a self) text))
     0)
   (harness-run! [(self (ptr Scripted))] (-> AgentStop)
@@ -183,8 +183,8 @@
                    (Replied "Asked.")))
           (Stop [] (Cancelled))
           (Break [] (Failed (chat/chat-error "http" 500 "the provider is down")))))))
-  (harness-checkpoint [(self (ptr Scripted)) (a (dyn Allocator))] (-> (slice u8)) "")
-  (harness-restore! [(self (ptr Scripted)) (checkpoint (slice u8))] (-> bool) false))
+  (harness-checkpoint [(self (ptr Scripted)) (a (dyn Allocator))] (-> String) "")
+  (harness-restore! [(self (ptr Scripted)) (checkpoint String)] (-> bool) false))
 
 (defstruct Quiet [(unused u8)])
 
@@ -199,7 +199,7 @@
     (ArrayList::new [Inbound] a))
   (control-idle [(self (ptr Steady))] (-> i64) 0))
 
-(defstruct Recorder [(a (dyn Allocator)) (kinds (ArrayList (slice u8)))])
+(defstruct Recorder [(a (dyn Allocator)) (kinds (ArrayList String))])
 
 (impl goal-loop/GoalHost Recorder
   (goal-record! [(self (ptr Recorder)) (record JVal)] (-> i64)
@@ -221,15 +221,15 @@
     (get (.results self) (- (.at self) 1))))
 
 (defstruct Bench
-  [(root (slice u8))
-   (workspace (slice u8))
+  [(root String)
+   (workspace String)
    (harness (ptr Scripted))
    (watching (ptr goal-loop/GoalWatch))
    (recorder (ptr Recorder))
    (verdicts (ptr Verdicts))])
 
 (defn bench [(a (dyn Allocator))
-             (tag (slice u8))
+             (tag String)
              (git bool)
              (steps (slice Step))
              (judgments (slice goal-loop/Judgment))] (-> Bench)
@@ -262,9 +262,9 @@
                 :observer watching
                 :steps (load script)
                 :at 0
-                :users (ArrayList::new [(slice u8)] a)))
+                :users (ArrayList::new [String] a)))
       :watching watching
-      :recorder (box! a Recorder (Recorder :a a :kinds (ArrayList::new [(slice u8)] a)))
+      :recorder (box! a Recorder (Recorder :a a :kinds (ArrayList::new [String] a)))
       :verdicts
         (box! a
               Verdicts
@@ -285,7 +285,7 @@
                      (.recorder b)
                      (.verdicts b)))
 
-(defn kinds-are? [(b Bench) (expected (slice (slice u8)))] (-> bool)
+(defn kinds-are? [(b Bench) (expected (slice String))] (-> bool)
   (let [kinds (.kinds (.recorder b))]
     (block :same
       (when (!= (len kinds) (len expected))
@@ -389,7 +389,7 @@
   (let [a (malloc-allocator)
         root (fresh-home a "goals-reviewers")
         config (box! a SiteConfig (zeroed SiteConfig))
-        recorder (box! a Recorder (Recorder :a a :kinds (ArrayList::new [(slice u8)] a)))
+        recorder (box! a Recorder (Recorder :a a :kinds (ArrayList::new [String] a)))
         scope (goal-loop/GoalScope
                 :config config
                 :root root
@@ -420,7 +420,7 @@
       (_ (assert false)))
     (assert (kinds-are-in? recorder ["goal.review" "goal.verdict"]))))
 
-(defn kinds-are-in? [(r (ptr Recorder)) (expected (slice (slice u8)))] (-> bool)
+(defn kinds-are-in? [(r (ptr Recorder)) (expected (slice String))] (-> bool)
   (block :same
     (when (!= (len (.kinds r)) (len expected)) (return-from :same false))
     (for i (range 0 (len expected))

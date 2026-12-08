@@ -20,39 +20,39 @@
 ;;;
 ;;; Without `--enable` the units are written and checked but not started.
 
-(defn run [(a (dyn Allocator)) (program (slice u8)) (args (slice (slice u8)))] (-> (Result (slice u8) (slice u8)))
+(defn run [(a (dyn Allocator)) (program String) (args (slice String))] (-> (Result (slice u8) (slice u8)))
   (let [result (capture a program args "" 120000)]
     (if (.ok result)
-        (Ok (trim (.output result)))
-        (Err (join a [program " " (get args 0) " failed: " (trim (.error result)) (trim (.output result))])))))
+        (Ok (cast (slice u8) (trim (.output result))))
+        (Err (cast (slice u8) (join a [program " " (get args 0) " failed: " (trim (.error result)) (trim (.output result))]))))))
 
-(defn copy-file [(a (dyn Allocator)) (from (slice u8)) (to (slice u8)) (mode i64)] (-> (Result i64 (slice u8)))
+(defn copy-file [(a (dyn Allocator)) (from String) (to String) (mode i64)] (-> (Result i64 (slice u8)))
   (match (read-required a from)
     (Err [why] (Err why))
     (Ok [bytes] (write-text a to bytes mode))))
 
 ;;; Copy the flow directory's files: the flow, prompts/ and schemas/.
-(defn copy-flow [(a (dyn Allocator)) (from (slice u8)) (to (slice u8))] (-> (Result i64 (slice u8)))
+(defn copy-flow [(a (dyn Allocator)) (from String) (to String)] (-> (Result i64 (slice u8)))
   (try (do
          (for name (iter (try! (list-names a from)))
-           (when (ends-with? name ".flow")
-             (try! (copy-file a (path-join a from name) (path-join a to name) 420))
+           (when (ends-with? (cast String name) ".flow")
+             (try! (copy-file a (path-join a from (cast String name)) (path-join a to (cast String name)) 420))
              0))
          (for dir (iter ["prompts" "schemas"])
            (for name (iter (try! (list-names a (path-join a from dir))))
-             (try! (copy-file a (path-join a (path-join a from dir) name) (path-join a (path-join a to dir) name) 420))
+             (try! (copy-file a (path-join a (path-join a from dir) (cast String name)) (path-join a (path-join a to dir) (cast String name)) 420))
              0))
          (Ok 0))))
 
-(defn unit [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn unit [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (join a parts))
 
 ;;; `paper-steps install-linux --factory BIN --flows DIR --signal-cli BIN --signal-env FILE [--enable]`.
 (defn install-linux [(a (dyn Allocator))
-                     (factory (slice u8))
-                     (flows (slice u8))
-                     (signal-cli (slice u8))
-                     (signal-env (slice u8))
+                     (factory String)
+                     (flows String)
+                     (signal-cli String)
+                     (signal-env String)
                      (enable bool)] (-> (Result (slice u8) (slice u8)))
   (block :install
     (try (let [home (env-or a "HOME" "")
@@ -63,19 +63,19 @@
                units (path-join a home ".config/systemd/user")
                path-var (join a [home "/.local/bin:" home "/.npm-global/bin:" home "/.cargo/bin:/usr/local/bin:/usr/bin:/bin"])
                common (join a ["WorkingDirectory=" root "\nEnvironment=\"PATH=" path-var "\"\n"])
-               (mut written) (ArrayList::new [(slice u8)] a)]
+               (mut written) (ArrayList::new [String] a)]
            (for name (iter ["codex" "opencode" "git" "python3"])
              (when (match (search-path a name) (Some [_] false) (None [] true))
-               (return-from :install (Err (join a ["missing executable: " name]))))
+               (return-from :install (Err (cast (slice u8) (join a ["missing executable: " name])))))
              0)
            (when (not (file-exists? a factory))
-             (return-from :install (Err (join a ["no factory binary at " factory]))))
+             (return-from :install (Err (cast (slice u8) (join a ["no factory binary at " factory])))))
            (try! (run a "systemctl" ["--user" "is-active" "--quiet" "factory.service"]))
            (try! (copy-file a (self-executable a) program 493))
            (try! (copy-flow a flows flow-dir))
            (let [checked (capture a factory ["flow" "check" flow] "" 60000)]
              (when (not (.ok checked))
-               (return-from :install (Err (join a ["the installed flow does not check:\n" (.output checked) (.error checked)]))))
+               (return-from :install (Err (cast (slice u8) (join a ["the installed flow does not check:\n" (.output checked) (.error checked)])))))
              0)
            (for entry (iter [["paper-flow.service"
                               (unit a ["[Unit]\nDescription=Daily paper flow heartbeat\nAfter=factory.service\nWants=factory.service\n\n"
@@ -105,14 +105,14 @@
                                        "Restart=on-failure\nRestartSec=15\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"])]])
              (try! (write-text a (path-join a units (get entry 0)) (get entry 1) 420))
              (push! (mut written) (path-join a units (get entry 0))))
-           (try! (run a "systemd-analyze" (slice (let [(mut args) (ArrayList::new [(slice u8)] a)]
+           (try! (run a "systemd-analyze" (slice (let [(mut args) (ArrayList::new [String] a)]
                                                    (push! (mut args) "--user")
                                                    (push! (mut args) "verify")
                                                    (for p (iter (load written)) (push! (mut args) p))
                                                    (load args)))))
            (try! (run a "systemctl" ["--user" "daemon-reload"]))
            (if (not enable)
-               (Ok (join a ["Installed " flow " and its units; run again with --enable to start them"]))
+               (Ok (cast (slice u8) (join a ["Installed " flow " and its units; run again with --enable to start them"])))
                (do
                  ;; The Python controller's units, which this flow replaces.
                  (for old (iter ["paper-factory-daily.timer" "paper-factory-requests.path"])
@@ -121,4 +121,4 @@
                  (try! (run a "systemctl" ["--user" "enable" "--now" "paper-flow.timer" "paper-flow-requests.path"
                                            "paper-models.timer"]))
                  (try! (run a "systemctl" ["--user" "restart" "paper-factory-signal.service"]))
-                 (Ok (join a ["Installed and started " flow]))))))))
+                 (Ok (cast (slice u8) (join a ["Installed and started " flow])))))))))

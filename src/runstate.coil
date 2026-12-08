@@ -14,9 +14,9 @@
 ;;; the same fold serves the API, the dashboard, and the tests.
 
 (defstruct StationState
-  [(name (slice u8))
+  [(name String)
    ;;; pending | running | gate | review | approval | passed | blocked | failed
-   (status (slice u8))
+   (status String)
    (attempts i64)
    (gate-failures i64)
    ;;; Review rounds whose reviewers sent the work back.
@@ -24,24 +24,24 @@
    ;;; The approval request this station is waiting on ("" when none): its
    ;;; id, its page, its kind (station or question), and, for finished work,
    ;;; the agent's finish summary, which a restarted worker commits with.
-   (approval-id (slice u8))
-   (approval-url (slice u8))
-   (approval-kind (slice u8))
-   (approval-summary (slice u8))
+   (approval-id String)
+   (approval-url String)
+   (approval-kind String)
+   (approval-summary String)
    ;;; Approval requests made so far, and what Jimmy decided in each, as the
    ;;; agent was told it.
    (approval-rounds i64)
-   (approval-history (slice u8))
-   (summary (slice u8))
+   (approval-history String)
+   (summary String)
    (started-t i64)
    (finished-t i64)])
 
 (defstruct AgentState
-  [(name (slice u8))
+  [(name String)
    ;;; idle | thinking | tool | gate | waiting | done
-   (phase (slice u8))
+   (phase String)
    ;;; One human line: the tool it is running, the last thing it said.
-   (activity (slice u8))
+   (activity String)
    (activity-t i64)
    (turns i64)
    (input-tokens i64)
@@ -51,49 +51,49 @@
 
 (defstruct Finding
   [(t i64)
-   (severity (slice u8))
-   (code (slice u8))
-   (agent (slice u8))
-   (reviewer (slice u8))
-   (message (slice u8))])
+   (severity String)
+   (code String)
+   (agent String)
+   (reviewer String)
+   (message String)])
 
 ;;; What one reviewer last said about the run. `level` is ok | warn | alert;
 ;;; `failure` is set when its last attempt gave no verdict.
 (defstruct ReviewerState
-  [(name (slice u8))
-   (verdict (slice u8))
-   (level (slice u8))
-   (reason (slice u8))
+  [(name String)
+   (verdict String)
+   (level String)
+   (reason String)
    (t i64)
-   (failure (slice u8))
+   (failure String)
    (failure-t i64)])
 
 (defstruct PendingMessage
-  [(ref i64) (agent (slice u8)) (from (slice u8)) (text (slice u8)) (t i64)])
+  [(ref i64) (agent String) (from String) (text String) (t i64)])
 
 (defstruct RunState
   [(allocator (dyn Allocator))
-   (id (slice u8))
-   (factory (slice u8))
-   (site (slice u8))
-   (project (slice u8))
-   (branch (slice u8))
-   (base (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
-   (brief (slice u8))
+   (id String)
+   (factory String)
+   (site String)
+   (project String)
+   (branch String)
+   (base String)
+   (model String)
+   (harness String)
+   (brief String)
    ;;; queued | running | paused | blocked | succeeded | failed | cancelled | lost
-   (status (slice u8))
-   (reason (slice u8))
+   (status String)
+   (reason String)
    ;;; resume (default): daemon recovers; controller: owner revalidates work.
-   (recovery (slice u8))
+   (recovery String)
    (recoveries i64)
    (recover-after i64)
    (created-t i64)
    (started-t i64)
    (finished-t i64)
    (updated-t i64)
-   (current (slice u8))
+   (current String)
    (stations (ArrayList StationState))
    (agents (ArrayList AgentState))
    (findings (ArrayList Finding))
@@ -105,7 +105,7 @@
    (records i64)
    (cursor i64)])
 
-(defn runstate-new [(a (dyn Allocator)) (id (slice u8))] (-> RunState)
+(defn runstate-new [(a (dyn Allocator)) (id String)] (-> RunState)
   (let [(mut st) (zeroed RunState)]
     (set! (.allocator st) a)
     (set! (.id st) (copy-bytes a id))
@@ -128,33 +128,33 @@
     (set! (.pending st) (ArrayList::new [PendingMessage] a))
     (load st)))
 
-(defn int-to-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-to-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
 
-(defn join-text [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join-text [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn terminal-status? [(status (slice u8))] (-> bool)
+(defn terminal-status? [(status String)] (-> bool)
   (or (= status "succeeded")
       (= status "failed")
       (= status "cancelled")
       (= status "blocked")
       (= status "lost")))
 
-(defn active-status? [(status (slice u8))] (-> bool)
+(defn active-status? [(status String)] (-> bool)
   (or (= status "running") (= status "paused") (= status "approval")))
 
-(defn field-str [(record JVal) (key (slice u8))] (-> (slice u8))
+(defn field-str [(record JVal) (key String)] (-> String)
   (jv-string-or (jv-get record key) ""))
 
-(defn field-int [(record JVal) (key (slice u8))] (-> i64)
+(defn field-int [(record JVal) (key String)] (-> i64)
   (jv-int (jv-get record key)))
 
-(defn station-index [(st (ptr RunState)) (name (slice u8))] (-> i64)
+(defn station-index [(st (ptr RunState)) (name String)] (-> i64)
   (let [(mut i) 0
         n (len (.stations st))
         (mut found) -1]
@@ -166,7 +166,7 @@
     (load found)))
 
 ;;; The station called `name`, created on first mention.
-(defn station-at [(st (ptr RunState)) (name (slice u8))] (-> (ptr StationState))
+(defn station-at [(st (ptr RunState)) (name String)] (-> (ptr StationState))
   (let [index (station-index st name)]
     (if (>= index 0)
         (elem (field st stations) index)
@@ -178,7 +178,7 @@
           (elem (field st stations) (- (len (.stations st)) 1))))))
 
 ;;; The agent called `name`, created on first mention.
-(defn agent-at [(st (ptr RunState)) (name (slice u8))] (-> (ptr AgentState))
+(defn agent-at [(st (ptr RunState)) (name String)] (-> (ptr AgentState))
   (let [(mut i) 0
         n (len (.agents st))
         (mut found) -1]
@@ -198,8 +198,8 @@
 
 (defn set-activity! [(st (ptr RunState))
                      (agent (ptr AgentState))
-                     (phase (slice u8))
-                     (text (slice u8))
+                     (phase String)
+                     (text String)
                      (t i64)] (-> i64)
   (do
     (set! (.phase agent) phase)
@@ -208,8 +208,8 @@
     0))
 
 (defn activity-with-mark [(a (dyn Allocator))
-                          (mark (slice u8))
-                          (text (slice u8))] (-> (slice u8))
+                          (mark String)
+                          (text String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) mark)
     (push-str! (mut out) " ")
@@ -572,7 +572,7 @@
     (_ fallback)))
 
 ;;; The state of the reviewer named `name`, added when first seen.
-(defn reviewer-at [(st (ptr RunState)) (name (slice u8))]
+(defn reviewer-at [(st (ptr RunState)) (name String)]
   (-> (ptr ReviewerState))
   (let [(mut found) -1
         (mut i) 0]
@@ -600,11 +600,11 @@
 
 ;;; Journals written before reviewers existed have `oversight` records from
 ;;; the built-in judge, without a reviewer or level; read them as that judge.
-(defn oversight-reviewer [(record JVal)] (-> (slice u8))
+(defn oversight-reviewer [(record JVal)] (-> String)
   (let [name (field-str record "reviewer")]
     (if (> (len name) 0) name "judge")))
 
-(defn oversight-level [(record JVal)] (-> (slice u8))
+(defn oversight-level [(record JVal)] (-> String)
   (let [level (field-str record "level")
         verdict (field-str record "verdict")]
     (cond (> (len level) 0) level

@@ -12,15 +12,15 @@
 (import "factory.session-test" :use [fresh-home])
 (import "durable.atomic" :as disk)
 
-(defn json [(a (dyn Allocator)) (s (slice u8))] (-> JVal)
+(defn json [(a (dyn Allocator)) (s String)] (-> JVal)
   (match (jv-parse a s) (Some [v] v) (_ (do (assert false) (JNull)))))
 
 (defn ok [(r (Result JVal (slice u8)))] (-> JVal)
   (match r
     (Ok [v] v)
-    (Err [why] (do (println "{s}" why) (assert false) (JNull)))))
+    (Err [why] (do (println "{s}" (cast String why)) (assert false) (JNull)))))
 
-(defn section! [(a (dyn Allocator)) (home (slice u8))] (-> JVal)
+(defn section! [(a (dyn Allocator)) (home String)] (-> JVal)
   (ok (sidebar/update! a
                        home
                        "assistant"
@@ -110,10 +110,12 @@
     (match (disk/read-file-if-exists a
                                      (sidebar/file a home "assistant" ".json"))
       (Ok [found]
-          (match found (Some [s] (assert (= s "broken"))) (_ (assert false))))
+          (match found
+            (Some [s] (assert (= (cast String s) "broken")))
+            (_ (assert false))))
       (_ (assert false)))))
 
-(defstruct Writer [(home (slice u8)) (number i64)])
+(defstruct Writer [(home String) (number i64)])
 
 (defn write-items [(arg (ptr i8))] (-> (ptr i8))
   (let [writer (cast (ptr Writer) arg)

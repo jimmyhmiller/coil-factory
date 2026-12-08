@@ -20,8 +20,8 @@
 ;;; environment (papers.model/env); checks run as part of an agent step's
 ;;; gate, in its workspace, and read only the files there.
 
-(defn fail [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (Result i64 (slice u8)))
-  (Err (join a parts)))
+(defn fail [(a (dyn Allocator)) (parts (slice String))] (-> (Result i64 (slice u8)))
+  (Err (cast (slice u8) (join a parts))))
 
 ;; ---------------------------------------------------------------------------
 ;; seed: the run's fixed inputs
@@ -35,7 +35,7 @@
          (let [history (try! (read-history a env))
                coin (match (ids/random-hex a 1)
                       (Ok [hex] (% (cast i64 (get hex 1)) 2))
-                      (Err [_] (try! (Err [i64 (slice u8)] "seed: no randomness for the coin"))))
+                      (Err [_] (try! (Err [i64 (slice u8)] (cast (slice u8) "seed: no randomness for the coin")))))
                selection (jv-object a)
                prior (jv-array a)]
            (for paper (iter (.papers history))
@@ -57,31 +57,31 @@
 ;; ---------------------------------------------------------------------------
 ;; check-nominees: the selector's top two
 
-(defn pdf-problem [(a (dyn Allocator)) (dir (slice u8))] (-> (slice u8))
+(defn pdf-problem [(a (dyn Allocator)) (dir String)] (-> String)
   (let [pdf (path-join a dir "paper.pdf")
         text (path-join a dir "paper.txt")]
     (match (read-text a pdf)
-      (Err [why] why)
+      (Err [why] (cast String why))
       (Ok [found]
           (match found
             (None [] (join a [pdf " is missing: download the paper's original PDF there"]))
             (Some [bytes]
-                  (cond (not (starts-with bytes "%PDF-")) (join a [pdf " is not a PDF"])
+                  (cond (not (starts-with (cast String bytes) "%PDF-")) (join a [pdf " is not a PDF"])
                         (< (len bytes) 10000) (join a [pdf " is too small to be the paper"])
                         :else
                           (match (read-text a text)
-                            (Err [why] why)
+                            (Err [why] (cast String why))
                             (Ok [t]
                                 (match t
                                   (None [] (join a [text " is missing: extract the PDF's text there"]))
                                   (Some [body]
-                                        (if (< (len (trim body)) 1000)
+                                        (if (< (len (trim (cast String body))) 1000)
                                             (join a [text " has too little text to be the paper"])
                                             ""))))))))))))
 
 ;;; NOMINEES.json names two different papers in the selection's mode, neither
 ;;; chosen before, each with its source under sources/1 and sources/2.
-(defn check-nominees [(a (dyn Allocator)) (dir (slice u8))] (-> (Result i64 (slice u8)))
+(defn check-nominees [(a (dyn Allocator)) (dir String)] (-> (Result i64 (slice u8)))
   (try (let [selection (try! (read-json a dir "SELECTION.json"))
              nominees (jv-get (try! (read-json a dir "NOMINEES.json")) "nominees")
              mode (jv-string-or (jv-get selection "mode") "")
@@ -112,12 +112,12 @@
                0))
            0)
          (let [text (finish! (mut problems))]
-           (if (> (len text) 0) (Err text) (Ok 0))))))
+           (if (> (len text) 0) (Err (cast (slice u8) text)) (Ok 0))))))
 
 ;; ---------------------------------------------------------------------------
 ;; lock: the judge's pick becomes the run's paper
 
-(defn copy-file [(a (dyn Allocator)) (from (slice u8)) (to (slice u8))] (-> (Result i64 (slice u8)))
+(defn copy-file [(a (dyn Allocator)) (from String) (to String)] (-> (Result i64 (slice u8)))
   (match (read-required a from)
     (Err [why] (Err why))
     (Ok [bytes] (write-text a to bytes 420))))
@@ -160,14 +160,14 @@
 ;; ---------------------------------------------------------------------------
 ;; check-article and check-revisions
 
-(defn lower-text [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn lower-text [(a (dyn Allocator)) (text String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
-    (for byte (iter text) (push! (mut out) (lower byte)))
+    (for byte (iter (cast (slice u8) text)) (push! (mut out) (lower byte)))
     (finish! (mut out))))
 
 ;;; index.html is one standalone, offline, interactive page: an HTML document
 ;;; with a script and at least one control, loading nothing from the network.
-(defn check-article [(a (dyn Allocator)) (dir (slice u8))] (-> (Result i64 (slice u8)))
+(defn check-article [(a (dyn Allocator)) (dir String)] (-> (Result i64 (slice u8)))
   (try (let [page (lower-text a (try! (read-required a (path-join a dir "index.html"))))
              (mut problems) (StrBuf::new a)]
          (when (not (contains? page "<html"))
@@ -188,10 +188,10 @@
                         (join a ["index.html loads `" remote "…` from the network; it must work offline, with everything embedded\n"]))
              0))
          (let [text (finish! (mut problems))]
-           (if (> (len text) 0) (Err text) (Ok 0))))))
+           (if (> (len text) 0) (Err (cast (slice u8) text)) (Ok 0))))))
 
 ;;; REVISIONS.json answers every revision REVIEW.json asked for, and only those.
-(defn check-revisions [(a (dyn Allocator)) (dir (slice u8))] (-> (Result i64 (slice u8)))
+(defn check-revisions [(a (dyn Allocator)) (dir String)] (-> (Result i64 (slice u8)))
   (try (let [asked (jv-get (try! (read-json a dir "REVIEW.json")) "revisions")
              answered (jv-get (try! (read-json a dir "REVISIONS.json")) "responses")
              (mut problems) (StrBuf::new a)]
@@ -212,14 +212,14 @@
                (push-str! (mut problems) (join a ["REVISIONS.json answers " id ", which REVIEW.json did not ask for\n"]))
                0)))
          (let [text (finish! (mut problems))]
-           (if (> (len text) 0) (Err text) (Ok 0))))))
+           (if (> (len text) 0) (Err (cast (slice u8) text)) (Ok 0))))))
 
 ;; ---------------------------------------------------------------------------
 ;; publish
 
 ;;; The final review, as a section of the article: what an independent judge
 ;;; said about the finished page, published with it, unedited.
-(defn notes-section [(a (dyn Allocator)) (review JVal)] (-> (slice u8))
+(defn notes-section [(a (dyn Allocator)) (review JVal)] (-> String)
   (let [(mut out) (StrBuf::new a)
         notes (jv-get review "notes")]
     (push-str! (mut out) "\n<section id=\"reviewer-notes\" style=\"max-width:46rem;margin:4rem auto;padding:1.5rem 1.75rem;border:1px solid #c9c4b8;border-radius:8px;background:#faf8f3;color:#222;font:16px/1.6 system-ui,sans-serif\">\n")
@@ -244,13 +244,13 @@
     (push-str! (mut out) "</section>\n")
     (finish! (mut out))))
 
-(defn heading [(kind (slice u8))] (-> (slice u8))
+(defn heading [(kind String)] (-> String)
   (cond (= kind "correction") "Corrections"
         (= kind "caveat") "Caveats"
         (= kind "weakness") "Weaknesses"
         :else "Strengths"))
 
-(defn last-index-of [(a (dyn Allocator)) (text (slice u8)) (needle (slice u8))] (-> i64)
+(defn last-index-of [(a (dyn Allocator)) (text String) (needle String)] (-> i64)
   (let [hay (lower-text a text)
         (mut at) -1
         (mut from) 0]
@@ -261,26 +261,26 @@
 
 ;;; `page` with the reviewer's notes before its closing body tag, and a line
 ;;; at the top saying they are there.
-(defn with-notes [(a (dyn Allocator)) (page (slice u8)) (section (slice u8))] (-> (slice u8))
+(defn with-notes [(a (dyn Allocator)) (page String) (section String)] (-> String)
   (let [close (last-index-of a page "</body")
         with-section (if (< close 0)
                          (join a [page section])
-                         (join a [(subslice page 0 close) section (subslice page close (len page))]))
+                         (join a [(String::sub page 0 close) section (String::sub page close (len page))]))
         open (match (find (lower-text a with-section) "<body") (Some [at] at) (None [] -1))
         banner "<p style=\"max-width:46rem;margin:1rem auto;font:14px system-ui,sans-serif;color:#555\">An independent review of this article is at the end: <a href=\"#reviewer-notes\">Reviewer's notes</a>.</p>\n"]
     (if (< open 0)
         with-section
         (match (find-from with-section ">" open)
-          (Some [end] (join a [(subslice with-section 0 (+ end 1)) "\n" banner (subslice with-section (+ end 1) (len with-section))]))
+          (Some [end] (join a [(String::sub with-section 0 (+ end 1)) "\n" banner (String::sub with-section (+ end 1) (len with-section))]))
           (None [] with-section)))))
 
-(defn git-must [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))] (-> (Result (slice u8) (slice u8)))
+(defn git-must [(a (dyn Allocator)) (dir String) (args (slice String))] (-> (Result String (slice u8)))
   (let [result (git a dir args)]
-    (if (.ok result) (Ok (trim (.output result))) (Err (join a ["git " (get args 0) ": " (.message result)])))))
+    (if (.ok result) (Ok (trim (.output result))) (Err (cast (slice u8) (join a ["git " (get args 0) ": " (.message result)]))))))
 
-(defn chmod-tree [(a (dyn Allocator)) (dir (slice u8))] (-> (Result i64 (slice u8)))
+(defn chmod-tree [(a (dyn Allocator)) (dir String)] (-> (Result i64 (slice u8)))
   (let [ran (capture a "chmod" ["-R" "u=rwX,go=rX" dir] "" 60000)]
-    (if (.ok ran) (Ok 0) (Err (join a ["chmod " dir ": " (trim (.error ran))])))))
+    (if (.ok ran) (Ok 0) (Err (cast (slice u8) (join a ["chmod " dir ": " (trim (.error ran))]))))))
 
 ;;; The run's state from the engine, for the receipt: every step and attempt.
 (defn run-record [(a (dyn Allocator)) (env Env)] (-> JVal)
@@ -288,7 +288,7 @@
     (Ok [found]
         (match found
           (Some [text]
-                (match (jv-parse a text)
+                (match (jv-parse a (cast String text))
                   (Some [state]
                         (let [runs (jv-get state "runs")
                               (mut record) (JNull)]
@@ -338,7 +338,7 @@
              (try! (chmod-tree a temporary))
              (match (atomic/rename-path a temporary target)
                (Ok [_] 0)
-               (Err [e] (try! (Err [i64 (slice u8)] (durable-message a "cannot move into place" target e)))))
+               (Err [e] (try! (Err [i64 (slice u8)] (cast (slice u8) (durable-message a "cannot move into place" target e))))))
              0)
            (let [(mut history) (try! (read-history a env))
                  (mut library) (try! (read-library a env))

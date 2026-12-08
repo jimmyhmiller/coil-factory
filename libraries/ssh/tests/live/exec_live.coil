@@ -12,7 +12,7 @@
   (target "" "computer.jimmyhmiller.com" 0))
 
 (defn run-ok [(a (dyn Allocator))
-              (command (slice u8))
+              (command String)
               (stdin (Option (slice u8)))] (-> SshResult)
   (match (ssh-run a (live-host) (ssh-options) command stdin 30000)
     (Ok [result] result)
@@ -21,12 +21,12 @@
            (assert-eq (ssh-error-message a error) "<no error>")
            (zeroed SshResult)))))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle)
     (Some [_] true)
     (None [] false)))
 
-(defn pattern [(a (dyn Allocator)) (size i64)] (-> (slice u8))
+(defn pattern [(a (dyn Allocator)) (size i64)] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut k) 0]
     (loop (if (>= (load k) size)
@@ -48,21 +48,22 @@
 
 (deftest stdin-passes-through
   (let [a (malloc-allocator)
-        result (run-ok a "cat" (Some "hello\nworld\n"))]
+        result (run-ok a "cat" (Some (cast (slice u8) "hello\nworld\n")))]
     (assert-eq (.stdout result) "hello\nworld\n")
     (assert-eq (.exit-code result) 0)))
 
 (deftest large-stdin-and-stdout-flow-concurrently
   (let [a (malloc-allocator)
         input (pattern a 2097152)
-        result (run-ok a "cat" (Some input))]
+        result (run-ok a "cat" (Some (cast (slice u8) input)))]
     (assert-eq (len (.stdout result)) (len input))
     (assert (= (.stdout result) input))
     (assert (not (.stdout-truncated result)))))
 
 (deftest a-remote-that-stops-reading-is-not-an-error
   (let [a (malloc-allocator)
-        result (run-ok a "head -c 5" (Some (pattern a 4194304)))]
+        result
+          (run-ok a "head -c 5" (Some (cast (slice u8) (pattern a 4194304))))]
     (assert-eq (.stdout result) "abcde")
     (assert-eq (.exit-code result) 0)))
 
@@ -173,6 +174,7 @@
       (push-str! (mut command) quoted)
       (push-str! (mut command) " && rm -f ")
       (push-str! (mut command) quoted)
-      (let [result (run-ok a (str (load command)) (Some "12345"))]
+      (let [result
+              (run-ok a (str (load command)) (Some (cast (slice u8) "12345")))]
         (assert-eq (trim (.stdout result)) "5")
         (assert-eq (.exit-code result) 0)))))

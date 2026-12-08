@@ -12,7 +12,7 @@
 
 ;;; This is a deliberately bounded JSON Schema subset. Unknown validation
 ;;; keywords fail closed instead of silently accepting data they would reject.
-(defstruct Validation [(ok bool) (path (slice u8)) (message (slice u8)) (fatal bool)])
+(defstruct Validation [(ok bool) (path String) (message String) (fatal bool)])
 
 (defn valid [] (-> Validation)
   (Validation
@@ -21,14 +21,14 @@
     :path "$"
     :message ""))
 
-(defn invalid [(path (slice u8)) (message (slice u8))] (-> Validation)
+(defn invalid [(path String) (message String)] (-> Validation)
   (Validation
     :ok false
     :fatal false
     :path path
     :message message))
 
-(defn decoded [(a (dyn Allocator)) (doc json/Doc) (at i64)] (-> (slice u8))
+(defn decoded [(a (dyn Allocator)) (doc json/Doc) (at i64)] (-> String)
   (let [tok (json/token doc at)]
     (match (serde_json/jd-unescape a
                                    (json/string-text doc tok)
@@ -36,7 +36,7 @@
       (Ok [value] value)
       (Err [failure] ""))))
 
-(defn lookup [(a (dyn Allocator)) (doc json/Doc) (at i64) (name (slice u8))]
+(defn lookup [(a (dyn Allocator)) (doc json/Doc) (at i64) (name String)]
   (-> i64)
   (if (or (< at 0) (not (json/is-object? (json/token doc at))))
       -1
@@ -53,7 +53,7 @@
                         (set! i (+ (load i) 1))))))
         (load found))))
 
-(defn pointer-token [(a (dyn Allocator)) (reference (slice u8)) (start i64) (end i64)]
+(defn pointer-token [(a (dyn Allocator)) (reference String) (start i64) (end i64)]
   (-> (Option (slice u8)))
   (block :decode
     (let [(mut out) (StrBuf::new a)
@@ -71,9 +71,9 @@
                         :else (return-from :decode (None))))
                 (set! index (+ (load index) 1)))
               (push! (mut out) byte))))
-      (Some (finish! (mut out))))))
+      (Some (cast (slice u8) (finish! (mut out)))))))
 
-(defn pointer-child [(a (dyn Allocator)) (doc json/Doc) (at i64) (name (slice u8))] (-> i64)
+(defn pointer-child [(a (dyn Allocator)) (doc json/Doc) (at i64) (name String)] (-> i64)
   (let [node (json/token doc at)]
     (if (json/is-array? node)
         (if (or (= name "") (and (> (len name) 1) (= (get name 0) 48))
@@ -87,7 +87,7 @@
               (None [] -1)))
         (lookup a doc at name))))
 
-(defn anchor-name? [(name (slice u8))] (-> bool)
+(defn anchor-name? [(name String)] (-> bool)
   (block :name
     (when (= (len name) 0) (return-from :name false))
     (for [index 0 (len name)]
@@ -103,7 +103,7 @@
 ;;; Traverse schema-valued locations only. A literal or annotation can contain
 ;;; a property named $anchor without introducing a schema resource.
 (defn find-anchor [(a (dyn Allocator)) (doc json/Doc) (at i64)
-                   (name (slice u8)) (found (mut i64)) (depth i64)] (-> bool)
+                   (name String) (found (mut i64)) (depth i64)] (-> bool)
   (block :walk
     (when (> depth 64) (return-from :walk false))
     (let [node (json/token doc at)]
@@ -132,17 +132,17 @@
                 (return-from :walk false)))))))
     true))
 
-(defn resolve-anchor [(a (dyn Allocator)) (doc json/Doc) (name (slice u8))] (-> i64)
+(defn resolve-anchor [(a (dyn Allocator)) (doc json/Doc) (name String)] (-> i64)
   (let [(mut found) -1]
     (if (and (anchor-name? name) (find-anchor a doc 0 name (mut found) 0))
         (load found)
         -1)))
 
-(defn resolve-decoded-pointer [(a (dyn Allocator)) (doc json/Doc) (reference (slice u8))] (-> i64)
+(defn resolve-decoded-pointer [(a (dyn Allocator)) (doc json/Doc) (reference String)] (-> i64)
   (block :resolve
     (when (= reference "#") (return-from :resolve 0))
     (unless (starts-with reference "#/")
-      (return-from :resolve (resolve-anchor a doc (subslice reference 1 (len reference)))))
+      (return-from :resolve (resolve-anchor a doc (String::sub reference 1 (len reference)))))
     (let [(mut start) 2
           (mut target) 0]
       (for [index 2 (+ (len reference) 1)]
@@ -151,7 +151,7 @@
             (None [] (return-from :resolve -1))
             (Some [name]
               (defer (free-bytes a name 1))
-              (set! target (pointer-child a doc (load target) name))
+              (set! target (pointer-child a doc (load target) (cast String name)))
               (when (< (load target) 0) (return-from :resolve -1))))
           (set! start (+ index 1))))
       (load target))))
@@ -165,7 +165,7 @@
 
 ;;; Decode the entire fragment before splitting on slash. A percent-encoded
 ;;; slash is a pointer delimiter; a slash in a member name uses the ~1 escape.
-(defn resolve-local-reference [(a (dyn Allocator)) (doc json/Doc) (reference (slice u8))] (-> i64)
+(defn resolve-local-reference [(a (dyn Allocator)) (doc json/Doc) (reference String)] (-> i64)
   (block :fragment
     (unless (starts-with reference "#") (return-from :fragment -1))
     (match (find reference "%")
@@ -190,16 +190,16 @@
                 (set! index (+ at 1))))))
       (resolve-decoded-pointer a doc (str (load decoded))))))
 
-(defn child-path [(a (dyn Allocator)) (path (slice u8)) (part (slice u8))]
-  (-> (slice u8))
+(defn child-path [(a (dyn Allocator)) (path String) (part String)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) path)
     (push-str! (mut out) ".")
     (push-str! (mut out) part)
     (finish! (mut out))))
 
-(defn index-path [(a (dyn Allocator)) (path (slice u8)) (index i64)]
-  (-> (slice u8))
+(defn index-path [(a (dyn Allocator)) (path String) (index i64)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) path)
     (push-str! (mut out) "[")
@@ -207,7 +207,7 @@
     (push-str! (mut out) "]")
     (finish! (mut out))))
 
-(defn type-matches? [(a (dyn Allocator)) (name (slice u8)) (doc json/Doc) (at i64)] (-> bool)
+(defn type-matches? [(a (dyn Allocator)) (name String) (doc json/Doc) (at i64)] (-> bool)
   (let [tok (json/token doc at)]
     (cond (= name "null") (json/is-null? tok)
           (= name "boolean") (json/is-bool? tok)
@@ -218,7 +218,7 @@
           (= name "object") (json/is-object? tok)
           :else false)))
 
-(defn known-type? [(name (slice u8))] (-> bool)
+(defn known-type? [(name String)] (-> bool)
   (or (= name "null") (= name "boolean") (= name "number") (= name "integer")
       (= name "string") (= name "array") (= name "object")))
 
@@ -232,7 +232,7 @@
             (return-from :match true)))
         false)))
 
-(defn check-type-list [(a (dyn Allocator)) (schema json/Doc) (at i64) (path (slice u8))]
+(defn check-type-list [(a (dyn Allocator)) (schema json/Doc) (at i64) (path String)]
   (-> Validation)
   (block :types
     (let [token (json/token schema at)]
@@ -318,17 +318,17 @@
                       (load same)))
               :else false))))
 
-(defn numeric-bound-key? [(name (slice u8))] (-> bool)
+(defn numeric-bound-key? [(name String)] (-> bool)
   (or (= name "minimum") (= name "maximum")
       (= name "exclusiveMinimum") (= name "exclusiveMaximum")))
 
-(defn dependency-key? [(name (slice u8))] (-> bool)
+(defn dependency-key? [(name String)] (-> bool)
   (or (= name "dependentRequired") (= name "dependentSchemas") (= name "dependencies")))
 
-(defn property-dependency? [(key (slice u8)) (token json/Token)] (-> bool)
+(defn property-dependency? [(key String) (token json/Token)] (-> bool)
   (or (= key "dependentRequired") (and (= key "dependencies") (json/is-array? token))))
 
-(defn allowed-key? [(name (slice u8))] (-> bool)
+(defn allowed-key? [(name String)] (-> bool)
   (or (dependency-key? name) (numeric-bound-key? name) (bound-key? name) (= name "type")
       (= name "$ref") (= name "$anchor") (= name "$defs") (= name "definitions")
       (= name "properties")
@@ -350,7 +350,7 @@
       (= name "description")
       (= name "title")))
 
-(defn bound-key? [(name (slice u8))] (-> bool)
+(defn bound-key? [(name String)] (-> bool)
   (or (= name "minItems")
       (= name "maxItems")
       (= name "minLength")
@@ -366,9 +366,9 @@
 
 ;;; The number of Unicode code points in UTF-8 `text`, as JSON Schema
 ;;; measures a string's length.
-(defn code-points [(text (slice u8))] (-> i64)
+(defn code-points [(text String)] (-> i64)
   (let [(mut n) 0]
-    (for byte (iter text)
+    (for byte (iter (cast (slice u8) text))
       (when (!= (& (cast i64 byte) 192) 128) (set! n (+ (load n) 1)) 0))
     (load n)))
 
@@ -379,7 +379,7 @@
                        (si i64)
                        (value json/Doc)
                        (vi i64)
-                       (path (slice u8))] (-> Validation)
+                       (path String)] (-> Validation)
   (block :bounds
     (let [tok (json/token value vi)
           size
@@ -409,7 +409,7 @@
       (valid))))
 
 (defn validate-numeric-bounds [(a (dyn Allocator)) (schema json/Doc) (si i64)
-                               (value json/Doc) (vi i64) (path (slice u8))] (-> Validation)
+                               (value json/Doc) (vi i64) (path String)] (-> Validation)
   (block :bounds
     (let [token (json/token value vi)]
       (when (json/is-number? token)
@@ -429,11 +429,11 @@
 
 (defstruct ValidationFrame [(schema i64) (value i64)])
 
-(defn invalid-recursion [(path (slice u8)) (message (slice u8))] (-> Validation)
+(defn invalid-recursion [(path String) (message String)] (-> Validation)
   (Validation :ok false :fatal true :path path :message message))
 
 (defn collection-limit [(a (dyn Allocator)) (schema json/Doc) (si i64)
-                       (key (slice u8)) (fallback i64)] (-> i64)
+                       (key String) (fallback i64)] (-> i64)
   (let [at (lookup a schema si key)]
     (if (< at 0)
         fallback
@@ -443,7 +443,7 @@
 
 (defn validate-array-constraints [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame)))
                                  (schema json/Doc) (si i64) (value json/Doc) (vi i64)
-                                 (path (slice u8)) (depth i64)] (-> Validation)
+                                 (path String) (depth i64)] (-> Validation)
   (block :array
     (let [unique (lookup a schema si "uniqueItems")
           contains (lookup a schema si "contains")
@@ -477,7 +477,7 @@
     (valid)))
 
 (defn validate-array-items [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame))) (schema json/Doc) (si i64)
-                             (value json/Doc) (vi i64) (path (slice u8)) (depth i64)]
+                             (value json/Doc) (vi i64) (path String) (depth i64)]
   (-> Validation)
   (block :items
     (let [items (lookup a schema si "items")
@@ -495,7 +495,7 @@
     (valid)))
 
 (defn validate-composition [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame))) (schema json/Doc) (si i64)
-                            (value json/Doc) (vi i64) (path (slice u8)) (depth i64)]
+                            (value json/Doc) (vi i64) (path String) (depth i64)]
   (-> Validation)
   (block :composition
     (for key (iter ["allOf" "anyOf" "oneOf"])
@@ -531,7 +531,7 @@
     (valid)))
 
 (defn validate-required [(a (dyn Allocator)) (schema json/Doc) (required i64)
-                         (value json/Doc) (vi i64) (path (slice u8))] (-> Validation)
+                         (value json/Doc) (vi i64) (path String)] (-> Validation)
   (block :required
     (for [index 0 (json/child-count (json/token schema required))]
       (let [name (decoded a schema (json/array-nth schema required index))]
@@ -541,7 +541,7 @@
 
 (defn validate-dependencies [(a (dyn Allocator)) (active (mut (ArrayList ValidationFrame)))
                              (schema json/Doc) (si i64) (value json/Doc) (vi i64)
-                             (path (slice u8)) (depth i64)] (-> Validation)
+                             (path String) (depth i64)] (-> Validation)
   (block :dependencies
     (for key (iter ["dependentRequired" "dependentSchemas" "dependencies"])
       (let [at (lookup a schema si key)]
@@ -561,7 +561,7 @@
                    (si i64)
                    (value json/Doc)
                    (vi i64)
-                   (path (slice u8))
+                   (path String)
                    (depth i64)] (-> Validation)
   (block :validation
     (when (> depth 64)
@@ -685,7 +685,7 @@
 ;;; Check the whole schema before looking at a value. Otherwise an unsupported
 ;;; keyword in an absent property or an unsuccessful `anyOf` branch could be
 ;;; silently ignored.
-(defn check-required [(a (dyn Allocator)) (schema json/Doc) (at i64) (path (slice u8))]
+(defn check-required [(a (dyn Allocator)) (schema json/Doc) (at i64) (path String)]
   (-> Validation)
   (block :required
     (let [token (json/token schema at)]
@@ -700,7 +700,7 @@
 (defn check-schema-at [(a (dyn Allocator)) (seen (mut (HashMap i64 bool)))
                        (schema json/Doc)
                        (at i64)
-                       (path (slice u8))
+                       (path String)
                        (depth i64)] (-> Validation)
   (block :check
     (match (get (load seen) at)
@@ -876,6 +876,13 @@
                           :else 0)
                     (set! i (+ (load i) 1)))))))
     (valid)))
+
+;;; Whether `schema` is a schema this library can validate with, from its root.
+;;; The caller owns and keeps the Doc alive during the check.
+(defn check-schema [(a (dyn Allocator)) (schema json/Doc)] (-> Validation)
+  (let [(mut seen) (HashMap::new [i64 bool] a (i64-keyops))]
+    (defer (free! (mut seen)))
+    (check-schema-at a (mut seen) schema 0 "$" 0)))
 
 ;;; The caller owns and keeps both Doc values alive during validation.
 (defn validate [(a (dyn Allocator)) (schema json/Doc) (value json/Doc)]

@@ -21,28 +21,28 @@
     (-> (Result (ArrayList NoteListing) (slice u8))))
   (gate-deliver [(self (ptr Self))
                  (a (dyn Allocator))
-                 (id (slice u8))
-                 (cell-id (slice u8))] (-> (Result i64 (slice u8))))
+                 (id String)
+                 (cell-id String)] (-> (Result i64 (slice u8))))
   (gate-snapshot [(self (ptr Self)) (a (dyn Allocator)) (upload SnapshotUpload)]
     (-> (Result SnapshotReceipt (slice u8)))))
 
-(defstruct Gatekeeper [(base (slice u8)) (token-file (slice u8))])
+(defstruct Gatekeeper [(base String) (token-file String)])
 
-(defn trim-slash [(text (slice u8))] (-> (slice u8))
-  (if (ends-with? text "/") (subslice text 0 (- (len text) 1)) text))
+(defn trim-slash [(text String)] (-> String)
+  (if (ends-with? text "/") (String::sub text 0 (- (len text) 1)) text))
 
 (defn gatekeeper-for [(a (dyn Allocator)) (config MacConfig)] (-> Gatekeeper)
   (Gatekeeper
     :base (trim-slash (.gate-url config))
     :token-file (expand-home a (.token-file config))))
 
-(defstruct Answer [(status i64) (body (slice u8))])
+(defstruct Answer [(status i64) (body String)])
 
 (defn gate-call [(a (dyn Allocator))
                  (gate (ptr Gatekeeper))
-                 (method (slice u8))
-                 (path (slice u8))
-                 (body (slice u8))] (-> (Result Answer (slice u8)))
+                 (method String)
+                 (path String)
+                 (body String)] (-> (Result Answer (slice u8)))
   (match (read-required a (.token-file gate))
     (Err [why] (Err why))
     (Ok [token]
@@ -62,41 +62,46 @@
           (set! (.method request) method)
           (set! (.url request) (join a [(.base gate) path]))
           (set! (.headers request) (slice headers))
-          (set! (.body request) body)
+          (set! (.body request) (cast (slice u8) body))
           (set! (.connect-timeout-ms request) 15000)
           (set! (.timeout-ms request) 60000)
           (set! (.follow-redirects request) false)
           (set! (.ca-info request) "")
           (match (http/request a request)
             (Err [failure]
-                 (Err (join a
-                            [method
-                             " "
-                             (.base gate)
-                             path
-                             ": the Gatekeeper is not reachable"
-                             (match failure
-                               (http/Transport [code message]
-                                               (join a
-                                                     [" (curl "
-                                                      (int-text a code)
-                                                      ": "
-                                                      message
-                                                      ")"]))
-                               (http/InvalidRequest [] " (invalid request)")
-                               (http/OutOfMemory [] " (out of memory)"))])))
+                 (Err (cast (slice u8)
+                            (join a
+                                  [method
+                                   " "
+                                   (.base gate)
+                                   path
+                                   ": the Gatekeeper is not reachable"
+                                   (match failure
+                                     (http/Transport [code message]
+                                                     (join a
+                                                           [" (curl "
+                                                            (int-text a code)
+                                                            ": "
+                                                            message
+                                                            ")"]))
+                                     (http/InvalidRequest []
+                                                          " (invalid request)")
+                                     (http/OutOfMemory [] " (out of memory)"))]))))
             (Ok [response]
                 (let [answer
                         (Answer
                           :status (http/response-status response)
-                          :body (copy-bytes a (http/response-body response)))]
+                          :body
+                            (copy-bytes a
+                                        (cast String
+                                              (http/response-body response))))]
                   (http/response-free a response)
                   (Ok answer))))))))
 
 (defn refused [(a (dyn Allocator))
-               (method (slice u8))
-               (path (slice u8))
-               (answer Answer)] (-> (slice u8))
+               (method String)
+               (path String)
+               (answer Answer)] (-> String)
   (let [said
           (match (jv-parse a (.body answer))
             (Some [o] (jv-string-or (jv-get o "error") ""))
@@ -110,16 +115,18 @@
            (if (> (len said) 0) (join a [": " said]) "")])))
 
 (defn expect [(T Deserialize)] [(a (dyn Allocator))
-                                (method (slice u8))
-                                (path (slice u8))
+                                (method String)
+                                (path String)
                                 (answer Answer)
                                 (ok i64)
                                 (also i64)] (-> (Result T (slice u8)))
   (if (and (!= (.status answer) ok) (!= (.status answer) also))
-      (Err (refused a method path answer))
+      (Err (cast (slice u8) (refused a method path answer)))
       (match (from-json [T] a (.body answer))
         (Ok [value] (Ok value))
-        (Err [e] (Err (decode-error a (join a [method " " path "'s reply"]) e))))))
+        (Err [e]
+             (Err (cast (slice u8)
+                        (decode-error a (join a [method " " path "'s reply"]) e)))))))
 
 (impl MacGate Gatekeeper
   (gate-notes [(self (ptr Gatekeeper)) (a (dyn Allocator))]
@@ -130,8 +137,8 @@
           (expect [(ArrayList NoteListing)] a "GET" "/v1/notes" answer 200 200))))
   (gate-deliver [(self (ptr Gatekeeper))
                  (a (dyn Allocator))
-                 (id (slice u8))
-                 (cell-id (slice u8))] (-> (Result i64 (slice u8)))
+                 (id String)
+                 (cell-id String)] (-> (Result i64 (slice u8)))
     (let [path (join a ["/v1/notes/" id "/delivered"])]
       (match (gate-call a
                         self

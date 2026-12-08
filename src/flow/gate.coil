@@ -17,54 +17,54 @@
 
 ;;; Whether `path` matches `pattern`: `*` matches within one path segment,
 ;;; `**` matches any number of whole segments.
-(defn glob-match? [(pattern (slice u8)) (path (slice u8))] (-> bool)
+(defn glob-match? [(pattern String) (path String)] (-> bool)
   (cond (= (len pattern) 0) (= (len path) 0)
         (starts-with pattern "**/")
-          (or (glob-match? (subslice pattern 3 (len pattern)) path)
+          (or (glob-match? (String::sub pattern 3 (len pattern)) path)
               (match (find path "/")
-                (Some [at] (glob-match? pattern (subslice path (+ at 1) (len path))))
+                (Some [at] (glob-match? pattern (String::sub path (+ at 1) (len path))))
                 (None [] false)))
         (= pattern "**") true
         (= (get pattern 0) #\*)
-          (or (glob-match? (subslice pattern 1 (len pattern)) path)
+          (or (glob-match? (String::sub pattern 1 (len pattern)) path)
               (and (> (len path) 0)
                    (!= (get path 0) #\/)
-                   (glob-match? pattern (subslice path 1 (len path)))))
+                   (glob-match? pattern (String::sub path 1 (len path)))))
         (= (len path) 0) false
         (= (get pattern 0) (get path 0))
-          (glob-match? (subslice pattern 1 (len pattern)) (subslice path 1 (len path)))
+          (glob-match? (String::sub pattern 1 (len pattern)) (String::sub path 1 (len path)))
         :else false))
 
-(defn allowed? [(patterns (ArrayList (slice u8))) (path (slice u8))] (-> bool)
+(defn allowed? [(patterns (ArrayList String)) (path String)] (-> bool)
   (let [(mut ok) false]
     (for pattern (iter patterns)
       (when (glob-match? pattern path) (set! ok true) 0))
     (load ok)))
 
-(defn lines-of [(a (dyn Allocator)) (text (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn lines-of [(a (dyn Allocator)) (text String)] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for line (iter (split a text "\n"))
       (when (> (len (trim line)) 0) (push! (mut out) (trim line)) 0))
     (load out)))
 
 ;;; Every path the working tree of `dir` adds, changes or deletes relative to
 ;;; commit `base`, untracked files included; ignored files are not counted.
-(defn changed-paths [(a (dyn Allocator)) (dir (slice u8)) (base (slice u8))]
-  (-> (Result (ArrayList (slice u8)) (slice u8)))
+(defn changed-paths [(a (dyn Allocator)) (dir String) (base String)]
+  (-> (Result (ArrayList String) (slice u8)))
   (let [tracked (capture a "git" ["--no-optional-locks" "diff" "--no-renames" "--name-only" base] dir 60000)
         untracked (capture a "git" ["--no-optional-locks" "ls-files" "--others" "--exclude-standard"] dir 60000)]
     (cond (not (.ok tracked))
-            (Err (join a ["git diff against " base " failed: " (trim (.error tracked))]))
+            (Err (cast (slice u8) (join a ["git diff against " base " failed: " (trim (.error tracked))])))
           (not (.ok untracked))
-            (Err (join a ["git ls-files failed: " (trim (.error untracked))]))
+            (Err (cast (slice u8) (join a ["git ls-files failed: " (trim (.error untracked))])))
           :else
             (let [(mut out) (lines-of a (.output tracked))]
               (for path (iter (lines-of a (.output untracked))) (push! (mut out) path))
               (Ok (load out))))))
 
-(defn schema-problem [(a (dyn Allocator)) (output Output) (text (slice u8))] (-> (slice u8))
+(defn schema-problem [(a (dyn Allocator)) (output Output) (text String)] (-> String)
   (match (read-required a (.schema output))
-    (Err [why] why)
+    (Err [why] (cast String why))
     (Ok [schema-text]
         (match (json/parse a schema-text)
           (Err [e] (join a ["the schema " (.schema output) " is not JSON"]))
@@ -78,18 +78,18 @@
                           (join a [(.file output) " does not match " (base-name (.schema output))
                                    " at " (.path verdict) ": " (.message verdict)]))))))))))
 
-(defn output-problem [(a (dyn Allocator)) (dir (slice u8)) (output Output)] (-> (slice u8))
+(defn output-problem [(a (dyn Allocator)) (dir String) (output Output)] (-> String)
   (match (read-text a (path-join a dir (.file output)))
-    (Err [why] why)
+    (Err [why] (cast String why))
     (Ok [found]
         (match found
           (None [] (join a [(.file output) " is missing"]))
           (Some [text]
-                (cond (= (len (trim text)) 0) (join a [(.file output) " is empty"])
+                (cond (= (len (trim (cast String text))) 0) (join a [(.file output) " is empty"])
                       (= (len (.schema output)) 0) ""
-                      :else (schema-problem a output text)))))))
+                      :else (schema-problem a output (cast String text))))))))
 
-(defn argv-text [(a (dyn Allocator)) (argv (ArrayList (slice u8)))] (-> (slice u8))
+(defn argv-text [(a (dyn Allocator)) (argv (ArrayList String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter argv)
       (when (> (len (str (load out))) 0) (push-str! (mut out) " ") 0)
@@ -98,9 +98,9 @@
 
 ;;; Everything wrong with `step`'s work in the working tree `dir`, which
 ;;; started the step at commit `base`; empty when the work is acceptable.
-(defn step-problems [(a (dyn Allocator)) (step Step) (dir (slice u8)) (base (slice u8))]
-  (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
+(defn step-problems [(a (dyn Allocator)) (step Step) (dir String) (base String)]
+  (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)
         (mut outputs-ok) true]
     (for output (iter (.outputs step))
       (let [problem (output-problem a dir output)]
@@ -120,7 +120,7 @@
       0)
     (when (and (> (len (.may-change step)) 0) (> (len base) 0))
       (match (changed-paths a dir base)
-        (Err [why] (push! (mut out) why))
+        (Err [why] (push! (mut out) (cast String why)))
         (Ok [paths]
             (for path (iter paths)
               (when (not (allowed? (.may-change step) path))
@@ -131,10 +131,10 @@
       0)
     (load out)))
 
-(defn slice-from [(items (ArrayList (slice u8))) (from i64)] (-> (slice (slice u8)))
+(defn slice-from [(items (ArrayList String)) (from i64)] (-> (slice String))
   (subslice (slice items) from (len items)))
 
-(defn problems-text [(a (dyn Allocator)) (problems (ArrayList (slice u8)))] (-> (slice u8))
+(defn problems-text [(a (dyn Allocator)) (problems (ArrayList String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for problem (iter problems)
       (push-str! (mut out) "- ")

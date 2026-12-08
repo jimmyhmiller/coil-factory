@@ -52,7 +52,7 @@
 ;;; to a service that refuses to listen publicly.
 (defstruct TunnelSpec
   [(target Target)
-   (remote-host (slice u8))
+   (remote-host String)
    (remote-port i64)
    (options SshOptions)
    (ready-timeout-ms i64)
@@ -120,7 +120,7 @@
                 (set! k (+ (load k) 1)))))
     (if (> (load delay) ceiling) ceiling (load delay))))
 
-(defn spec-problem [(spec TunnelSpec)] (-> (slice u8))
+(defn spec-problem [(spec TunnelSpec)] (-> String)
   (cond (= (len (.host (.target spec))) 0) "the tunnel target has no host"
         (or (< (.remote-port spec) 1) (> (.remote-port spec) 65535))
           "the remote port must be between 1 and 65535"
@@ -130,8 +130,8 @@
           "the keepalive interval must be positive"
         :else ""))
 
-(defn number-text [(a (dyn Allocator)) (prefix (slice u8)) (value i64)]
-  (-> (slice u8))
+(defn number-text [(a (dyn Allocator)) (prefix String) (value i64)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) prefix)
     (push-i64! (mut out) value)
@@ -140,7 +140,7 @@
 ;; `127.0.0.1:LOCAL:HOST:PORT`, bracketing an IPv6 remote host. The explicit
 ;; local bind address keeps the forwarded service off every other interface.
 (defn forward-arg [(a (dyn Allocator)) (local-port i64) (spec TunnelSpec)]
-  (-> (slice u8))
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         host (.remote-host spec)
         (mut ipv6) false
@@ -166,8 +166,8 @@
 ;;; leaving a connection that forwards nothing), `ServerAliveInterval`/
 ;;; `ServerAliveCountMax=3`, the `-L` forward, and the destination.
 (defn tunnel-args [(a (dyn Allocator)) (local-port i64) (spec TunnelSpec)]
-  (-> (slice (slice u8)))
-  (let [(mut args) (ArrayList::new [(slice u8)] a)]
+  (-> (slice String))
+  (let [(mut args) (ArrayList::new [String] a)]
     (ssh-common-args a (mut args) (.options spec))
     (push! (mut args) "-N")
     (push! (mut args) "-T")
@@ -295,12 +295,12 @@
   (free! (mut (.last-error tunnel)))
   (free! (mut (.stderr-tail tunnel))))
 
-(defn set-last-error! [(tunnel (mut Tunnel)) (message (slice u8))] (-> i64)
+(defn set-last-error! [(tunnel (mut Tunnel)) (message String)] (-> i64)
   (set! (.len (.last-error tunnel)) 0)
   (extend! (mut (.last-error tunnel)) (data message) (len message)))
 
 ;; Record a failed attempt: tear down, count it, schedule the next retry.
-(defn fail! [(tunnel (mut Tunnel)) (message (slice u8))] (-> TunnelStatus)
+(defn fail! [(tunnel (mut Tunnel)) (message String)] (-> TunnelStatus)
   (tunnel-close! (mut tunnel))
   (set! (.failures tunnel) (+ (.failures tunnel) 1))
   (set-last-error! (mut tunnel) message)
@@ -312,10 +312,10 @@
   (TunnelFailed (slice (.last-error tunnel))))
 
 ;; "ssh tunnel to HOST REASON: what ssh said".
-(defn failure-text [(tunnel (mut Tunnel)) (reason (slice u8))] (-> (slice u8))
+(defn failure-text [(tunnel (mut Tunnel)) (reason String)] (-> String)
   (drain-stderr! (mut tunnel))
   (let [a (.allocator tunnel)
-        detail (trim (slice (.stderr-tail tunnel)))
+        detail (trim (cast String (slice (.stderr-tail tunnel))))
         (mut out) (StrBuf::new a)]
     (push-str! (mut out) "ssh tunnel to ")
     (push-str! (mut out) (target-display a (.target (.spec tunnel))))
@@ -328,11 +328,11 @@
     (finish! (mut out))))
 
 ;; Fail with ssh's own explanation appended to `reason`.
-(defn fail-explained! [(tunnel (mut Tunnel)) (reason (slice u8))]
+(defn fail-explained! [(tunnel (mut Tunnel)) (reason String)]
   (-> TunnelStatus)
   (let [message (failure-text (mut tunnel) reason)
         status (fail! (mut tunnel) message)]
-    (alloc/free (.allocator tunnel) message)
+    (alloc/free (.allocator tunnel) (cast (slice u8) message))
     status))
 
 ;;; Start ssh and wait until the forwarded port accepts, ssh exits, or the
@@ -411,9 +411,9 @@
 
 ;;; The most recent failure message ("" after a success). Borrowed; valid until
 ;;; the next open.
-(defn tunnel-last-error [(tunnel Tunnel)] (-> (slice u8))
-  (slice (.last-error tunnel)))
+(defn tunnel-last-error [(tunnel Tunnel)] (-> String)
+  (cast String (slice (.last-error tunnel))))
 
 ;;; `http://127.0.0.1:PORT` for a ready tunnel's local port.
-(defn tunnel-base-url [(a (dyn Allocator)) (port i64)] (-> (slice u8))
+(defn tunnel-base-url [(a (dyn Allocator)) (port i64)] (-> String)
   (number-text a "http://127.0.0.1:" port))

@@ -16,11 +16,11 @@
 ;;; engine's state changes, and while anything is queued or running the page
 ;;; re-reads itself every two seconds.
 
-(defstruct Row [(id (slice u8)) (date (slice u8)) (requested bool) (request-id (slice u8))
-                (status (slice u8)) (title (slice u8)) (link (slice u8)) (live bool)])
+(defstruct Row [(id String) (date String) (requested bool) (request-id String)
+                (status String) (title String) (link String) (live bool)])
 
 ;;; What a run is doing, in the reader's words, by the step it is on.
-(defn stage [(step (slice u8))] (-> (slice u8))
+(defn stage [(step String)] (-> String)
   (cond (= step "seed") "starting"
         (= step "nominate") "choosing two papers"
         (= step "pick") "the judge is picking one"
@@ -33,15 +33,15 @@
         (= step "notify") "published"
         :else step))
 
-(defn json-at [(a (dyn Allocator)) (path (slice u8))] (-> JVal)
+(defn json-at [(a (dyn Allocator)) (path String)] (-> JVal)
   (match (read-text a path)
     (Ok [found]
         (match found
-          (Some [text] (match (jv-parse a text) (Some [v] v) (None [] (JNull))))
+          (Some [text] (match (jv-parse a (cast String text)) (Some [v] v) (None [] (JNull))))
           (None [] (JNull))))
     (Err [_] (JNull))))
 
-(defn article-link [(a (dyn Allocator)) (env Env) (id (slice u8))] (-> (slice u8))
+(defn article-link [(a (dyn Allocator)) (env Env) (id String)] (-> String)
   (if (> (len (.public-url env)) 0)
       (join a [(.public-url env) "/" (url-path a id) "/index.html"])
       (join a [(url-path a id) "/index.html"])))
@@ -86,7 +86,7 @@
         0))
     0))
 
-(defn free-model-line [(a (dyn Allocator)) (env Env)] (-> (slice u8))
+(defn free-model-line [(a (dyn Allocator)) (env Env)] (-> String)
   (if (= (len (.registry env)) 0)
       ""
       (let [registry (json-at a (.registry env))
@@ -96,13 +96,13 @@
                  (if (> (len model) 0) (escape a name) "none; runs start on the paid model")
                  " · <a href=\"models.html\">all free models</a></p>"]))))
 
-(defn request-form [(a (dyn Allocator)) (env Env)] (-> (slice u8))
+(defn request-form [(a (dyn Allocator)) (env Env)] (-> String)
   (if (= (len (.request-url env)) 0)
       ""
       (join a ["<p><button id=\"request\" type=\"button\" data-url=\"" (escape a (.request-url env))
                "\">Another paper today</button><span id=\"request-status\" role=\"status\"></span></p>"])))
 
-(defn row-html [(a (dyn Allocator)) (row Row)] (-> (slice u8))
+(defn row-html [(a (dyn Allocator)) (row Row)] (-> String)
   (join a ["<tr" (if (> (len (.request-id row)) 0) (join a [" data-request=\"" (escape a (.request-id row)) "\""]) "") ">"
            "<td>" (escape a (.date row)) (if (.requested row) " <small>requested</small>" "") "</td>"
            "<td>" (escape a (.status row)) "</td>"
@@ -133,7 +133,7 @@
                 (set! i (+ (load i) 1)))))
     (load out)))
 
-(defn page [(a (dyn Allocator)) (env Env) (library Library)] (-> (slice u8))
+(defn page [(a (dyn Allocator)) (env Env) (library Library)] (-> String)
   (let [(mut rows) (ArrayList::new [Row] a)
         (mut live) false
         (mut body) (StrBuf::new a)]
@@ -162,7 +162,7 @@
 ;;; Rewrite PAPERS_OUTPUT/index.html, atomically and readable by the web server.
 (defn write-page [(a (dyn Allocator)) (env Env)] (-> (Result i64 (slice u8)))
   (try (let [lacking (missing a ["PAPERS_DATA" (.data env) "PAPERS_OUTPUT" (.output env) "FLOW_STATE" (.state env)])]
-         (when (> (len lacking) 0) (try! (Err [i64 (slice u8)] (join a ["library: " lacking]))))
+         (when (> (len lacking) 0) (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["library: " lacking])))))
          (write-text a (path-join a (.output env) "index.html") (page a env (try! (read-library a env))) 420))))
 
 ;; Refreshes the table in place from this same page while any paper is queued

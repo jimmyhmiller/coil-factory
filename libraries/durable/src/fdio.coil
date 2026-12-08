@@ -17,7 +17,7 @@
 ;;; A NUL-terminated copy of `path` owned by `a`; release it with `path-cstr-free`.
 ;;; An empty path or one containing a NUL byte is rejected: libc would otherwise
 ;;; silently operate on a truncated name.
-(defn path-cstr [(a (dyn Allocator)) (path (slice u8))]
+(defn path-cstr [(a (dyn Allocator)) (path String)]
   (-> (Result (ptr i8) DurableError))
   (try
     (ensure! (> (len path) 0) (Err (Invalid "empty path")))
@@ -32,7 +32,7 @@
       (ensure! (!= (cast i64 cp) 0) (Err (OutOfMemory)))
       (Ok cp))))
 
-(defn path-cstr-free [(a (dyn Allocator)) (path (slice u8)) (cp (ptr i8))]
+(defn path-cstr-free [(a (dyn Allocator)) (path String) (cp (ptr i8))]
   (-> i64)
   (free-bytes a (slice::new [u8] (cast (ptr u8) cp) (+ (len path) 1)) 1))
 
@@ -42,7 +42,7 @@
 ;;; open(2) `path` relative to the working directory, retrying EINTR. Returns the
 ;;; descriptor or the errno as an `Os "open"` error.
 (defn open-path [(a (dyn Allocator))
-                 (path (slice u8))
+                 (path String)
                  (flags i64)
                  (mode i64)] (-> (Result i32 DurableError))
   (try (let [cp (try! (path-cstr a path))
@@ -83,7 +83,7 @@
             (Ok [ignored] (Ok v)))))))
 
 ;;; write(2) every byte of `bytes`, looping on partial writes and EINTR.
-(defn write-all-fd [(fd i32) (bytes (slice u8))] (-> (Result i64 DurableError))
+(defn write-all-fd [(fd i32) (bytes String)] (-> (Result i64 DurableError))
   (try (let [n (len bytes)
              (mut done) 0]
          (loop (if (>= (load done) n)
@@ -215,7 +215,7 @@
 
 ;;; The directory part of `path`: everything before the final `/`, `/` for a file in
 ;;; the root, and `.` for a bare name. Borrows `path`.
-(defn parent-dir [(path (slice u8))] (-> (slice u8))
+(defn parent-dir [(path String)] (-> String)
   (let [(mut i) (- (len path) 1)]
     ;; ignore trailing slashes
     (loop (if (and (> (load i) 0) (= (cast i64 (get path (load i))) 47))
@@ -226,19 +226,19 @@
               (set! i (- (load i) 1))))
     (cond (< (load i) 0) "."
           (= (load i) 0) "/"
-          :else (subslice [u8] path 0 (load i)))))
+          :else (cast String (subslice [u8] (cast (slice u8) path) 0 (load i))))))
 
 ;;; The final component of `path` (after the last `/`). Borrows `path`.
-(defn base-name [(path (slice u8))] (-> (slice u8))
+(defn base-name [(path String)] (-> String)
   (let [(mut i) (- (len path) 1)]
     (loop (if (or (< (load i) 0) (= (cast i64 (get path (load i))) 47))
               (break)
               (set! i (- (load i) 1))))
-    (subslice [u8] path (+ (load i) 1) (len path))))
+    (cast String (subslice [u8] (cast (slice u8) path) (+ (load i) 1) (len path)))))
 
 ;;; fsync(2) a directory so that entries created, renamed, or removed in it are
 ;;; durable.
-(defn fsync-dir [(a (dyn Allocator)) (dir (slice u8))]
+(defn fsync-dir [(a (dyn Allocator)) (dir String)]
   (-> (Result i64 DurableError))
   (try (let [fd
                (try! (open-path a
@@ -253,13 +253,13 @@
   0)
 
 ;; Copy the name out of a dirent returned by readdir.
-(defn dirent-name [(entry (ptr i8))] (-> (slice u8))
+(defn dirent-name [(entry (ptr i8))] (-> String)
   (from-cstr (cast (ptr i8) (index (cast (ptr u8) entry) fs/DIRENT-NAME-OFFSET))))
 
-(defn copy-bytes [(a (dyn Allocator)) (bytes (slice u8))]
+(defn copy-bytes [(a (dyn Allocator)) (bytes String)]
   (-> (Result (slice u8) DurableError))
   (if (= (len bytes) 0)
-      (Ok "")
+      (Ok (cast (slice u8) ""))
       (match (alloc-bytes a (len bytes) 1)
         (None [] (Err (OutOfMemory)))
         (Some [m]
@@ -302,7 +302,7 @@
                                  (set! failure (Some e))
                                  (break)))
                           (Ok [copy]
-                              (push! [(slice u8)] (mut names) copy)))))))))
+                              (push! (mut names) copy)))))))))
     (match (load failure)
       (Some [e]
             (do

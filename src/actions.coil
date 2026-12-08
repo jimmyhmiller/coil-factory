@@ -23,27 +23,27 @@
 (const LOG-LIMIT 1048576)
 
 ;;; Content tokens detect manual edits even when their numeric revision is unchanged.
-(defn read-file [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+(defn read-file [(a (dyn Allocator)) (path String)] (-> String)
   (match (disk/read-file-if-exists a path)
-    (Ok [v] (match v (Some [s] s) (_ "")))
+    (Ok [v] (match v (Some [s] (cast String s)) (_ "")))
     (_ "")))
 
-(defn document [(a (dyn Allocator)) (path (slice u8))] (-> JVal)
+(defn document [(a (dyn Allocator)) (path String)] (-> JVal)
   (match (jv-parse a (read-file a path)) (Some [v] v) (_ (JNull))))
 
-(defn save! [(a (dyn Allocator)) (path (slice u8)) (v JVal)] (-> bool)
+(defn save! [(a (dyn Allocator)) (path String) (v JVal)] (-> bool)
   (match (disk/write-file-atomic! a path (jv-encode a v) 384)
     (Ok [_] true)
     (_ false)))
 
 ;;; Reversible, collision-free encoding, with bounded filesystem component sizes.
-(defn runtime [(a (dyn Allocator)) (home (slice u8)) (project (slice u8))]
-  (-> (slice u8))
+(defn runtime [(a (dyn Allocator)) (home String) (project String)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut count) 0]
     (push-str! (mut out) home)
     (push-str! (mut out) "/actions/")
-    (for b (iter project)
+    (for b (iter (cast (slice u8) project))
       (when (= (load count) 60)
         (push-str! (mut out) "/")
         (set! count 0))
@@ -53,15 +53,15 @@
     (push-str! (mut out) "/state")
     (finish! (mut out))))
 
-(defn config-path [(a (dyn Allocator)) (project (slice u8))] (-> (slice u8))
+(defn config-path [(a (dyn Allocator)) (project String)] (-> String)
   (cat a [project "/.factory/actions.json"]))
 
-(defn plain? [(s (slice u8)) (limit i64)] (-> bool)
+(defn plain? [(s String) (limit i64)] (-> bool)
   (let [(mut valid) (and (> (len (trim s)) 0) (<= (len s) limit))]
-    (for b (iter s) (when (or (< b 32) (= b 127)) (set! valid false)))
+    (for b (iter (cast (slice u8) s)) (when (or (< b 32) (= b 127)) (set! valid false)))
     (load valid)))
 
-(defn env-key? [(s (slice u8))] (-> bool)
+(defn env-key? [(s String)] (-> bool)
   (let [(mut valid) (and (> (len s) 0) (<= (len s) 128))]
     (for i (range 0 (len s))
       (let [b (get s i)]
@@ -72,9 +72,9 @@
           (set! valid false))))
     (load valid)))
 
-(defn no-nul? [(s (slice u8))] (-> bool)
+(defn no-nul? [(s String)] (-> bool)
   (let [(mut valid) true]
-    (for b (iter s) (when (= b 0) (set! valid false)))
+    (for b (iter (cast (slice u8) s)) (when (= b 0) (set! valid false)))
     (load valid)))
 
 (defn action-valid? [(v JVal)] (-> bool)
@@ -113,7 +113,7 @@
       (_ (return-from :valid false)))
     true))
 
-(defn config [(a (dyn Allocator)) (project (slice u8))]
+(defn config [(a (dyn Allocator)) (project String)]
   (-> (Result JVal (slice u8)))
   (block
     :config
@@ -121,15 +121,15 @@
             raw
               (match (disk/read-file-if-exists a (config-path a project))
                 (Ok [v]
-                    (match v (None [] (do (set! missing true) "")) (Some [s] s)))
-                (_ (return-from :config (Err "Cannot read project actions."))))
+                    (match v (None [] (do (set! missing true) "")) (Some [s] (cast String s))))
+                (_ (return-from :config (Err (cast (slice u8) "Cannot read project actions.")))))
             v
               (if (load missing)
                   (jv-object a)
                   (match (jv-parse a raw)
                     (Some [doc] doc)
                     (_ (return-from
-                         :config (Err "Invalid actions.json; file preserved.")))))]
+                         :config (Err (cast (slice u8) "Invalid actions.json; file preserved."))))))]
         (when (load missing)
           (jv-put! v "version" (JInt 1))
           (jv-put! v "revision" (JInt 0))
@@ -142,17 +142,17 @@
                   (not (match (jv-get v "actions") (JArr [_] true) (_ false)))
                   (> (jv-count (jv-get v "actions")) 64))
           (return-from
-            :config (Err "Invalid project actions schema; file preserved.")))
+            :config (Err (cast (slice u8) "Invalid project actions schema; file preserved."))))
         (let [actions (jv-get v "actions")]
           (for i (range 0 (jv-count actions))
             (when (not (action-valid? (jv-nth actions i)))
               (return-from
-                :config (Err "Invalid action definition; file preserved.")))
+                :config (Err (cast (slice u8) "Invalid action definition; file preserved."))))
             (for j (range 0 i)
               (when (= (text (jv-nth actions i) "id")
                        (text (jv-nth actions j) "id"))
                 (return-from
-                  :config (Err "Duplicate action id; file preserved."))))))
+                  :config (Err (cast (slice u8) "Duplicate action id; file preserved.")))))))
         ;; A full canonical document is an exact content identity, with no hash collisions.
         (jv-put! v "token" (JStr (jv-encode a v)))
         (Ok v))))
@@ -164,14 +164,14 @@
     (or (= s "starting") (= s "running") (= s "stopping"))))
 
 (defn run-path [(a (dyn Allocator))
-                (root (slice u8))
-                (id (slice u8))
-                (suffix (slice u8))]
-  (-> (slice u8))
+                (root String)
+                (id String)
+                (suffix String)]
+  (-> String)
   (cat a [root "/" id suffix]))
 
 ;;; Kernel-owned lifetime locks establish ownership without trusting persisted PIDs.
-(defn owned? [(a (dyn Allocator)) (root (slice u8)) (id (slice u8))] (-> bool)
+(defn owned? [(a (dyn Allocator)) (root String) (id String)] (-> bool)
   (match (lock/lock-open! a (run-path a root id ".owner"))
     (Err [_] false)
     (Ok [opened]
@@ -183,7 +183,7 @@
           (lock/lock-close! (mut gate))
           held))))
 
-(defn status [(a (dyn Allocator)) (root (slice u8)) (id (slice u8))] (-> JVal)
+(defn status [(a (dyn Allocator)) (root String) (id String)] (-> JVal)
   (if (not (key? id))
       (JNull)
       (let [v (document a (run-path a root id ".json"))]
@@ -198,7 +198,7 @@
 ;;; Finish a run whose supervisor vanished: stop what is left of its process
 ;;; group (TERM, then KILL) and record it as stopped. A live group id cannot
 ;;; have been reused, since ids are not recycled while a group has members.
-(defn reap-lost! [(a (dyn Allocator)) (root (slice u8)) (run JVal)] (-> JVal)
+(defn reap-lost! [(a (dyn Allocator)) (root String) (run JVal)] (-> JVal)
   (when (= (text run "state") "interrupted")
     (let [group (jv-int (jv-get run "process_group"))]
       (when (proc/group-alive? group)
@@ -213,16 +213,16 @@
     (save! a (run-path a root (text run "run_id") ".json") run))
   run)
 
-(defn latest [(a (dyn Allocator)) (root (slice u8)) (action (slice u8))]
+(defn latest [(a (dyn Allocator)) (root String) (action String)]
   (-> JVal)
   (status a
           root
           (text (document a (cat a [root "/latest-" action ".json"])) "run_id")))
 
-(defn list-actions [(a (dyn Allocator)) (home (slice u8)) (project (slice u8))]
+(defn list-actions [(a (dyn Allocator)) (home String) (project String)]
   (-> JVal)
   (match (config a project)
-    (Err [why] (let [v (jv-object a)] (jv-put! v "error" (JStr why)) v))
+    (Err [why] (let [v (jv-object a)] (jv-put! v "error" (JStr (cast String why))) v))
     (Ok [v]
         (let [actions (jv-get v "actions")
               root (runtime a home project)
@@ -245,25 +245,25 @@
               (jv-put! action "run" (latest a root (text action "id")))))
           v))))
 
-(defn acquire [(a (dyn Allocator)) (path (slice u8))]
+(defn acquire [(a (dyn Allocator)) (path String)]
   (-> (Result lock/FileLock (slice u8)))
   (match (lock/lock-open! a path)
-    (Err [_] (Err "Cannot open actions lock."))
+    (Err [_] (Err (cast (slice u8) "Cannot open actions lock.")))
     (Ok [opened]
         (let [(mut gate) opened]
           (match (lock/lock-wait! (mut gate))
             (Ok [_] (Ok (load gate)))
-            (_ (do (lock/lock-close! (mut gate)) (Err "Cannot lock actions."))))))))
+            (_ (do (lock/lock-close! (mut gate)) (Err (cast (slice u8) "Cannot lock actions.")))))))))
 
-(defn shell-quote [(a (dyn Allocator)) (s (slice u8))] (-> (slice u8))
+(defn shell-quote [(a (dyn Allocator)) (s String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "'")
-    (for b (iter s)
+    (for b (iter (cast (slice u8) s))
       (if (= b 39) (push-str! (mut out) "'\\''") (push! (mut out) b)))
     (push-str! (mut out) "'")
     (finish! (mut out))))
 
-(defn command [(a (dyn Allocator)) (action JVal)] (-> (slice u8))
+(defn command [(a (dyn Allocator)) (action JVal)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (match (jv-get action "env")
       (JObj [env]
@@ -278,26 +278,26 @@
     (push-str! (mut out) (text action "command"))
     (finish! (mut out))))
 
-(defn cwd [(a (dyn Allocator)) (project (slice u8)) (action JVal)]
+(defn cwd [(a (dyn Allocator)) (project String) (action JVal)]
   (-> (Result (slice u8) (slice u8)))
   (match (ws/workspace-open a project)
     (Err [why] (Err why))
     (Ok [workspace]
         (let [relative (text action "cwd")]
           (if (and (> (len relative) 0) (= (get relative 0) 47))
-              (Err "Action cwd must be relative to the project.")
+              (Err (cast (slice u8) "Action cwd must be relative to the project."))
               (match (ws/resolve a workspace (if (= relative "") "." relative))
                 (Err [why] (Err why))
                 (Ok [resolved]
                     (match (ws/workspace-open a (.absolute resolved))
                       (Err [why] (Err why))
-                      (Ok [dir] (Ok (ws/workspace-root dir)))))))))))
+                      (Ok [dir] (Ok (cast (slice u8) (ws/workspace-root dir))))))))))))
 
 (defn operate-locked [(a (dyn Allocator))
-                      (home (slice u8))
-                      (project (slice u8))
-                      (root (slice u8))
-                      (isolation (slice u8))
+                      (home String)
+                      (project String)
+                      (root String)
+                      (isolation String)
                       (kind i64)
                       (args JVal)]
   (-> (Result JVal (slice u8)))
@@ -314,17 +314,17 @@
                             (_ false)))))
         (return-from
           :op
-            (Err "Log cursor must be nonnegative; limit must be 1–65536 bytes.")))
+            (Err (cast (slice u8) "Log cursor must be nonnegative; limit must be 1–65536 bytes."))))
       (let [id (text args "run_id")
             run (status a root id)]
         (when (jv-null? run)
-          (return-from :op (Err "Unknown project action run.")))
+          (return-from :op (Err (cast (slice u8) "Unknown project action run."))))
         (when (= kind 7)
           (when (= (text run "state") "interrupted")
             (return-from :op (Ok (reap-lost! a root run))))
           (when (active? run)
             (when (not (save! a (run-path a root id ".stop") (jv-object a)))
-              (return-from :op (Err "Cannot request stop.")))
+              (return-from :op (Err (cast (slice u8) "Cannot request stop."))))
             (jv-put! run "state" (JStr "stopping"))))
         (when (= kind 6)
           (let [log (document a (run-path a root id ".log.json"))
@@ -344,7 +344,7 @@
                   (if (and (> requested 0) (<= requested 65536))
                       requested
                       65536)
-                remaining (subslice output (- start base) (len output))
+                remaining (String::sub output (- start base) (len output))
                 prefix (output-text/utf8-prefix remaining limit)
                 end
                   (+ start
@@ -353,7 +353,7 @@
                          (len prefix)))]
             (jv-put! run
                      "output"
-                     (JStr (subslice output (- start base) (- end base))))
+                     (JStr (String::sub output (- start base) (- end base))))
             (jv-put! run "next_cursor" (JInt end))
             (jv-put! run "total_bytes" (JInt total))
             (jv-put! run
@@ -374,21 +374,21 @@
       (when (not (= (text args "expected_revision") (text doc "token")))
         (return-from
           :op
-            (Err "Project actions changed. List actions again before writing or starting.")))
-      (when (not (key? id)) (return-from :op (Err "Invalid action id.")))
+            (Err (cast (slice u8) "Project actions changed. List actions again before writing or starting."))))
+      (when (not (key? id)) (return-from :op (Err (cast (slice u8) "Invalid action id."))))
       (for i (range 0 (jv-count actions))
         (when (= id (text (jv-nth actions i) "id"))
           (set! chosen (jv-nth actions i))))
       (when (or (= kind 2) (= kind 3))
         (when (and (= kind 3) (active? (latest a root id)))
-          (return-from :op (Err "Stop the active action before removing it.")))
+          (return-from :op (Err (cast (slice u8) "Stop the active action before removing it."))))
         (let [out (jv-array a)
               replacement (jv-get args "action")
               (mut replaced) false]
           (when (and (= kind 2) (not (action-valid? replacement)))
             (return-from
               :op
-                (Err "Invalid action. Supply id, label, command and optional relative cwd, env, description.")))
+                (Err (cast (slice u8) "Invalid action. Supply id, label, command and optional relative cwd, env, description."))))
           (when (= kind 2)
             (match (cwd a project replacement)
               (Err [why] (return-from :op (Err why)))
@@ -403,7 +403,7 @@
           (when (and (= kind 2) (not (load replaced)))
             (jv-push! out replacement))
           (when (> (jv-count out) 64)
-            (return-from :op (Err "At most 64 project actions.")))
+            (return-from :op (Err (cast (slice u8) "At most 64 project actions."))))
           (let [saved (jv-object a)]
             (jv-put! saved "version" (JInt 1))
             (jv-put! saved
@@ -412,10 +412,10 @@
             (jv-put! saved "actions" out)
             (when (or (> (len (jv-encode a saved)) 1048576)
                       (not (save! a (config-path a project) saved)))
-              (return-from :op (Err "Cannot save project actions."))))
+              (return-from :op (Err (cast (slice u8) "Cannot save project actions.")))))
           (return-from :op (config a project))))
       (when (jv-null? (load chosen))
-        (return-from :op (Err "Unknown project action.")))
+        (return-from :op (Err (cast (slice u8) "Unknown project action."))))
       (let [previous (latest a root id)]
         (when (active? previous) (return-from :op (Ok previous)))
         (reap-lost! a root previous))
@@ -426,39 +426,39 @@
             run-id
               (match (ids/random-hex a 12)
                 (Ok [v] v)
-                (_ (return-from :op (Err "Cannot create run id."))))
+                (_ (return-from :op (Err (cast (slice u8) "Cannot create run id.")))))
             run (jv-object a)]
-        (jv-put! run "run_id" (JStr run-id))
+        (jv-put! run "run_id" (JStr (cast String run-id)))
         (jv-put! run "action_id" (JStr id))
         (jv-put! run "action" (load chosen))
-        (jv-put! run "cwd" (JStr directory))
+        (jv-put! run "cwd" (JStr (cast String directory)))
         (jv-put! run "isolation" (JStr isolation))
         (jv-put! run "project" (JStr project))
         (jv-put! run "started" (JInt (wall-ms)))
         (jv-put! run "state" (JStr "starting"))
-        (when (not (save! a (run-path a root run-id ".json") run))
-          (return-from :op (Err "Cannot save action run.")))
+        (when (not (save! a (run-path a root (cast String run-id) ".json") run))
+          (return-from :op (Err (cast (slice u8) "Cannot save action run."))))
         (let [pointer (jv-object a)]
-          (jv-put! pointer "run_id" (JStr run-id))
+          (jv-put! pointer "run_id" (JStr (cast String run-id)))
           (when (not (save! a (cat a [root "/latest-" id ".json"]) pointer))
-            (return-from :op (Err "Cannot save latest action run."))))
+            (return-from :op (Err (cast (slice u8) "Cannot save latest action run.")))))
         ;; Reap the short-lived launcher; its child is reparented before running.
         ;; This keeps harness cancellation's descendant cleanup away from applications.
         (when (not (.ok (proc/capture-limited a
                                               (proc/self-executable a)
-                                              ["_action" home project run-id]
+                                              ["_action" home project (cast String run-id)]
                                               ""
                                               5000
                                               8192)))
           (jv-put! run "state" (JStr "failed"))
           (jv-put! run "error" (JStr "Could not spawn action supervisor."))
-          (save! a (run-path a root run-id ".json") run))
+          (save! a (run-path a root (cast String run-id) ".json") run))
         (Ok run)))))
 
 (defn operate [(a (dyn Allocator))
-               (home (slice u8))
-               (project-path (slice u8))
-               (isolation (slice u8))
+               (home String)
+               (project-path String)
+               (isolation String)
                (kind i64)
                (args JVal)]
   (-> (Result JVal (slice u8)))
@@ -500,8 +500,8 @@
 
 ;;; One detached worker per active action. Its lock remains held throughout cleanup.
 (defstruct ActionSink
-  [(root (slice u8))
-   (id (slice u8))
+  [(root String)
+   (id String)
    (output StrBuf)
    (total i64)
    (dirty bool)
@@ -509,7 +509,7 @@
    (dropped i64)
    (run JVal)])
 
-(defn append-output! [(sink (ptr ActionSink)) (raw (slice u8))] (-> i64)
+(defn append-output! [(sink (ptr ActionSink)) (raw String)] (-> i64)
   (let [line (output-text/sanitize-utf8 (malloc-allocator) raw)]
     (push-str! (field sink output) line)
     (push-str! (field sink output) "\n")
@@ -519,22 +519,22 @@
             tail (copy-bytes (malloc-allocator) (utf8-tail old LOG-LIMIT))]
         (clear! (field (field sink output) bytes))
         (push-str! (field sink output) tail)
-        (free-bytes (malloc-allocator) tail 1)))
+        (free-bytes (malloc-allocator) (cast (slice u8) tail) 1)))
     (set! (.dirty sink) true)
     (when (not (= (data line) (data raw)))
-      (free-bytes (malloc-allocator) line 1))
+      (free-bytes (malloc-allocator) (cast (slice u8) line) 1))
     0))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
 
-(defn first-line [(s (slice u8))] (-> (slice u8))
+(defn first-line [(s (slice u8))] (-> String)
   (let [(mut end) (len s)]
     (for i (range 0 (len s))
       (when (and (= (load end) (len s)) (= (get s i) 10)) (set! end i)))
-    (subslice s 0 (load end))))
+    (cast String (subslice s 0 (load end)))))
 
 (defn flush! [(sink (ptr ActionSink))] (-> i64)
   (let [(mut arena) (zeroed scratch/ScratchArena)]
@@ -555,7 +555,7 @@
   0)
 
 (impl stream/LineSink ActionSink
-  (on-line [(self (ptr ActionSink)) (line (slice u8))] (-> bool)
+  (on-line [(self (ptr ActionSink)) (line String)] (-> bool)
     (append-output! self line)
     true)
   (on-tick [(self (ptr ActionSink))] (-> bool)
@@ -595,9 +595,9 @@
         (not stop)))))
 
 (defn worker-main [(a (dyn Allocator))
-                   (home (slice u8))
-                   (project (slice u8))
-                   (id (slice u8))]
+                   (home String)
+                   (project String)
+                   (id String)]
   (-> i64)
   (block :worker
     (when (not (key? id)) (return-from :worker 1))
@@ -644,7 +644,7 @@
                                                  (text run "isolation"))
                         (toolkit/PolicyBad [why]
                                            (Err [stream/StreamEnd (slice u8)]
-                                                why))
+                                                (cast (slice u8) why)))
                         (toolkit/PolicyOk [policy]
                                           (let [argv
                                                   (sandbox/sandbox-argv a
@@ -677,7 +677,7 @@
           (match result
             (Err [why]
                  (jv-put! run "state" (JStr "failed"))
-                 (jv-put! run "error" (JStr why)))
+                 (jv-put! run "error" (JStr (cast String why))))
             (Ok [ended]
                 (set! (.dropped sink) (.dropped-lines ended))
                 (when (> (len (.errors ended)) 0)
@@ -696,7 +696,7 @@
       0)))
 
 (defstruct ActionTool
-  [(home (slice u8)) (project (slice u8)) (isolation (slice u8)) (kind i64)])
+  [(home String) (project String) (isolation String) (kind i64)])
 
 (impl Tool ActionTool
   (tool-spec [(self (ptr ActionTool))] (-> ToolSpec)
@@ -722,7 +722,7 @@
       :parameters (get SCHEMAS (- (.kind self) 1))
       :self-checked false))
   (tool-summary [(self (ptr ActionTool)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     (cat a
          ["project action "
           (call-string call "action_id")
@@ -739,13 +739,13 @@
                     (.kind self)
                     (.arguments call))
       (Ok [v] (ToolOk (jv-encode a v)))
-      (Err [why] (ToolFailed why)))))
+      (Err [why] (ToolFailed (cast String why))))))
 
 (defn register! [(a (dyn Allocator))
                  (registry (ptr ToolRegistry))
-                 (home (slice u8))
-                 (project (slice u8))
-                 (isolation (slice u8))] (-> i64)
+                 (home String)
+                 (project String)
+                 (isolation String)] (-> i64)
   (when (> (len project) 0)
     (for kind (range 1 8)
       (registry-add! registry
@@ -769,13 +769,13 @@
 
 ;;; Shared request envelope for asynchronous UI and authenticated site API.
 (defn dispatch [(a (dyn Allocator))
-                (home (slice u8))
-                (project (slice u8))
-                (isolation (slice u8))
+                (home String)
+                (project String)
+                (isolation String)
                 (request JVal)] (-> (Result JVal (slice u8)))
   (let [kind (jv-int (jv-get request "kind"))]
     (if (or (< kind 1) (> kind 7))
-        (Err "Unknown project action operation.")
+        (Err (cast (slice u8) "Unknown project action operation."))
         (match (operate a home project isolation kind (jv-get request "args"))
           (Err [why] (Err why))
           (Ok [v]
@@ -801,14 +801,14 @@
                       (_ 0))))
                 (Ok v)))))))
 
-(defn shell-enabled? [(a (dyn Allocator)) (groups (slice u8))] (-> bool)
+(defn shell-enabled? [(a (dyn Allocator)) (groups String)] (-> bool)
   (let [(mut enabled) false]
     (for group (iter (split a groups ","))
       (when (= (trim group) "shell") (set! enabled true)))
     (load enabled)))
 
 ;;; Advance a byte offset to the next UTF-8 boundary (the buffer is sanitized).
-(defn utf8-start [(s (slice u8)) (offset i64)] (-> i64)
+(defn utf8-start [(s String) (offset i64)] (-> i64)
   (let [(mut i) offset]
     (loop (if (and (< (load i) (len s))
                    (let [b (get s (load i))] (and (>= b 128) (<= b 191))))
@@ -816,8 +816,8 @@
               (break)))
     (load i)))
 
-(defn utf8-tail [(s (slice u8)) (limit i64)] (-> (slice u8))
-  (subslice s (utf8-start s (if (> (len s) limit) (- (len s) limit) 0)) (len s)))
+(defn utf8-tail [(s String) (limit i64)] (-> String)
+  (String::sub s (utf8-start s (if (> (len s) limit) (- (len s) limit) 0)) (len s)))
 
 (defn definition-changed? [(a (dyn Allocator)) (current JVal) (snapshot JVal)]
   (-> bool)
@@ -828,8 +828,8 @@
         (set! changed true)))
     (load changed)))
 
-(defn runtime-for [(a (dyn Allocator)) (home (slice u8)) (project (slice u8))]
-  (-> (slice u8))
+(defn runtime-for [(a (dyn Allocator)) (home String) (project String)]
+  (-> String)
   (runtime a
            home
-           (match (proc/real-path a project) (Some [root] root) (_ project))))
+           (match (proc/real-path a project) (Some [root] (cast String root)) (_ project))))

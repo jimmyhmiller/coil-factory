@@ -13,53 +13,53 @@
 ;;; so a controller's tests can stand in for the site.
 
 
-(defstruct StationView [(name (slice u8)) (status (slice u8))])
+(defstruct StationView [(name String) (status String)])
 
 ;;; A native run as `GET /v1/runs/{run}` reports it.
 (defstruct RunView
-  [(id (slice u8))
-   (status (slice u8))
+  [(id String)
+   (status String)
    (alive bool)
-   (current (slice u8))
-   (reason (slice u8))
+   (current String)
+   (reason String)
    (stations (ArrayList StationView))])
 
 (defsum Created
   (Created [(run RunView)])
   ;;; The site refused the request (a factory it cannot run, no model).
-  (Refused [(message (slice u8))])
+  (Refused [(message String)])
   ;;; No answer: the run may or may not exist; its tag finds it later.
-  (Unknown [(message (slice u8))]))
+  (Unknown [(message String)]))
 
 (deftrait Native [Self]
   (native-check [(self (ptr Self)) (a (dyn Allocator))]
     (-> (Result i64 (slice u8))))
   (native-create [(self (ptr Self)) (a (dyn Allocator)) (request JVal)]
     (-> Created))
-  (native-run [(self (ptr Self)) (a (dyn Allocator)) (id (slice u8))]
+  (native-run [(self (ptr Self)) (a (dyn Allocator)) (id String)]
     (-> (Result RunView (slice u8))))
-  (native-cancel [(self (ptr Self)) (a (dyn Allocator)) (id (slice u8))]
+  (native-cancel [(self (ptr Self)) (a (dyn Allocator)) (id String)]
     (-> (Result i64 (slice u8))))
   ;;; The run whose brief starts with `tag`, or "": `run.json` is the durable
   ;;; receipt of a creation even when its reply was lost.
-  (native-reconcile [(self (ptr Self)) (a (dyn Allocator)) (tag (slice u8))]
-    (-> (Result (slice u8) (slice u8))))
-  (native-home [(self (ptr Self))] (-> (slice u8))))
+  (native-reconcile [(self (ptr Self)) (a (dyn Allocator)) (tag String)]
+    (-> (Result String (slice u8))))
+  (native-home [(self (ptr Self))] (-> String)))
 
-(defn run-dir [(a (dyn Allocator)) (native (dyn Native)) (id (slice u8))]
-  (-> (slice u8))
+(defn run-dir [(a (dyn Allocator)) (native (dyn Native)) (id String)]
+  (-> String)
   (path-join a (path-join a (native-home native) "runs") id))
 
-(defn run-workspace [(a (dyn Allocator)) (native (dyn Native)) (id (slice u8))]
-  (-> (slice u8))
+(defn run-workspace [(a (dyn Allocator)) (native (dyn Native)) (id String)]
+  (-> String)
   (path-join a (run-dir a native id) "workspace"))
 
-(defn run-journal [(a (dyn Allocator)) (native (dyn Native)) (id (slice u8))]
-  (-> (slice u8))
+(defn run-journal [(a (dyn Allocator)) (native (dyn Native)) (id String)]
+  (-> String)
   (path-join a (run-dir a native id) "events.jsonl"))
 
-(defn text-of [(a (dyn Allocator)) (value JVal) (key (slice u8))]
-  (-> (slice u8))
+(defn text-of [(a (dyn Allocator)) (value JVal) (key String)]
+  (-> String)
   (copy-bytes a (jv-string-or (jv-get value key) "")))
 
 (defn run-view [(a (dyn Allocator)) (value JVal)] (-> RunView)
@@ -83,15 +83,15 @@
       :stations (load stations))))
 
 ;;; The site this controller owns, over its loopback API.
-(defstruct NativeSite [(home (slice u8)) (port i64)])
+(defstruct NativeSite [(home String) (port i64)])
 
 (defn hub [(a (dyn Allocator)) (site (ptr NativeSite))] (-> client/Hub)
   (client/Hub
     :base-url (join a ["http://127.0.0.1:" (int-text a (.port site))])
     :token (client/read-token a (.home site))))
 
-(defn reply-message [(a (dyn Allocator)) (what (slice u8)) (reply client/Reply)]
-  (-> (slice u8))
+(defn reply-message [(a (dyn Allocator)) (what String) (reply client/Reply)]
+  (-> String)
   (join a [what ": " (client/reply-error a reply)]))
 
 (impl Native NativeSite
@@ -100,7 +100,7 @@
     (let [reply (client/hub-get a (hub a self) "/v1/site")]
       (if (client/reply-ok? reply)
           (Ok 0)
-          (Err (reply-message a "the native site" reply)))))
+          (Err (cast (slice u8) (reply-message a "the native site" reply))))))
   (native-create [(self (ptr NativeSite)) (a (dyn Allocator)) (request JVal)]
     (-> Created)
     (let [reply (client/hub-post a (hub a self) "/v1/runs" request)]
@@ -113,13 +113,13 @@
                                 (Refused (reply-message a "POST /v1/runs" reply))
                               :else
                                 (Unknown (reply-message a "POST /v1/runs" reply)))))))
-  (native-run [(self (ptr NativeSite)) (a (dyn Allocator)) (id (slice u8))]
+  (native-run [(self (ptr NativeSite)) (a (dyn Allocator)) (id String)]
     (-> (Result RunView (slice u8)))
     (let [reply (client/hub-get a (hub a self) (join a ["/v1/runs/" id]))]
       (if (client/reply-ok? reply)
           (Ok (run-view a (client/reply-body reply)))
-          (Err (reply-message a (join a ["GET /v1/runs/" id]) reply)))))
-  (native-cancel [(self (ptr NativeSite)) (a (dyn Allocator)) (id (slice u8))]
+          (Err (cast (slice u8) (reply-message a (join a ["GET /v1/runs/" id]) reply))))))
+  (native-cancel [(self (ptr NativeSite)) (a (dyn Allocator)) (id String)]
     (-> (Result i64 (slice u8)))
     (let [reply
             (client/hub-post a
@@ -128,14 +128,14 @@
                              (jv-object a))]
       (if (client/reply-ok? reply)
           (Ok 0)
-          (Err (reply-message a (join a ["cancel " id]) reply)))))
+          (Err (cast (slice u8) (reply-message a (join a ["cancel " id]) reply))))))
   (native-reconcile [(self (ptr NativeSite))
                      (a (dyn Allocator))
-                     (tag (slice u8))] (-> (Result (slice u8) (slice u8)))
+                     (tag String)] (-> (Result String (slice u8)))
     (block
       :find
         (let [runs (path-join a (.home self) "runs")
-              (mut found) (ArrayList::new [(slice u8)] a)]
+              (mut found) (ArrayList::new [String] a)]
           (match (list-names a runs)
             (Err [why] (Err why))
             (Ok [names]
@@ -143,14 +143,14 @@
                   (for name (iter names)
                     (match (read-text a
                                       (path-join a
-                                                 (path-join a runs name)
+                                                 (path-join a runs (cast String name))
                                                  "run.json"))
                       (Err [why] (return-from :find (Err why)))
                       (Ok [maybe]
                           (match maybe
                             (None [] 0)
                             (Some [text]
-                                  (match (jv-parse a text)
+                                  (match (jv-parse a (cast String text))
                                     (None [] 0)
                                     (Some [spec]
                                           (do
@@ -164,10 +164,10 @@
                                               0)
                                             0))))))))
                   (cond (> (len found) 1)
-                          (Err (join a
+                          (Err (cast (slice u8) (join a
                                      ["more than one native run carries the tag "
-                                      tag]))
+                                      tag])))
                         (= (len found) 1) (Ok (get found 0))
                         :else (Ok ""))))))))
-  (native-home [(self (ptr NativeSite))] (-> (slice u8))
+  (native-home [(self (ptr NativeSite))] (-> String)
     (.home self)))

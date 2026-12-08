@@ -23,15 +23,15 @@
            (assert (not (glob-match? "src/*/main.js" "src/a/b/main.js")))
            (assert (glob-match? "**" "anything/at/all"))))
 
-(defn strings [(a (dyn Allocator)) (items (slice (slice u8)))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn strings [(a (dyn Allocator)) (items (slice String))] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for item (iter items) (push! (mut out) item))
     (load out)))
 
 (defn step-with [(a (dyn Allocator))
                  (outputs (ArrayList Output))
-                 (checks (ArrayList (ArrayList (slice u8))))
-                 (may-change (ArrayList (slice u8)))] (-> Step)
+                 (checks (ArrayList (ArrayList String)))
+                 (may-change (ArrayList String))] (-> Step)
   (Step
     :name "pick"
     :action (Agent "prompt.md" (strings a ["paid"]) "" 0)
@@ -50,7 +50,7 @@
            (sh! a repo "git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -q -m start")
            (let [base (sh! a repo "git rev-parse HEAD")
                  (mut outputs) (ArrayList::new [Output] a)
-                 (mut checks) (ArrayList::new [(ArrayList (slice u8))] a)]
+                 (mut checks) (ArrayList::new [(ArrayList String)] a)]
              (write! a schema "{\"type\":\"object\",\"required\":[\"choice\"],\"properties\":{\"choice\":{\"enum\":[1,2]}}}")
              (push! (mut outputs) (Output :file "PICK.json" :schema schema))
              (push! (mut outputs) (Output :file "PICK.md" :schema ""))
@@ -78,9 +78,9 @@
                  (assert (= (len problems) 1))
                  (assert (starts-with (get problems 0) "ARTICLE.md changed, but this step may change only: PICK.*"))))
              ;; A failing check reports its own output.
-             (let [(mut bad) (ArrayList::new [(ArrayList (slice u8))] a)]
+             (let [(mut bad) (ArrayList::new [(ArrayList String)] a)]
                (push! (mut bad) (strings a ["sh" "-c" "echo 'the nominee is missing'; exit 4"]))
-               (let [problems (step-problems a (step-with a (ArrayList::new [Output] a) (load bad) (ArrayList::new [(slice u8)] a)) repo base)]
+               (let [problems (step-problems a (step-with a (ArrayList::new [Output] a) (load bad) (ArrayList::new [String] a)) repo base)]
                  (assert (= (len problems) 1))
                  (assert (contains? (get problems 0) "failed (exit 4)"))
                  (assert (contains? (get problems 0) "the nominee is missing")))))))

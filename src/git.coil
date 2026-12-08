@@ -9,9 +9,9 @@
 ;;; touches the checkout it came from, and every accepted station is a commit
 ;;; you can read, cherry-pick, or throw away.
 
-(defstruct GitResult [(ok bool) (output (slice u8)) (message (slice u8))])
+(defstruct GitResult [(ok bool) (output String) (message String)])
 
-(defn git [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))] (-> GitResult)
+(defn git [(a (dyn Allocator)) (dir String) (args (slice String))] (-> GitResult)
   (let [result (capture a "git" args dir 300000)]
     (GitResult :ok (.ok result)
                :output (.output result)
@@ -21,25 +21,25 @@
                               (if (> (len text) 0) text "git failed"))))))
 
 ;;; The top of the repository containing `path`, or None if it is not in one.
-(defn git-toplevel [(a (dyn Allocator)) (path (slice u8))] (-> (Option (slice u8)))
+(defn git-toplevel [(a (dyn Allocator)) (path String)] (-> (Option (slice u8)))
   (let [result (git a path ["rev-parse" "--show-toplevel"])]
-    (if (.ok result) (Some (trim (.output result))) (None))))
+    (if (.ok result) (Some (cast (slice u8) (trim (.output result)))) (None))))
 
-(defn git-head [(a (dyn Allocator)) (repo (slice u8))] (-> (Option (slice u8)))
+(defn git-head [(a (dyn Allocator)) (repo String)] (-> (Option (slice u8)))
   (let [result (git a repo ["rev-parse" "HEAD"])]
-    (if (.ok result) (Some (trim (.output result))) (None))))
+    (if (.ok result) (Some (cast (slice u8) (trim (.output result)))) (None))))
 
-(defn git-short [(a (dyn Allocator)) (repo (slice u8)) (rev (slice u8))] (-> (slice u8))
+(defn git-short [(a (dyn Allocator)) (repo String) (rev String)] (-> String)
   (let [result (git a repo ["rev-parse" "--short" rev])]
     (if (.ok result) (trim (.output result)) rev)))
 
-(defn git-has-identity? [(a (dyn Allocator)) (dir (slice u8))] (-> bool)
+(defn git-has-identity? [(a (dyn Allocator)) (dir String)] (-> bool)
   (let [result (git a dir ["config" "user.email"])]
     (and (.ok result) (> (len (trim (.output result))) 0))))
 
 ;;; Commit with the user's identity when git has one, and a clearly labelled
 ;;; factory identity otherwise.
-(defn git-commit [(a (dyn Allocator)) (dir (slice u8)) (message (slice u8)) (allow-empty bool)] (-> GitResult)
+(defn git-commit [(a (dyn Allocator)) (dir String) (message String) (allow-empty bool)] (-> GitResult)
   (if (git-has-identity? a dir)
       (if allow-empty
           (git a dir ["commit" "-q" "--allow-empty" "-m" message])
@@ -51,7 +51,7 @@
                       "commit" "-q" "-m" message]))))
 
 ;;; A fresh repository with one empty commit, for runs that start from nothing.
-(defn git-init-scratch [(a (dyn Allocator)) (path (slice u8))] (-> GitResult)
+(defn git-init-scratch [(a (dyn Allocator)) (path String)] (-> GitResult)
   (let [init (git a path ["init" "-q" "-b" "main"])]
     (if (not (.ok init))
         init
@@ -59,19 +59,19 @@
 
 ;;; `git worktree add -b branch path base` in `repo`.
 (defn git-worktree-add [(a (dyn Allocator))
-                        (repo (slice u8))
-                        (worktree (slice u8))
-                        (branch (slice u8))
-                        (base (slice u8))] (-> GitResult)
+                        (repo String)
+                        (worktree String)
+                        (branch String)
+                        (base String)] (-> GitResult)
   (git a repo ["worktree" "add" "-q" "-b" branch worktree base]))
 
-(defn git-dirty? [(a (dyn Allocator)) (dir (slice u8))] (-> bool)
+(defn git-dirty? [(a (dyn Allocator)) (dir String)] (-> bool)
   (let [result (git a dir ["status" "--porcelain"])]
     (and (.ok result) (> (len (trim (.output result))) 0))))
 
 ;;; Stage everything and commit it, if anything changed. `ok` with an empty
 ;;; output means there was nothing to commit.
-(defn git-commit-all [(a (dyn Allocator)) (dir (slice u8)) (message (slice u8))] (-> GitResult)
+(defn git-commit-all [(a (dyn Allocator)) (dir String) (message String)] (-> GitResult)
   (if (not (git-dirty? a dir))
       (GitResult :ok true :output "" :message "")
       (let [add (git a dir ["add" "-A"])]
@@ -84,7 +84,7 @@
 
 ;;; Changes on this worktree since `base`, including uncommitted and untracked
 ;;; files, as `git diff --stat` text.
-(defn git-diff-stat [(a (dyn Allocator)) (dir (slice u8)) (base (slice u8))] (-> (slice u8))
+(defn git-diff-stat [(a (dyn Allocator)) (dir String) (base String)] (-> String)
   (let [committed (git a dir ["diff" "--stat" base])
         untracked (git a dir ["ls-files" "--others" "--exclude-standard"])
         (mut out) (StrBuf::new a)]
@@ -96,14 +96,14 @@
     (finish! (mut out))))
 
 ;;; The full diff since `base` (tracked files), for review.
-(defn git-diff [(a (dyn Allocator)) (dir (slice u8)) (base (slice u8))] (-> (slice u8))
+(defn git-diff [(a (dyn Allocator)) (dir String) (base String)] (-> String)
   (git-output (git a dir ["diff" base])))
 
 ;;; Names of files deleted since `base`.
 ;;; Everything in the working tree that differs from `base`, as one diff:
 ;;; tracked changes, then each untracked file as a new file. The index is
 ;;; left alone. Longer than `limit` bytes, it is cut there with a note.
-(defn git-work-diff [(a (dyn Allocator)) (dir (slice u8)) (base (slice u8)) (limit i64)] (-> (slice u8))
+(defn git-work-diff [(a (dyn Allocator)) (dir String) (base String) (limit i64)] (-> String)
   (let [(mut out) (StrBuf::new a)
         tracked (git a dir ["diff" base])
         untracked (git a dir ["ls-files" "--others" "--exclude-standard" "-z"])]
@@ -117,13 +117,13 @@
       (if (<= (len text) limit)
           text
           (let [(mut cut) (StrBuf::new a)]
-            (push-str! (mut cut) (subslice text 0 limit))
+            (push-str! (mut cut) (String::sub text 0 limit))
             (push-str! (mut cut) "\n… (the diff is longer than this; it was cut here)\n")
             (finish! (mut cut)))))))
 
-(defn git-deleted-files [(a (dyn Allocator)) (dir (slice u8)) (base (slice u8))] (-> (slice u8))
+(defn git-deleted-files [(a (dyn Allocator)) (dir String) (base String)] (-> String)
   (git-output (git a dir ["diff" "--name-only" "--diff-filter=D" base])))
 
 (defn git-ok? [(result GitResult)] (-> bool) (.ok result))
-(defn git-output [(result GitResult)] (-> (slice u8)) (.output result))
-(defn git-message [(result GitResult)] (-> (slice u8)) (.message result))
+(defn git-output [(result GitResult)] (-> String) (.output result))
+(defn git-message [(result GitResult)] (-> String) (.message result))

@@ -16,7 +16,7 @@
 ;;; The server's commands: `controller` (one heartbeat) and `build-base` (one
 ;;; base compiler, in its own systemd unit).
 
-(defn config-problem [(a (dyn Allocator)) (config ServerConfig)] (-> (slice u8))
+(defn config-problem [(a (dyn Allocator)) (config ServerConfig)] (-> String)
   (cond (= (len (.model config)) 0)
           "config.json names no model; there is no default"
         (= (len (.review-model config)) 0)
@@ -44,14 +44,14 @@
           "every *_seconds limit must be positive"
         :else ""))
 
-(defn read-server-config [(a (dyn Allocator)) (path (slice u8))]
+(defn read-server-config [(a (dyn Allocator)) (path String)]
   (-> (Result ServerConfig (slice u8)))
   (match (read-json-file [ServerConfig] a path)
     (Err [why] (Err why))
     (Ok [config]
         (let [problem (config-problem a config)]
           (if (> (len problem) 0)
-              (Err (join a [path ": " problem]))
+              (Err (cast (slice u8) (join a [path ": " problem])))
               (Ok config))))))
 
 (defn load-server-state [(a (dyn Allocator)) (config ServerConfig)]
@@ -63,11 +63,11 @@
           (match found
             (None [] (Ok (empty-server-state a)))
             (Some [text]
-                  (match (from-json [ServerState] a text)
+                  (match (from-json [ServerState] a (cast String text))
                     (Ok [state] (Ok state))
-                    (Err [e] (Err (decode-error a path e))))))))))
+                    (Err [e] (Err (cast (slice u8) (decode-error a path e)))))))))))
 
-(defn record-error [(a (dyn Allocator)) (dir (slice u8)) (why (slice u8))]
+(defn record-error [(a (dyn Allocator)) (dir String) (why String)]
   (-> i64)
   (write-text a
               (path-join a dir "last-error.json")
@@ -82,7 +82,7 @@
            why)
   1)
 
-(defn clear-error [(a (dyn Allocator)) (dir (slice u8))] (-> i64)
+(defn clear-error [(a (dyn Allocator)) (dir String)] (-> i64)
   (let [path (path-join a dir "last-error.json")]
     (when (file-exists? a path) (atomic/unlink-path a path) 0)
     0))
@@ -91,14 +91,14 @@
 ;;; heartbeat skips when another holds the lock; `--resume` waits for it, then
 ;;; clears a halt whose cause a person has fixed.
 (defn controller-main [(a (dyn Allocator))
-                       (config-path (slice u8))
+                       (config-path String)
                        (resume bool)] (-> i64)
   (match (read-server-config a config-path)
-    (Err [why] (do (println "coil-bugs: {s}" why) 78))
+    (Err [why] (do (println "coil-bugs: {s}" (cast String why)) 78))
     (Ok [config]
         (let [dir (.state-dir config)]
           (match (ensure-dir a dir 448)
-            (Err [why] (do (println "coil-bugs: {s}" why) 73))
+            (Err [why] (do (println "coil-bugs: {s}" (cast String why)) 73))
             (Ok [_]
                 (try (let [(mut held)
                              (try-or! (lock/lock-open! a
@@ -119,7 +119,7 @@
                        (if (not got)
                            0
                            (match (load-server-state a config)
-                             (Err [why] (record-error a dir why))
+                             (Err [why] (record-error a dir (cast String why)))
                              (Ok [state]
                                  (let [(mut site)
                                          (NativeSite
@@ -170,13 +170,13 @@
                                      (Err [why]
                                           (do
                                             (save (mut ctl))
-                                            (record-error a dir why))))))))))))))))
+                                            (record-error a dir (cast String why)))))))))))))))))
 
 ;;; One step of a build, its output's tail on stdout (the unit's journal).
 (defn build-step [(a (dyn Allocator))
-                  (dir (slice u8))
-                  (label (slice u8))
-                  (argv (slice (slice u8)))] (-> (Result i64 (slice u8)))
+                  (dir String)
+                  (label String)
+                  (argv (slice String))] (-> (Result i64 (slice u8)))
   (let [result (capture-limited a "env" argv dir 7200000 67108864)]
     (println "--- {s}\n{s}\n{s}"
              label
@@ -184,17 +184,17 @@
              (tail (.error result) 20000))
     (if (.ok result)
         (Ok 0)
-        (Err (join a [label " failed (exit " (int-text a (.exit result)) ")"])))))
+        (Err (cast (slice u8) (join a [label " failed (exit " (int-text a (.exit result)) ")"]))))))
 
 ;;; `coil-bugs build-base --config FILE --commit SHA`: check out SHA in the
 ;;; controller's clone, build a compiler from the committed seeds (no install),
 ;;; and install it with its library under compilers/SHA (bin/coil). Writes
 ;;; base-builds/SHA/result.json either way.
 (defn build-base-main [(a (dyn Allocator))
-                       (config-path (slice u8))
-                       (commit (slice u8))] (-> i64)
+                       (config-path String)
+                       (commit String)] (-> i64)
   (match (read-server-config a config-path)
-    (Err [why] (do (println "coil-bugs: {s}" why) 78))
+    (Err [why] (do (println "coil-bugs: {s}" (cast String why)) 78))
     (Ok [config]
         (let [checkout (.checkout config)
               ;; One build at a time in the clone: a second build's checkout would
@@ -237,7 +237,7 @@
                   (when (not locked)
                     (return-from
                       :build
-                        (Err [i64 (slice u8)] "cannot take the checkout lock")))
+                        (Err [i64 (slice u8)] (cast (slice u8) "cannot take the checkout lock"))))
                   (for step (iter [["git"
                                     "fetch"
                                     "-q"
@@ -306,5 +306,5 @@
                                420)
                    (println "coil-bugs: base build for {s} failed: {s}"
                             commit
-                            why)
+                            (cast String why))
                    1)))))))

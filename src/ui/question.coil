@@ -92,7 +92,7 @@
     (> (len (trim (input-text (other d q)))) 0)))
 
 ;;; Forget the picks of a previous question.
-(defn reset! [(d (ptr Dash)) (id (slice u8))] (-> i64)
+(defn reset! [(d (ptr Dash)) (id String)] (-> i64)
   (let [w (field d workbench)]
     (own! d (field w question-id) id)
     (set! (.question-index w) 0)
@@ -107,14 +107,14 @@
 ;; ---------------------------------------------------------------------------
 ;; Fetching and answering
 
-(defn job-name [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+(defn job-name [(d (ptr Dash)) (a (dyn Allocator))] (-> String)
   (concat a ["question:" (.run (.chat d)) "/" (.agent (.chat d))]))
 
-(defn endpoint [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+(defn endpoint [(d (ptr Dash)) (a (dyn Allocator))] (-> String)
   (concat a
           ["/v1/runs/" (.run (.chat d)) "/agents/" (.agent (.chat d)) "/question"]))
 
-(defn start-job! [(d (ptr Dash)) (kind i64) (body (slice u8))] (-> i64)
+(defn start-job! [(d (ptr Dash)) (kind i64) (body String)] (-> i64)
   (let [w (field d workbench)
         a (allocator (field d io))
         owner (.active-connection w)]
@@ -228,7 +228,7 @@
                                                      (.session-id w)
                                                      id
                                                      (if dismiss (JNull) (answers d a)))
-                      (Err [why] (toast! d why (ToneError)))
+                      (Err [why] (toast! d (cast String why) (ToneError)))
                       (Ok [reply]
                           (do
                             (own! d (field w question-closed) id)
@@ -376,7 +376,7 @@
 ;;; option is "N. ● label": its label wraps under itself, and its description
 ;;; follows on the same row when both fit, else on rows of its own below.
 
-(defn lead [(a (dyn Allocator)) (o i64) (multi bool) (picked bool)] (-> (slice u8))
+(defn lead [(a (dyn Allocator)) (o i64) (multi bool) (picked bool)] (-> String)
   (concat a
           [(int-text a (+ o 1))
            ". "
@@ -393,17 +393,17 @@
         (<= (+ (+ (text-width (js option "label")) 2) (text-width description)) room))))
 
 (defn label-lines [(a (dyn Allocator)) (option JVal) (room i64)]
-  (-> (ArrayList (slice u8)))
+  (-> (ArrayList String))
   (if (one-row? option room)
-      (let [(mut lines) (ArrayList::new [(slice u8)] a)]
+      (let [(mut lines) (ArrayList::new [String] a)]
         (push! (mut lines) (js option "label"))
         (load lines))
       (wrap-text a (js option "label") room)))
 
 (defn description-lines [(a (dyn Allocator)) (option JVal) (room i64)]
-  (-> (ArrayList (slice u8)))
+  (-> (ArrayList String))
   (if (one-row? option room)
-      (ArrayList::new [(slice u8)] a)
+      (ArrayList::new [String] a)
       (wrap-text a (js option "description") room)))
 
 (defn option-rows [(a (dyn Allocator)) (option JVal) (room i64)] (-> i64)

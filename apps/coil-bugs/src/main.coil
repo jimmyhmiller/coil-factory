@@ -17,7 +17,7 @@
 ;;; time, opens pull requests, and leaves notes the Mac writes into the pad.
 
 (defn arg [(argv (ptr (ptr i8))) (i i64)] (-> (slice u8))
-  (from-cstr (load (index argv i))))
+  (cast (slice u8) (from-cstr (load (index argv i)))))
 
 (defn args-of [(a (dyn Allocator)) (argc i32) (argv (ptr (ptr i8)))]
   (-> (ArrayList (slice u8)))
@@ -31,24 +31,24 @@
     (load out)))
 
 ;;; The value after `--name`, or "".
-(defn flag [(args (ArrayList (slice u8))) (name (slice u8))] (-> (slice u8))
+(defn flag [(args (ArrayList (slice u8))) (name String)] (-> String)
   (let [(mut found) ""
         (mut i) 0]
     (loop (cond (>= (+ (load i) 1) (len args)) (break)
-                (= (get args (load i)) name)
-                  (do (set! found (get args (+ (load i) 1))) (break))
+                (= (cast String (get args (load i))) name)
+                  (do (set! found (cast String (get args (+ (load i) 1)))) (break))
                 :else (set! i (+ (load i) 1))))
     (load found)))
 
-(defn has? [(args (ArrayList (slice u8))) (name (slice u8))] (-> bool)
+(defn has? [(args (ArrayList (slice u8))) (name String)] (-> bool)
   (let [(mut found) false]
-    (for x (iter args) (when (= x name) (set! found true) 0))
+    (for x (iter args) (when (= (cast String x) name) (set! found true) 0))
     (load found)))
 
-(defn word [(args (ArrayList (slice u8))) (i i64)] (-> (slice u8))
-  (if (< i (len args)) (get args i) ""))
+(defn word [(args (ArrayList (slice u8))) (i i64)] (-> String)
+  (if (< i (len args)) (cast String (get args i)) ""))
 
-(defn cwd [(a (dyn Allocator))] (-> (slice u8))
+(defn cwd [(a (dyn Allocator))] (-> String)
   (try (let [dir
                (try-or! (os/current-dir a)
                         (do
@@ -68,19 +68,19 @@
   coil-bugs gate repro --bug ID --base SHA --base-compiler PATH
   coil-bugs gate fix --bug ID --base SHA --base-compiler PATH")
 
-(defn needs [(args (ArrayList (slice u8))) (names (slice (slice u8)))] (-> bool)
+(defn needs [(args (ArrayList (slice u8))) (names (slice String))] (-> bool)
   (let [(mut ok) true]
     (for name (iter names)
       (when (= (len (flag args name)) 0) (set! ok false) 0))
     (load ok)))
 
-(defn or-default [(value (slice u8)) (fallback (slice u8))] (-> (slice u8))
+(defn or-default [(value String) (fallback String)] (-> String)
   (if (> (len value) 0) value fallback))
 
 (defn report [(result (Result (slice u8) (slice u8)))] (-> i64)
   (match result
-    (Ok [message] (do (println "coil-bugs: {s}" message) 0))
-    (Err [why] (do (println "coil-bugs: {s}" why) 1))))
+    (Ok [message] (do (println "coil-bugs: {s}" (cast String message)) 0))
+    (Err [why] (do (println "coil-bugs: {s}" (cast String why)) 1))))
 
 (defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
   (let [a (malloc-allocator)

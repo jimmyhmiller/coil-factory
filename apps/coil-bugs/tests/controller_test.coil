@@ -20,13 +20,13 @@
 ;;; state on disk, as the real one does.
 
 (defstruct FakeNative
-  [(home (slice u8))
+  [(home String)
    (runs (ArrayList RunView))
    (created (ArrayList JVal))
    (cancelled (ArrayList (slice u8)))
-   (refuse (slice u8))])
+   (refuse String)])
 
-(defn run-index [(native (ptr FakeNative)) (id (slice u8))] (-> i64)
+(defn run-index [(native (ptr FakeNative)) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for run (iter (.runs native))
@@ -61,44 +61,46 @@
                                  "workspace")
                       493)
           (Created run))))
-  (native-run [(self (ptr FakeNative)) (a (dyn Allocator)) (id (slice u8))]
+  (native-run [(self (ptr FakeNative)) (a (dyn Allocator)) (id String)]
     (-> (Result RunView (slice u8)))
     (let [at (run-index self id)]
-      (if (< at 0) (Err (join a ["no run " id])) (Ok (get (.runs self) at)))))
-  (native-cancel [(self (ptr FakeNative)) (a (dyn Allocator)) (id (slice u8))]
+      (if (< at 0)
+          (Err (cast (slice u8) (join a ["no run " id])))
+          (Ok (get (.runs self) at)))))
+  (native-cancel [(self (ptr FakeNative)) (a (dyn Allocator)) (id String)]
     (-> (Result i64 (slice u8)))
     (let [run (elem (field self runs) (run-index self id))]
-      (push! (field self cancelled) id)
+      (push! (field self cancelled) (cast (slice u8) id))
       (set! (.status run) "cancelled")
       (set! (.alive run) false)
       (Ok 0)))
   (native-reconcile [(self (ptr FakeNative))
                      (a (dyn Allocator))
-                     (tag (slice u8))] (-> (Result (slice u8) (slice u8)))
+                     (tag String)] (-> (Result String (slice u8)))
     (Ok ""))
-  (native-home [(self (ptr FakeNative))] (-> (slice u8))
+  (native-home [(self (ptr FakeNative))] (-> String)
     (.home self)))
 
-(defstruct FakeRemote [(head (slice u8))])
+(defstruct FakeRemote [(head String)])
 
 (impl Remote FakeRemote
   (remote-head [(self (ptr FakeRemote)) (a (dyn Allocator))]
     (-> (Result (slice u8) (slice u8)))
-    (Ok (.head self))))
+    (Ok (cast (slice u8) (.head self)))))
 
-(defstruct BuildResult [(commit (slice u8)) (ok bool)])
+(defstruct BuildResult [(commit String) (ok bool)])
 
 (defstruct FakeBuilder
-  [(dir (slice u8))
+  [(dir String)
    (started (ArrayList (slice u8)))
    (results (ArrayList BuildResult))])
 
 (impl Builder FakeBuilder
   (build-start [(self (ptr FakeBuilder))
                 (a (dyn Allocator))
-                (commit (slice u8))] (-> (Result i64 (slice u8)))
-    (do (push! (field self started) commit) (Ok 0)))
-  (build-poll [(self (ptr FakeBuilder)) (a (dyn Allocator)) (commit (slice u8))]
+                (commit String)] (-> (Result i64 (slice u8)))
+    (do (push! (field self started) (cast (slice u8) commit)) (Ok 0)))
+  (build-poll [(self (ptr FakeBuilder)) (a (dyn Allocator)) (commit String)]
     (-> BuildPoll)
     (let [(mut poll) (Building)]
       (for r (iter (.results self))
@@ -108,29 +110,29 @@
       (load poll)))
   (build-compiler [(self (ptr FakeBuilder))
                    (a (dyn Allocator))
-                   (commit (slice u8))] (-> (slice u8))
+                   (commit String)] (-> String)
     (path-join a (path-join a (.dir self) commit) "coil")))
 
 (defstruct Opened
-  [(branch (slice u8)) (commit (slice u8)) (title (slice u8)) (body (slice u8))])
+  [(branch String) (commit String) (title String) (body String)])
 
 (defstruct FakeGitHub [(opened (ArrayList Opened)) (fail bool)])
 
 (impl Publisher FakeGitHub
   (publish-squash [(self (ptr FakeGitHub))
                    (a (dyn Allocator))
-                   (head (slice u8))
-                   (base (slice u8))
-                   (message (slice u8))] (-> (Result (slice u8) (slice u8)))
-    (Ok "cccccccccccccccccccccccccccccccccccccccc"))
+                   (head String)
+                   (base String)
+                   (message String)] (-> (Result (slice u8) (slice u8)))
+    (Ok (cast (slice u8) "cccccccccccccccccccccccccccccccccccccccc")))
   (publish-open [(self (ptr FakeGitHub))
                  (a (dyn Allocator))
-                 (branch (slice u8))
-                 (commit (slice u8))
-                 (title (slice u8))
-                 (body (slice u8))] (-> (Result (slice u8) (slice u8)))
+                 (branch String)
+                 (commit String)
+                 (title String)
+                 (body String)] (-> (Result (slice u8) (slice u8)))
     (if (.fail self)
-        (Err "gh pr create failed: GitHub is down")
+        (Err (cast (slice u8) "gh pr create failed: GitHub is down"))
         (do
           (push! (field self opened)
                  (Opened
@@ -138,27 +140,27 @@
                    :commit commit
                    :title title
                    :body body))
-          (Ok "https://github.com/jimmyhmiller/coil/pull/1")))))
+          (Ok (cast (slice u8) "https://github.com/jimmyhmiller/coil/pull/1"))))))
 
 (defstruct FakeApprover [(asked (ArrayList (slice u8))) (answer ScopeAnswer)])
 
 (impl Approver FakeApprover
   (approver-submit [(self (ptr FakeApprover))
                     (a (dyn Allocator))
-                    (body (slice u8))] (-> (Result Ticket (slice u8)))
+                    (body String)] (-> (Result Ticket (slice u8)))
     (do
-      (push! (field self asked) body)
+      (push! (field self asked) (cast (slice u8) body))
       (Ok (Ticket
             :id (join a ["req-" (int-text a (len (.asked self)))])
             :page "https://approvals.example/r/1"))))
   (approver-fetch [(self (ptr FakeApprover))
                    (a (dyn Allocator))
-                   (id (slice u8))] (-> ScopeAnswer)
+                   (id String)] (-> ScopeAnswer)
     (.answer self)))
 
 (defstruct Env
   [(a (dyn Allocator))
-   (dir (slice u8))
+   (dir String)
    (config ServerConfig)
    (native FakeNative)
    (remote FakeRemote)
@@ -169,11 +171,11 @@
 
 (const MAIN "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
-(defn recipes [(a (dyn Allocator))] (-> (slice u8))
+(defn recipes [(a (dyn Allocator))] (-> String)
   (try (let [dir (try-or! (os/current-dir a) (do (assert false) ""))]
          (path-join a (slice dir) "../../factories/coil-bugs"))))
 
-(defn env [(a (dyn Allocator)) (label (slice u8))] (-> Env)
+(defn env [(a (dyn Allocator)) (label String)] (-> Env)
   (let [dir (temp-dir a label)]
     (Env
       :a a
@@ -232,7 +234,10 @@
   (match (load-server-state (.a e) (.config e))
     (Ok [state] state)
     (Err [why]
-         (do (println "{s}" why) (assert false) (empty-server-state (.a e))))))
+         (do
+           (println "{s}" (cast String why))
+           (assert false)
+           (empty-server-state (.a e))))))
 
 ;;; One heartbeat, `advance` ms after the last; its result and the state after.
 (defn beat [(e (ptr Env)) (advance i64)] (-> (Result ServerState (slice u8)))
@@ -257,18 +262,18 @@
     (Ok [state] state)
     (Err [why]
          (do
-           (println "heartbeat failed: {s}" why)
+           (println "heartbeat failed: {s}" (cast String why))
            (assert false)
            (empty-server-state (.a e))))))
 
-(defn cell [(id (slice u8)) (source (slice u8))] (-> Cell)
+(defn cell [(id String) (source String)] (-> Cell)
   (Cell
     :id id
     :ts 1
     :kind "markdown"
     :source source))
 
-(defn snapshot! [(e (ptr Env)) (id (slice u8)) (cells (slice Cell))] (-> i64)
+(defn snapshot! [(e (ptr Env)) (id String) (cells (slice Cell))] (-> i64)
   (let [a (.a e)
         (mut list) (ArrayList::new [Cell] a)]
     (for c (iter cells) (push! (mut list) c))
@@ -285,25 +290,28 @@
                               :cells (load list))
                             420)
       (Ok [_] 0)
-      (Err [why] (do (println "{s}" why) (assert false) 0)))))
+      (Err [why] (do (println "{s}" (cast String why)) (assert false) 0)))))
 
-(defn notes [(e (ptr Env)) (notebook (slice u8))] (-> (ArrayList Note))
+(defn notes [(e (ptr Env)) (notebook String)] (-> (ArrayList Note))
   (let [a (.a e)
         dir (.notes-dir (field e config))
         (mut out) (ArrayList::new [Note] a)]
     (match (list-names a dir)
       (Ok [names]
           (for name (iter names)
-            (match (read-json-file [Note] a (path-join a dir name))
+            (match (read-json-file [Note]
+                                   a
+                                   (path-join a dir (cast String name)))
               (Ok [n] (when (= (.notebook n) notebook) (push! (mut out) n) 0))
-              (Err [why] (do (println "{s}" why) (assert false) 0)))))
-      (Err [why] (do (println "{s}" why) (assert false) 0)))
+              (Err [why]
+                   (do (println "{s}" (cast String why)) (assert false) 0)))))
+      (Err [why] (do (println "{s}" (cast String why)) (assert false) 0)))
     (load out)))
 
 (defn bug-notes [(e (ptr Env))] (-> (ArrayList Note))
   (notes e "coil-bugs"))
 
-(defn the-bug [(state ServerState) (id (slice u8))] (-> Bug)
+(defn the-bug [(state ServerState) (id String)] (-> Bug)
   (let [(mut found) (: (None) (Option Bug))]
     (for b (iter (.bugs state)) (when (= (.id b) id) (set! found (Some b)) 0))
     (match (load found)
@@ -311,7 +319,7 @@
       (None []
             (do (println "no bug {s}" id) (assert false) (get (.bugs state) 0))))))
 
-(defn outcome-is [(bug Bug) (want (slice u8))] (-> bool)
+(defn outcome-is [(bug Bug) (want String)] (-> bool)
   (= (match (.outcome bug)
        (Pending [] "pending")
        (PullRequest [] "pull_request")
@@ -322,7 +330,7 @@
        (OutOfScope [] "out_of_scope"))
      want))
 
-(defn status-is [(bug Bug) (want (slice u8))] (-> bool)
+(defn status-is [(bug Bug) (want String)] (-> bool)
   (= (status-name (.status bug)) want))
 
 (const CELLS
@@ -363,14 +371,14 @@
   {\"id\": \"b2\", \"cells\": [\"b2\"], \"title\": \"Bug two\", \"status\": \"fixed\", \"reason\": \"says so\", \"quote\": \"FIXED in abc123\"},
   {\"id\": \"b3\", \"cells\": [\"b3\"], \"title\": \"Bug three is slow\", \"status\": \"open\", \"reason\": \"no fix\", \"scope\": \"in\"}]}")
 
-(defn workspace [(e (ptr Env)) (run-id (slice u8))] (-> (slice u8))
+(defn workspace [(e (ptr Env)) (run-id String)] (-> String)
   (run-workspace (.a e) (field e native) run-id))
 
 (defn finish-run! [(e (ptr Env))
-                   (run-id (slice u8))
-                   (status (slice u8))
-                   (names (slice (slice u8)))
-                   (reason (slice u8))] (-> i64)
+                   (run-id String)
+                   (status String)
+                   (names (slice String))
+                   (reason String)] (-> i64)
   (let [a (.a e)
         run
           (elem (field (field e native) runs)
@@ -387,14 +395,14 @@
     (set! (.stations run) (load stations))
     0))
 
-(defn created-text [(e (ptr Env)) (i i64)] (-> (slice u8))
+(defn created-text [(e (ptr Env)) (i i64)] (-> String)
   (jv-string-or (jv-get (get (.created (field e native)) i) "factory_text") ""))
 
-(defn created-field [(e (ptr Env)) (i i64) (key (slice u8))] (-> (slice u8))
+(defn created-field [(e (ptr Env)) (i i64) (key String)] (-> String)
   (jv-string-or (jv-get (get (.created (field e native)) i) key) ""))
 
 ;;; Tick until triage is submitted, then finish it with this TRIAGE.json.
-(defn triage! [(e (ptr Env)) (triage-json (slice u8))] (-> ServerState)
+(defn triage! [(e (ptr Env)) (triage-json String)] (-> ServerState)
   (let [a (.a e)
         state (tick! e)
         run-id (.run-id (.watch (.triage state)))
@@ -414,7 +422,8 @@
         head (.head (field e remote))
         (mut started) false
         (mut finished) false]
-    (for s (iter (.started builder)) (when (= s head) (set! started true) 0))
+    (for s (iter (.started builder))
+      (when (= (cast String s) head) (set! started true) 0))
     (for r (iter (.results builder))
       (when (= (.commit r) head) (set! finished true) 0))
     (if (and (load started) (not (load finished)))
@@ -425,16 +434,16 @@
         state)))
 
 (defn write-repro! [(e (ptr Env))
-                    (run-id (slice u8))
-                    (repro (slice u8))
-                    (fix (slice u8))] (-> (slice u8))
+                    (run-id String)
+                    (repro String)
+                    (fix String)] (-> String)
   (let [a (.a e)
         ws (workspace e run-id)]
     (write! a (path-join a ws ".coil-bug/REPRO.json") repro)
     (when (> (len fix) 0) (write! a (path-join a ws ".coil-bug/FIX.md") fix) 0)
     ws))
 
-(defn fix-text [(a (dyn Allocator))] (-> (slice u8))
+(defn fix-text [(a (dyn Allocator))] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut i) 0]
     (loop (if (>= (load i) 20)
@@ -444,7 +453,7 @@
                 (set! i (+ (load i) 1)))))
     (finish! (mut out))))
 
-(defn set-bug-base! [(e (ptr Env)) (id (slice u8)) (base (slice u8))] (-> i64)
+(defn set-bug-base! [(e (ptr Env)) (id String) (base String)] (-> i64)
   (let [a (.a e)
         (mut state) (state-of e)
         (mut i) 0]
@@ -576,7 +585,7 @@
       (assert (status-is (the-bug state "b1") "publishing")))
     (match (beat (mut e) 5000)
       (Ok [_] (assert false))
-      (Err [why] (assert (contains? why "GitHub is down"))))
+      (Err [why] (assert (contains? (cast String why) "GitHub is down"))))
     (assert (status-is (the-bug (state-of (mut e)) "b1") "publishing"))
     (set! (.fail (field (mut e) github)) false)
     (let [state (tick! (mut e))
@@ -724,7 +733,7 @@
           (assert (match (.phase (.watch (the-bug state "b1")))
                     (Stopping [] true)
                     (_ false))))
-      (Err [why] (do (println "{s}" why) (assert false))))
+      (Err [why] (do (println "{s}" (cast String why)) (assert false))))
     (assert-eq (len (.cancelled (.native e))) 1)
     (let [state (tick! (mut e))]
       (assert (outcome-is (the-bug state "b1") "failed"))
@@ -817,11 +826,13 @@
     (let [state (tick! (mut e))
           asked (.asked (.approver e))]
       (assert-eq (len asked) 1)
-      (assert (contains? (get asked 0) "is outside Coil's scope (rule 1)"))
-      (assert (contains? (get asked 0)
+      (assert (contains? (cast String (get asked 0))
+                         "is outside Coil's scope (rule 1)"))
+      (assert (contains? (cast String (get asked 0))
                          "It asks the JIT to change a published type."))
-      (assert (contains? (get asked 0) "No live coding in the core"))
-      (assert (contains? (get asked 0) "### Bug one crashes"))
+      (assert (contains? (cast String (get asked 0))
+                         "No live coding in the core"))
+      (assert (contains? (cast String (get asked 0)) "### Bug one crashes"))
       (assert (= (.scope-request (the-bug state "b1")) "req-1"))
       (assert (not (status-is (the-bug state "b3") "queued"))))
     (set! (.answer (field (mut e) approver))
@@ -830,7 +841,10 @@
             (match (beat (mut e) 61000)
               (Ok [s] s)
               (Err [why]
-                   (do (println "{s}" why) (assert false) (state-of (mut e)))))
+                   (do
+                     (println "{s}" (cast String why))
+                     (assert false)
+                     (state-of (mut e)))))
           notes (bug-notes (mut e))]
       (assert (outcome-is (the-bug state "b1") "out_of_scope"))
       (assert-eq (len (.asked (.approver e))) 1)
@@ -853,7 +867,7 @@
           (ScopeOverruled "A crash is a crash; fix it."))
     (match (beat (mut e) 61000)
       (Ok [_] 0)
-      (Err [why] (do (println "{s}" why) (assert false) 0)))
+      (Err [why] (do (println "{s}" (cast String why)) (assert false) 0)))
     (let [state (start-bug! (mut e))
           last (- (len (.created (.native e))) 1)]
       (assert (status-is (the-bug state "b1") "running"))
@@ -901,7 +915,7 @@
       (snapshot! (mut e) "0002-b" [(get CELLS 0)])
       (tick! (mut e))
       (assert-eq (len (.cancelled (.native e))) 1)
-      (assert (= (get (.cancelled (.native e)) 0) run-id))
+      (assert (= (cast String (get (.cancelled (.native e)) 0)) run-id))
       (tick! (mut e))
       (let [after (tick! (mut e))]
         (assert (status-is (the-bug after "b1") "skipped"))

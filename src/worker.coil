@@ -50,8 +50,8 @@
 ;;; and cancel; `message.sent` records for this agent queue a message.
 (defstruct JournalControl
   [(allocator (dyn Allocator))
-   (path (slice u8))
-   (agent (slice u8))
+   (path String)
+   (agent String)
    (cursor i64)
    (paused bool)
    (cancelled bool)
@@ -59,8 +59,8 @@
    (last-poll i64)])
 
 (defn journal-control-new [(a (dyn Allocator))
-                           (path (slice u8))
-                           (agent (slice u8))
+                           (path String)
+                           (agent String)
                            (st (ptr RunState))] (-> (ptr JournalControl))
   (let [control (box! a JournalControl (zeroed JournalControl))]
     (set! (.allocator control) a)
@@ -176,11 +176,11 @@
 
 (defstruct JournalObserver
   [(allocator (dyn Allocator))
-   (path (slice u8))
-   (agent-name (slice u8))
+   (path String)
+   (agent-name String)
    ;;; The agent whose checkpoint this saves; None until it is made.
    (harness (Option (dyn Harness)))
-   (checkpoint (slice u8))
+   (checkpoint String)
    ;;; `Streaming` reports are journaled at most every STREAMING_RECORD_MS;
    ;;; when the last record went out, and the characters reported since.
    (streamed-ms i64)
@@ -379,20 +379,20 @@
 
 (defstruct Worker
   [(allocator (dyn Allocator))
-   (home (slice u8))
+   (home String)
    (config SiteConfig)
    (run RunSpec)
    (factory FactorySpec)
    (state RunState)
-   (events (slice u8))
-   (workspace (slice u8))
-   (base (slice u8))])
+   (events String)
+   (workspace String)
+   (base String)])
 
 (defsum StationResult
-  (StationPassed [(summary (slice u8))])
-  (StationBlocked [(summary (slice u8))])
+  (StationPassed [(summary String)])
+  (StationBlocked [(summary String)])
   (StationCancelled [])
-  (StationFailed [(reason (slice u8))]))
+  (StationFailed [(reason String)]))
 
 (defn emit! [(worker (ptr Worker)) (record JVal)] (-> i64)
   (match (append-record! (.allocator worker) (.events worker) record)
@@ -402,8 +402,8 @@
                         "factory: cannot append to the run journal; stopping rather than working unobserved"))))
 
 (defn finish-run! [(worker (ptr Worker))
-                   (status (slice u8))
-                   (reason (slice u8))] (-> i64)
+                   (status String)
+                   (reason String)] (-> i64)
   (let [a (.allocator worker)]
     (emit! worker
            (ev-text! a
@@ -412,14 +412,14 @@
                      reason
                      2000))))
 
-(defn text-join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn text-join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
 ;;; Make the run's worktree if it does not exist yet. Returns "" on success or
 ;;; the reason it could not be made.
-(defn prepare-workspace! [(worker (ptr Worker))] (-> (slice u8))
+(defn prepare-workspace! [(worker (ptr Worker))] (-> String)
   (let [a (.allocator worker)
         run (field worker run)
         workspace (.workspace worker)]
@@ -441,13 +441,13 @@
                           (if (not (git-ok? branched))
                               (git-message branched)
                               (match (git-head a workspace)
-                                (Some [head] (do (set! (.base worker) head) ""))
+                                (Some [head] (do (set! (.base worker) (cast String head)) ""))
                                 (None [] "the new repository has no commit"))))))
                   (let [base
                           (if (> (len (.base run)) 0)
                               (.base run)
                               (match (git-head a (.project run))
-                                (Some [head] head)
+                                (Some [head] (cast String head))
                                 (None [] "")))]
                     (if (= (len base) 0)
                         (text-join a
@@ -489,8 +489,8 @@
     (load out)))
 
 (defn short-summary [(a (dyn Allocator))
-                     (station (slice u8))
-                     (summary (slice u8))] (-> (slice u8))
+                     (station String)
+                     (summary String)] (-> String)
   (text-join a [station ": " (first-line a summary 72)]))
 
 ;;; Run one station to an outcome.
@@ -511,7 +511,7 @@
         station-start
           (match (git-head a (.workspace worker))
             (Some [head] head)
-            (None [] (.base worker)))
+            (None [] (cast (slice u8) (.base worker))))
         approves (station-approves? spec station)]
     (block
       :station
@@ -541,13 +541,13 @@
               reviewers
                 (match (station-reviewer-specs a worker review-names)
                   (Ok [specs] specs)
-                  (Err [message] (return-from :station (StationFailed message))))]
+                  (Err [message] (return-from :station (StationFailed (cast String message)))))]
           (set! (.harness observer) (Some agent))
           (let [resumed
                   (match (atomic/read-file-if-exists a checkpoint)
                     (Ok [found]
                         (match found
-                          (Some [text] (harness-restore! agent text))
+                          (Some [text] (harness-restore! agent (cast String text)))
                           (None [] false)))
                     (Err [failure] false))]
             (if resumed
@@ -665,7 +665,7 @@
                                                           ""
                                                           ""
                                                           ""
-                                                          station-start
+                                                          (cast String station-start)
                                                           (load approval-round)
                                                           (load approval-history)
                                                           control)
@@ -739,7 +739,7 @@
                                                    ""
                                                    ""
                                                    ""
-                                                   station-start
+                                                   (cast String station-start)
                                                    (load approval-round)
                                                    (load approval-history)
                                                    control)
@@ -844,7 +844,7 @@
                                                           summary
                                                           gate
                                                           (load gate-output)
-                                                          station-start
+                                                          (cast String station-start)
                                                           (+ (load review-rejections)
                                                              1)
                                                           control)
@@ -916,7 +916,7 @@
                                                    gate
                                                    (load gate-output)
                                                    (load review-notes)
-                                                   station-start
+                                                   (cast String station-start)
                                                    (load approval-round)
                                                    (load approval-history)
                                                    control)
@@ -949,9 +949,9 @@
 ;;; Commit the station's work on the run branch, and record that it passed.
 ;;; `history` with Jimmy's decision in `round` added.
 (defn with-decision [(a (dyn Allocator))
-                     (history (slice u8))
+                     (history String)
                      (round i64)
-                     (message (slice u8))] (-> (slice u8))
+                     (message String)] (-> String)
   (text-join a
              [history
               (if (> (len history) 0) "\n\n" "")
@@ -961,26 +961,26 @@
               message]))
 
 (defn commit-station! [(worker (ptr Worker))
-                       (name (slice u8))
-                       (summary (slice u8))] (-> StationResult)
+                       (name String)
+                       (summary String)] (-> StationResult)
   (let [a (.allocator worker)
         commit
           (git-commit-all a (.workspace worker) (short-summary a name summary))
-        head (match (git-head a (.workspace worker)) (Some [h] h) (None [] ""))]
+        head (match (git-head a (.workspace worker)) (Some [h] h) (None [] (cast (slice u8) "")))]
     (emit! worker
            (ev-text! a
                      (ev-str! (ev-str! (ev-agent a "station.finished" name)
                                        "outcome"
                                        "passed")
                               "commit"
-                              head)
+                              (cast String head))
                      "summary"
                      summary
                      4000))
     (StationPassed summary)))
 
 ;;; Stop the station for a person at the terminal (`factory say`).
-(defn block-station! [(worker (ptr Worker)) (name (slice u8)) (why (slice u8))]
+(defn block-station! [(worker (ptr Worker)) (name String) (why String)]
   (-> StationResult)
   (let [a (.allocator worker)]
     (emit! worker
@@ -1000,26 +1000,26 @@
 (defsum ApprovalEnd
   ;;; Finished work: every proposal approved. `message` is the decision as
   ;;; the agent would read it, for the record.
-  (ApprovalAccepted [(message (slice u8))])
+  (ApprovalAccepted [(message String)])
   ;;; Something rejected, or a question answered: tell the agent this.
-  (ApprovalAnswered [(message (slice u8))])
+  (ApprovalAnswered [(message String)])
   ;;; No decision can come (the summarizer or the service failed, or the
   ;;; request was withdrawn): the station stops for a person, saying why.
-  (ApprovalStopped [(why (slice u8))])
+  (ApprovalStopped [(why String)])
   (ApprovalCancelled))
 
 ;;; Summarize, submit, and wait for Jimmy. `kind` is `station` (finished
 ;;; work, after its gate and reviews) or `question` (the agent stopped).
 (defn approve! [(worker (ptr Worker))
                 (station (ptr StationSpec))
-                (kind (slice u8))
-                (agent-words (slice u8))
-                (gate (slice u8))
-                (gate-output (slice u8))
-                (review-notes (slice u8))
-                (station-start (slice u8))
+                (kind String)
+                (agent-words String)
+                (gate String)
+                (gate-output String)
+                (review-notes String)
+                (station-start String)
                 (round i64)
-                (history (slice u8))
+                (history String)
                 (control (dyn AgentControl))] (-> ApprovalEnd)
   (block
     :approve
@@ -1164,7 +1164,7 @@
                                                                              (.reply answer))
                                                 (Ok [s] (set! summary (Some s)))
                                                 (Err [problem]
-                                                     (set! last-problem problem)))))))
+                                                     (set! last-problem (cast String problem))))))))
                       (set! tries (+ (load tries) 1)))))
           (match (load summary)
             (None []
@@ -1190,7 +1190,7 @@
                              :approve
                                (ApprovalStopped (text-join a
                                                            ["The approval request could not be submitted: "
-                                                            why]))))
+                                                            (cast String why)]))))
                       (Ok [submitted]
                           (do
                             (emit! worker
@@ -1225,9 +1225,9 @@
 ;;; Wait for the decision on request `id`, polling the service, until Jimmy
 ;;; decides or the run is cancelled (which withdraws the request).
 (defn await-approval! [(worker (ptr Worker))
-                       (name (slice u8))
-                       (id (slice u8))
-                       (kind (slice u8))
+                       (name String)
+                       (id String)
+                       (kind String)
                        (round i64)
                        (control (dyn AgentControl))] (-> ApprovalEnd)
   (let [a (.allocator worker)
@@ -1331,7 +1331,7 @@
                                                           "message"
                                                           (text-join a
                                                                      ["could not withdraw: "
-                                                                      why])
+                                                                      (cast String why)])
                                                           1000))))
                                   (return-from :await (ApprovalCancelled))))
                         (_ 0))
@@ -1341,15 +1341,15 @@
 
 (defsum ReviewDecision
   ;;; Every reviewer's verdict, as Markdown, for the record.
-  (ReviewApproved [(notes (slice u8))])
+  (ReviewApproved [(notes String)])
   ;;; One block per reviewer that sent the work back.
-  (ReviewRejected [(reasons (slice u8))])
+  (ReviewRejected [(reasons String)])
   ;;; A reviewer gave no verdict; nothing is accepted without one.
-  (ReviewNoVerdict [(message (slice u8))])
+  (ReviewNoVerdict [(message String)])
   (ReviewCancelled))
 
-(defn names-text [(a (dyn Allocator)) (names (ArrayList (slice u8)))]
-  (-> (slice u8))
+(defn names-text [(a (dyn Allocator)) (names (ArrayList String))]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut first) true]
     (for name (iter names)
@@ -1363,7 +1363,7 @@
 ;;; means run.json is damaged; that fails the station rather than skip a review.
 (defn station-reviewer-specs [(a (dyn Allocator))
                               (worker (ptr Worker))
-                              (names (ArrayList (slice u8)))]
+                              (names (ArrayList String))]
   (-> (Result (ArrayList (ptr ReviewerSpec)) (slice u8)))
   (block
     :specs
@@ -1377,7 +1377,7 @@
                   (ReviewerBad [problems]
                                (return-from
                                  :specs
-                                   (Err (reviewer-problems-text a name problems))))
+                                   (Err (cast (slice u8) (reviewer-problems-text a name problems)))))
                   (ReviewerOk [spec]
                               (do
                                 (push! (mut out) (box! a ReviewerSpec spec))
@@ -1386,10 +1386,10 @@
             (when (not (load found))
               (return-from
                 :specs
-                  (Err (text-join a
+                  (Err (cast (slice u8) (text-join a
                                   ["run.json has no copy of the reviewer \""
                                    name
-                                   "\" this station needs"]))))))
+                                   "\" this station needs"])))))))
         (Ok (load out)))))
 
 ;;; Have the station's reviewers judge its finished work, all at once, and
@@ -1398,17 +1398,17 @@
 (defn review-station! [(worker (ptr Worker))
                        (station (ptr StationSpec))
                        (specs (ArrayList (ptr ReviewerSpec)))
-                       (summary (slice u8))
-                       (gate (slice u8))
-                       (gate-output (slice u8))
-                       (station-start (slice u8))
+                       (summary String)
+                       (gate String)
+                       (gate-output String)
+                       (station-start String)
                        (round i64)
                        (control (dyn AgentControl))] (-> ReviewDecision)
   (let [a (.allocator worker)
         name (.name station)
-        (mut names) (ArrayList::new [(slice u8)] a)
-        (mut systems) (ArrayList::new [(slice u8)] a)
-        (mut contexts) (ArrayList::new [(slice u8)] a)
+        (mut names) (ArrayList::new [String] a)
+        (mut systems) (ArrayList::new [String] a)
+        (mut contexts) (ArrayList::new [String] a)
         diff (git-work-diff a (.workspace worker) station-start 200000)]
     (for spec (iter specs)
       (push! (mut names) (.name spec))
@@ -1545,8 +1545,8 @@
 
 (defn journal-observer [(a (dyn Allocator))
                         (worker (ptr Worker))
-                        (name (slice u8))
-                        (checkpoint (slice u8))] (-> (ptr JournalObserver))
+                        (name String)
+                        (checkpoint String)] (-> (ptr JournalObserver))
   (box! a
         JournalObserver
         (JournalObserver
@@ -1561,7 +1561,7 @@
 ;;; What `station-agent` needs to make a station's agent.
 (defn agent-request [(worker (ptr Worker))
                      (station (ptr StationSpec))
-                     (gate (slice u8))
+                     (gate String)
                      (goals bool)] (-> AgentRequest)
   (AgentRequest
     :service-tier ""
@@ -1580,13 +1580,13 @@
     :stop-tool ""
     :goals goals))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
 
 ;;; The last `limit` bytes of `text`, starting at a line boundary when possible.
-(defn tail-text [(text (slice u8)) (limit i64)] (-> (slice u8))
+(defn tail-text [(text String) (limit i64)] (-> String)
   (if (<= (len text) limit)
       text
       (let [(mut start) (- (len text) limit)]
@@ -1594,7 +1594,7 @@
                       (= (cast i64 (get text (- (load start) 1))) 10))
                   (break)
                   (set! start (+ (load start) 1))))
-        (subslice [u8] text (load start) (len text)))))
+        (cast String (subslice [u8] (cast (slice u8) text) (load start) (len text))))))
 
 (defn first-unpassed [(worker (ptr Worker))] (-> i64)
   (let [spec (field worker factory)
@@ -1672,7 +1672,7 @@
     0))
 
 ;;; A conversation with the agent of a station after the run has finished.
-(defn converse! [(worker (ptr Worker)) (name (slice u8))] (-> i64)
+(defn converse! [(worker (ptr Worker)) (name String)] (-> i64)
   (let [a (.allocator worker)
         spec (field worker factory)
         index (find-station spec name)]
@@ -1714,7 +1714,7 @@
         (match (atomic/read-file-if-exists a checkpoint)
           (Ok [found]
               (match found
-                (Some [text] (do (harness-restore! agent text) 0))
+                (Some [text] (do (harness-restore! agent (cast String text)) 0))
                 (None [] 0)))
           (Err [failure] 0))
         (harness-add-user! agent (conversation-note))
@@ -1758,7 +1758,7 @@
   (wall-ms))
 
 ;;; `factory _run RUN-ID`. Returns the process exit code.
-(defn worker-main [(a (dyn Allocator)) (home (slice u8)) (run-id (slice u8))]
+(defn worker-main [(a (dyn Allocator)) (home String) (run-id String)]
   (-> i64)
   (let [dir (run-dir a home run-id)
         lock-path (path-join a dir "lock")]
@@ -1813,14 +1813,14 @@
                   conversation (or all-passed (= status "cancelled"))]
               (if conversation
                   ;; Answer every agent that has been spoken to.
-                  (let [(mut names) (ArrayList::new [(slice u8)] a)]
+                  (let [(mut names) (ArrayList::new [String] a)]
                     (for pending (iter (.pending st))
                       (let [m pending
                             (mut seen) false]
                         (for n (iter names)
                           (when (= n (.agent m)) (set! seen true) 0))
                         (when (not (load seen))
-                          (push! [(slice u8)] (mut names) (.agent m))
+                          (push! (mut names) (.agent m))
                           0)))
                     (for n (iter names) (converse! worker n))
                     0)
@@ -1846,7 +1846,7 @@
 ;;; The model for a station: the run's explicit choice, then the station's,
 ;;; then the factory's; "" leaves it to the harness's default on this site.
 (defn model-for [(worker (ptr Worker)) (station (ptr StationSpec))]
-  (-> (slice u8))
+  (-> String)
   (let [chosen (.model (field worker run))]
     (if (> (len chosen) 0)
         chosen
@@ -1855,7 +1855,7 @@
 ;;; The harness for a station: the run's explicit choice, then the station's,
 ;;; then the factory's, then the site default.
 (defn harness-for [(worker (ptr Worker)) (station (ptr StationSpec))]
-  (-> (slice u8))
+  (-> String)
   (let [chosen (.harness (field worker run))]
     (if (> (len chosen) 0)
         chosen

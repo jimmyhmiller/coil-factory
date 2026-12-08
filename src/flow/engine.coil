@@ -43,9 +43,9 @@
   [(a (dyn Allocator))
    (flow Flow)
    ;;; The flow file: the station gate reads it to check a step's outputs.
-   (flow-path (slice u8))
+   (flow-path String)
    ;;; This program, which station gates run as `PROGRAM flow gate …`.
-   (program (slice u8))
+   (program String)
    (state FlowState)
    (native (dyn Native))
    (now i64)])
@@ -62,7 +62,7 @@
 (defn step-spec [(e (ptr Engine)) (i i64)] (-> Step)
   (get (.steps (field e flow)) i))
 
-(defn note! [(e (ptr Engine)) (run (ptr Run)) (step (slice u8)) (message (slice u8))]
+(defn note! [(e (ptr Engine)) (run (ptr Run)) (step String) (message String)]
   (-> (Result i64 (slice u8)))
   (do
     (push! (field run events) (Event :time (.now e) :step step :message message))
@@ -80,29 +80,29 @@
 (defn retry-delay [(n i64)] (-> i64)
   (backoff (- n 1) 60000 3600000))
 
-(defn random-hex [(a (dyn Allocator))] (-> (slice u8))
+(defn random-hex [(a (dyn Allocator))] (-> String)
   (match (ids/random-hex a 16)
-    (Ok [hex] hex)
+    (Ok [hex] (cast String hex))
     (Err [_] (panic "factory.flow: no randomness for a run tag"))))
 
-(defn git-ok [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))]
+(defn git-ok [(a (dyn Allocator)) (dir String) (args (slice String))]
   (-> (Result (slice u8) (slice u8)))
   (let [result (git a dir args)]
     (if (.ok result)
-        (Ok (trim (.output result)))
-        (Err (join a ["git " (get args 0) " in " dir ": " (.message result)])))))
+        (Ok (cast (slice u8) (trim (.output result))))
+        (Err (cast (slice u8) (join a ["git " (get args 0) " in " dir ": " (.message result)]))))))
 
-(defn head-of [(a (dyn Allocator)) (dir (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn head-of [(a (dyn Allocator)) (dir String)] (-> (Result String (slice u8)))
   (match (git-head a dir)
-    (Some [head] (Ok head))
-    (None [] (Err (join a [dir " has no commit"])))))
+    (Some [head] (Ok (cast String head)))
+    (None [] (Err (cast (slice u8) (join a [dir " has no commit"]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The heartbeat
 
 ;;; What `on-change` depends on: the runs, queue and pauses, not when the
 ;;; state was last checked or the last heartbeat's error.
-(defn digest [(a (dyn Allocator)) (state FlowState)] (-> (slice u8))
+(defn digest [(a (dyn Allocator)) (state FlowState)] (-> String)
   (let [(mut plain) state]
     (set! (.checked plain) 0)
     (set! (.error plain) "")
@@ -158,18 +158,18 @@
         now-digest (digest a (.state e))]
     (if (or (= (len (.on-change flow)) 0) (= now-digest (.hooked (field e state))))
         (Ok 0)
-        (let [ran (capture a "env" (slice (env-argv e "" (ArrayList::new [(slice u8)] a) (.on-change flow)))
+        (let [ran (capture a "env" (slice (env-argv e "" (ArrayList::new [String] a) (.on-change flow)))
                            (.state flow) 120000)]
           (if (.ok ran)
               (do (set! (.hooked (field e state)) now-digest) (save e))
-              (Err (join a ["on-change `" (argv-text a (.on-change flow)) "` failed (exit "
+              (Err (cast (slice u8) (join a ["on-change `" (argv-text a (.on-change flow)) "` failed (exit "
                             (int-text a (.exit ran)) "): "
-                            (tail (trim (join a [(.output ran) "\n" (.error ran)])) 2000)])))))))
+                            (tail (trim (join a [(.output ran) "\n" (.error ran)])) 2000)]))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Starting runs
 
-(defn run-index [(e (ptr Engine)) (id (slice u8))] (-> i64)
+(defn run-index [(e (ptr Engine)) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for run (iter (load (runs-of e)))
@@ -177,14 +177,14 @@
       (set! i (+ (load i) 1)))
     (load found)))
 
-(defn id-taken? [(e (ptr Engine)) (id (slice u8))] (-> bool)
+(defn id-taken? [(e (ptr Engine)) (id String)] (-> bool)
   (let [(mut taken) (>= (run-index e id) 0)]
     (for reserved (iter (.reserved (field e state)))
       (when (= reserved id) (set! taken true) 0))
     (load taken)))
 
 ;;; `DATE-2`, `DATE-3`…: the first free one. The bare date is the daily run's.
-(defn extra-id [(e (ptr Engine)) (date (slice u8))] (-> (slice u8))
+(defn extra-id [(e (ptr Engine)) (date String)] (-> String)
   (let [(mut n) 2]
     (loop (if (id-taken? e (join (.a e) [date "-" (int-text (.a e) (load n))]))
               (set! n (+ (load n) 1))
@@ -192,10 +192,10 @@
     (join (.a e) [date "-" (int-text (.a e) (load n))])))
 
 (defn queue-run! [(e (ptr Engine))
-                  (id (slice u8))
-                  (date (slice u8))
-                  (trigger (slice u8))
-                  (request (slice u8))] (-> (Result i64 (slice u8)))
+                  (id String)
+                  (date String)
+                  (trigger String)
+                  (request String)] (-> (Result i64 (slice u8)))
   (let [a (.a e)
         (mut steps) (ArrayList::new [StepState] a)]
     (for step (iter (.steps (field e flow)))
@@ -240,15 +240,15 @@
              (_ 0)))
          (Ok 0))))
 
-(defn request-queued? [(e (ptr Engine)) (id (slice u8))] (-> bool)
+(defn request-queued? [(e (ptr Engine)) (id String)] (-> bool)
   (let [(mut found) false]
     (for queued (iter (.requests (field e state)))
-      (when (= queued id) (set! found true) 0))
+      (when (= (cast String queued) id) (set! found true) 0))
     (load found)))
 
-(defn hex-name? [(name (slice u8))] (-> bool)
+(defn hex-name? [(name String)] (-> bool)
   (let [(mut ok) (= (len name) 32)]
-    (for byte (iter name)
+    (for byte (iter (cast (slice u8) name))
       (let [c (cast i64 byte)]
         (when (not (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102))))
           (set! ok false)
@@ -265,18 +265,18 @@
              (Requests [dir zone]
                        (let [(mut found) (ArrayList::new [JVal] a)]
                          (for name (iter (try! (list-names a dir)))
-                           (when (not (starts-with name "."))
-                             (let [stem (if (ends-with? name ".json") (subslice name 0 (- (len name) 5)) "")]
+                           (when (not (starts-with (cast String name) "."))
+                             (let [stem (if (ends-with? (cast String name) ".json") (cast String (subslice name 0 (- (len name) 5))) "")]
                                (when (not (hex-name? stem))
-                                 (try! (Err [i64 (slice u8)] (join a ["unexpected file in the request directory: " (path-join a dir name)]))))
+                                 (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["unexpected file in the request directory: " (path-join a dir (cast String name))])))))
                                (when (not (request-queued? e stem))
-                                 (let [path (path-join a dir name)
+                                 (let [path (path-join a dir (cast String name))
                                        request (match (jv-parse a (try! (read-required a path)))
                                                  (Some [v] v)
-                                                 (None [] (try! (Err [JVal (slice u8)] (join a ["request " path " is not JSON"])))))]
+                                                 (None [] (try! (Err [JVal (slice u8)] (cast (slice u8) (join a ["request " path " is not JSON"]))))))]
                                    (when (or (!= (jv-string-or (jv-get request "id") "") stem)
                                              (match (jv-get request "requested") (JInt [t] false) (_ true)))
-                                     (try! (Err [i64 (slice u8)] (join a ["request " path " needs its own id and a requested time in ms"]))))
+                                     (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["request " path " needs its own id and a requested time in ms"])))))
                                    (push! (mut found) request)
                                    0))
                                0))
@@ -404,7 +404,7 @@
              date (.date (local-in a zone (.now e)))
              id (extra-id e date)]
          (try! (queue-run! e id date "manual" ""))
-         (Ok id))))
+         (Ok (cast (slice u8) id)))))
 
 ;;; A new repository for the run: one commit holding the flow's ignore list.
 (defn make-repo [(e (ptr Engine)) (run (ptr Run))] (-> (Result i64 (slice u8)))
@@ -424,11 +424,11 @@
                (try! (git-ok a temporary ["add" "-A"]))
                (let [made (git-commit a temporary (join a ["flow " (.name (field e flow)) ": run " (.id run)]) true)]
                  (when (not (.ok made))
-                   (try! (Err [i64 (slice u8)] (join a ["cannot make the run's repository: " (.message made)]))))
+                   (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["cannot make the run's repository: " (.message made)])))))
                  0)
                (match (atomic/rename-path a temporary repo)
                  (Ok [_] (Ok 0))
-                 (Err [failure] (Err (durable-message a "cannot move into place" repo failure)))))))))
+                 (Err [failure] (Err (cast (slice u8) (durable-message a "cannot move into place" repo failure))))))))))
 
 (defn start-run [(e (ptr Engine)) (i i64)] (-> (Result i64 (slice u8)))
   (try (let [run (run-at e i)]
@@ -485,12 +485,12 @@
 ;;; `env NAME=VALUE… program args…`: the flow's env and the run's FLOW_*
 ;;; variables on top of this process's environment.
 (defn env-argv [(e (ptr Engine))
-                (step (slice u8))
-                (run-vars (ArrayList (slice u8)))
-                (argv (ArrayList (slice u8)))] (-> (ArrayList (slice u8)))
+                (step String)
+                (run-vars (ArrayList String))
+                (argv (ArrayList String))] (-> (ArrayList String))
   (let [a (.a e)
         flow (field e flow)
-        (mut out) (ArrayList::new [(slice u8)] a)]
+        (mut out) (ArrayList::new [String] a)]
     (for var (iter (.env flow)) (push! (mut out) (join a [(.name var) "=" (.value var)])))
     (push! (mut out) (join a ["FLOW_NAME=" (.name flow)]))
     (push! (mut out) (join a ["FLOW_FILE=" (.flow-path e)]))
@@ -500,9 +500,9 @@
     (for part (iter argv) (push! (mut out) part))
     (load out)))
 
-(defn run-vars [(e (ptr Engine)) (run (ptr Run))] (-> (ArrayList (slice u8)))
+(defn run-vars [(e (ptr Engine)) (run (ptr Run))] (-> (ArrayList String))
   (let [a (.a e)
-        (mut out) (ArrayList::new [(slice u8)] a)]
+        (mut out) (ArrayList::new [String] a)]
     (push! (mut out) (join a ["FLOW_RUN=" (.id run)]))
     (push! (mut out) (join a ["FLOW_DATE=" (.date run)]))
     (push! (mut out) (join a ["FLOW_TRIGGER=" (.trigger run)]))
@@ -512,7 +512,7 @@
 
 ;;; Put the repository back to the step's starting commit, dropping what a
 ;;; failed command left, so its next try starts from the same place.
-(defn reset-repo [(e (ptr Engine)) (run (ptr Run)) (base (slice u8))] (-> (Result i64 (slice u8)))
+(defn reset-repo [(e (ptr Engine)) (run (ptr Run)) (base String)] (-> (Result i64 (slice u8)))
   (try (let [a (.a e)]
          (try! (git-ok a (.repo run) ["reset" "-q" "--hard" base]))
          (try! (git-ok a (.repo run) ["clean" "-q" "-f" "-d"]))
@@ -522,7 +522,7 @@
                     (run (ptr Run))
                     (step Step)
                     (state (ptr StepState))
-                    (argv (ArrayList (slice u8)))
+                    (argv (ArrayList String))
                     (timeout i64)] (-> (Result Progress (slice u8)))
   (try (let [a (.a e)]
          (if (> (.next-try state) (.now e))
@@ -561,13 +561,13 @@
 ;; ---------------------------------------------------------------------------
 ;; Agent steps
 
-(defn source-of [(e (ptr Engine)) (name (slice u8))] (-> Source)
+(defn source-of [(e (ptr Engine)) (name String)] (-> Source)
   (let [i (source-index (field e flow) name)]
     (if (< i 0)
         (panic "factory.flow: no model source {s}" name)
         (get (.sources (field e flow)) i))))
 
-(defn paused-until [(e (ptr Engine)) (source (slice u8))] (-> i64)
+(defn paused-until [(e (ptr Engine)) (source String)] (-> i64)
   (let [(mut until) 0]
     (for pause (iter (.pauses (field e state)))
       (when (and (= (.source pause) source) (> (.until pause) (load until)))
@@ -582,7 +582,7 @@
     (_ (None))))
 
 ;;; The model `source` gives now, or why it gives none.
-(defsum Choice (Chosen [(model (slice u8))]) (NoModel [(why (slice u8))]))
+(defsum Choice (Chosen [(model String)]) (NoModel [(why String)]))
 
 (defn choose [(e (ptr Engine)) (source Source)] (-> Choice)
   (let [a (.a e)]
@@ -592,12 +592,12 @@
           (Fixed [model] (Chosen model))
           (Ranked [registry age]
                   (match (read-text a registry)
-                    (Err [why] (NoModel why))
+                    (Err [why] (NoModel (cast String why)))
                     (Ok [found]
                         (match found
                           (None [] (NoModel (join a ["the model registry " registry " does not exist yet"])))
                           (Some [text]
-                                (match (jv-parse a text)
+                                (match (jv-parse a (cast String text))
                                   (None [] (NoModel (join a ["the model registry " registry " is not JSON"])))
                                   (Some [doc]
                                         (let [ranked (match (number-of (jv-get doc "ranked")) (Some [s] (* s 1000)) (None [] 0))
@@ -611,7 +611,7 @@
                                                   (NoModel "no model in the registry qualifies")
                                                 :else (Chosen (copy-bytes a first)))))))))))))))
 
-(defn models-of [(step Step)] (-> (ArrayList (slice u8)))
+(defn models-of [(step Step)] (-> (ArrayList String))
   (match (.action step)
     (Agent [prompt models tools idle] models)
     (Command [argv timeout] (panic "factory.flow: a command step has no models"))))
@@ -621,7 +621,7 @@
 ;;; that has no model now to the ones after it.
 ;;; `skipped`: why the sources before the chosen one gave no model ("" when
 ;;; none were passed over).
-(defsum Pick-Result (Picked [(source Source) (model (slice u8)) (skipped (slice u8))]) (NonePicked [(why (slice u8))]))
+(defsum Pick-Result (Picked [(source Source) (model String) (skipped String)]) (NonePicked [(why String)]))
 
 (defn pick-source [(e (ptr Engine)) (step Step) (k i64)] (-> Pick-Result)
   (let [chain (models-of step)
@@ -663,14 +663,14 @@
                (Stopping [] (do (try! (finish-stop! e run step state attempt)) (Ok (Wait))))
                (Ended [] (Ok (Wait))))))))
 
-(defn file-text [(a (dyn Allocator)) (path (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn file-text [(a (dyn Allocator)) (path String)] (-> (Result String (slice u8)))
   (if (= (len path) 0) (Ok "") (read-required a path)))
 
 ;;; The one-station native factory an attempt runs: the flow's context and
 ;;; the step's prompt, with the step's own checks as the station's gate
 ;;; (`program flow gate flow-path …`).
-(defn station-text [(a (dyn Allocator)) (flow Flow) (program (slice u8)) (flow-path (slice u8)) (step Step) (base (slice u8))]
-  (-> (Result (slice u8) (slice u8)))
+(defn station-text [(a (dyn Allocator)) (flow Flow) (program String) (flow-path String) (step Step) (base String)]
+  (-> (Result String (slice u8)))
   (try (let [prompt (match (.action step)
                       (Agent [prompt models tools idle] prompt)
                       (Command [argv timeout] (panic "factory.flow: a command step has no station")))
@@ -691,8 +691,8 @@
 
 ;;; The station text, refused here if the native factory could not run it:
 ;;; a flow whose prompts break the station is a flow problem, not a site's.
-(defn checked-station-text [(a (dyn Allocator)) (flow Flow) (program (slice u8)) (flow-path (slice u8)) (step Step) (base (slice u8))]
-  (-> (Result (slice u8) (slice u8)))
+(defn checked-station-text [(a (dyn Allocator)) (flow Flow) (program String) (flow-path String) (step Step) (base String)]
+  (-> (Result String (slice u8)))
   (match (station-text a flow program flow-path step base)
     (Err [why] (Err why))
     (Ok [text]
@@ -701,15 +701,15 @@
                   (if (and (= (len (.stations spec)) 1)
                            (= (.name (get (.stations spec) 0)) (.name step)))
                       (Ok text)
-                      (Err (join a ["step " (.name step) "'s prompt makes more than one station"]))))
+                      (Err (cast (slice u8) (join a ["step " (.name step) "'s prompt makes more than one station"])))))
           (SpecBad [problems]
-                   (Err (join a ["step " (.name step) " does not make a station the factory can run: "
-                                 (specparse/problems-text a problems)])))))))
+                   (Err (cast (slice u8) (join a ["step " (.name step) " does not make a station the factory can run: "
+                                 (specparse/problems-text a problems)]))))))))
 
 ;;; `text` with every Markdown heading two levels deeper (at most six), outside
 ;;; code fences. A prompt becomes the body of a level-2 station heading, and a
 ;;; heading of its own at level 1 or 2 would end that station's instructions.
-(defn nested-headings [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn nested-headings [(a (dyn Allocator)) (text String)] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut fenced) false
         lines (split a text "\n")]
@@ -722,15 +722,15 @@
         (let [level (heading-level line)]
           (if (and (not (load fenced)) (> level 0))
               (do
-                (push-str! (mut out) (subslice "######" 0 (if (> (+ level 2) 6) 6 (+ level 2))))
-                (push-str! (mut out) (subslice line level (len line))))
+                (push-str! (mut out) (String::sub "######" 0 (if (> (+ level 2) 6) 6 (+ level 2))))
+                (push-str! (mut out) (String::sub line level (len line))))
               (push-str! (mut out) line)))
         (when (< i (- (len lines) 1)) (push-str! (mut out) "\n") 0)))
     (finish! (mut out))))
 
 ;;; The level of an ATX heading line (`#` to `######` then a space or the end),
 ;;; or 0 for any other line.
-(defn heading-level [(line (slice u8))] (-> i64)
+(defn heading-level [(line String)] (-> i64)
   (let [(mut n) 0]
     (loop (if (and (< (load n) (len line)) (< (load n) 7) (= (get line (load n)) #\#))
               (set! n (+ (load n) 1))
@@ -740,7 +740,7 @@
         (load n)
         0)))
 
-(defn step-contract [(a (dyn Allocator)) (step Step)] (-> (slice u8))
+(defn step-contract [(a (dyn Allocator)) (step Step)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for output (iter (.outputs step))
       (push-str! (mut out) (join a ["- " (.file output) ", not empty"
@@ -755,8 +755,8 @@
       0)
     (finish! (mut out))))
 
-(defn brief-text [(e (ptr Engine)) (run (ptr Run)) (step Step) (state (ptr StepState)) (tag (slice u8)) (number i64)]
-  (-> (slice u8))
+(defn brief-text [(e (ptr Engine)) (run (ptr Run)) (step Step) (state (ptr StepState)) (tag String) (number i64)]
+  (-> String)
   (let [a (.a e)
         (mut out) (StrBuf::new a)]
     (push-str! (mut out) tag)
@@ -837,7 +837,7 @@
                (if (> (len found) 0)
                    (match (native-run (.native e) a found)
                      (Ok [view] (Created view))
-                     (Err [why] (Unknown why)))
+                     (Err [why] (Unknown (cast String why))))
                    (match (jv-parse a (.request attempt))
                      (Some [request] (native-create (.native e) a request))
                      (None [] (Refused "the stored run request is not JSON"))))]
@@ -862,9 +862,9 @@
                       (set! (.next-try state) (+ (.now e) (retry-delay (.failures state))))
                       (note! e run (.name step) (join a ["The site refused the run: " message]))))
            ;; No answer: the tag finds the run on the next heartbeat.
-           (Unknown [message] (Err message))))))
+           (Unknown [message] (Err (cast (slice u8) message)))))))
 
-(defn progress-kind? [(kind (slice u8))] (-> bool)
+(defn progress-kind? [(kind String)] (-> bool)
   (or (= kind "agent.turn")
       (= kind "agent.text")
       (= kind "agent.streaming")
@@ -878,7 +878,7 @@
 
 ;;; A provider's refusal in the journal: it will not serve until a person acts
 ;;; (a spent quota), with when it would let the run retry.
-(defstruct Refusal [(found bool) (action (slice u8)) (message (slice u8)) (until i64)])
+(defstruct Refusal [(found bool) (action String) (message String) (until i64)])
 
 ;;; Read the attempt's journal from where the last heartbeat stopped: agent,
 ;;; tool, gate and station records are progress; a refusal is reported.
@@ -889,7 +889,7 @@
     (if (not (file-exists? a path))
         (Ok (load refusal))
         (match (jsonl/journal-read a path (.journal-offset attempt) 5000 16777216)
-          (Err [_] (Err (join a ["cannot read the journal " path])))
+          (Err [_] (Err (cast (slice u8) (join a ["cannot read the journal " path]))))
           (Ok [batch]
               (let [(mut b) batch]
                 (for record (iter (jsonl/batch-records (load b)))
@@ -915,7 +915,7 @@
                 (Ok (load refusal))))))))
 
 (defn stop! [(e (ptr Engine)) (run (ptr Run)) (step Step) (attempt (ptr Attempt))
-             (outcome (slice u8)) (failure (slice u8))] (-> (Result i64 (slice u8)))
+             (outcome String) (failure String)] (-> (Result i64 (slice u8)))
   (try
     (set! (.phase attempt) (Stopping))
     (set! (.outcome attempt) outcome)
@@ -928,7 +928,7 @@
         (Ok 0)
         (native-cancel (.native e) (.a e) (.run-id attempt)))))
 
-(defn ended-status? [(status (slice u8))] (-> bool)
+(defn ended-status? [(status String)] (-> bool)
   (or (= status "succeeded") (= status "failed") (= status "cancelled") (= status "lost")))
 
 (defn idle-limit [(e (ptr Engine)) (step Step)] (-> i64)
@@ -1019,7 +1019,7 @@
            (let [kept (git-commit-all a workspace
                                       (join a ["partial: attempt " (int-text a (.number attempt)) " (" (.outcome attempt) ")"]))]
              (when (not (.ok kept))
-               (try! (Err [i64 (slice u8)] (join a ["cannot keep attempt " (int-text a (.number attempt)) "'s work: " (.message kept)]))))
+               (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["cannot keep attempt " (int-text a (.number attempt)) "'s work: " (.message kept)])))))
              (let [head (try! (head-of a workspace))]
                (set! (.head attempt) (if (= head (.base attempt)) "" head))
                0))
@@ -1033,10 +1033,10 @@
 ;; ---------------------------------------------------------------------------
 ;; A person's controls
 
-(defn stop-run [(e (ptr Engine)) (id (slice u8))] (-> (Result i64 (slice u8)))
+(defn stop-run [(e (ptr Engine)) (id String)] (-> (Result i64 (slice u8)))
   (try (let [a (.a e)
              i (run-index e id)]
-         (when (< i 0) (try! (Err [i64 (slice u8)] (join a ["no run " id]))))
+         (when (< i 0) (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["no run " id])))))
          (let [run (run-at e i)]
            (set! (.status run) (Stopped))
            (when (< (.step run) (len (.steps run)))
@@ -1051,12 +1051,12 @@
                0))
            (note! e run "" "Stopped by a person")))))
 
-(defn resume-run [(e (ptr Engine)) (id (slice u8))] (-> (Result i64 (slice u8)))
+(defn resume-run [(e (ptr Engine)) (id String)] (-> (Result i64 (slice u8)))
   (try (let [a (.a e)
              i (run-index e id)]
-         (when (< i 0) (try! (Err [i64 (slice u8)] (join a ["no run " id]))))
+         (when (< i 0) (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["no run " id])))))
          (let [run (run-at e i)]
            (when (not (match (.status run) (Stopped [] true) (_ false)))
-             (try! (Err [i64 (slice u8)] (join a ["run " id " is " (status-name (.status run)) ", not stopped"]))))
+             (try! (Err [i64 (slice u8)] (cast (slice u8) (join a ["run " id " is " (status-name (.status run)) ", not stopped"])))))
            (set! (.status run) (Queued))
            (note! e run "" "Resumed by a person")))))

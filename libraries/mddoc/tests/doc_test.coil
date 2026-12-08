@@ -6,7 +6,7 @@
 (import "coil.str" :use *)
 (import "mddoc.doc" :use *)
 
-(defn parse-ok [(a (dyn Allocator)) (text (slice u8))] (-> Document)
+(defn parse-ok [(a (dyn Allocator)) (text String)] (-> Document)
   (match (parse-document a text)
     (Ok [d] d)
     (Err [err]
@@ -18,7 +18,7 @@
            (zeroed Document)))))
 
 ;; The error line of a failed parse (the message must be nonempty), or -1.
-(defn error-line [(a (dyn Allocator)) (text (slice u8))] (-> i64)
+(defn error-line [(a (dyn Allocator)) (text String)] (-> i64)
   (match (parse-document a text)
     (Ok [d]
         (let [(mut doc) d]
@@ -29,7 +29,7 @@
            (assert (> (len (.message e)) 0))
            (.line e)))))
 
-(defn error-message [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn error-message [(a (dyn Allocator)) (text String)] (-> String)
   (match (parse-document a text)
     (Ok [d]
         (let [(mut doc) d]
@@ -39,11 +39,11 @@
          (let [e err]
            (.message e)))))
 
-(defn get-value [(doc Document) (key (slice u8))] (-> (slice u8))
+(defn get-value [(doc Document) (key String)] (-> String)
   (match (front-get doc key)
     (Ok [o]
         (match o
-          (Some [v] v)
+          (Some [v] (cast String v))
           (None []
                 (do
                   (assert false)
@@ -53,7 +53,7 @@
            (assert false)
            ""))))
 
-(defn absent? [(doc Document) (key (slice u8))] (-> bool)
+(defn absent? [(doc Document) (key String)] (-> bool)
   (match (front-get doc key)
     (Ok [o]
         (match o
@@ -61,18 +61,18 @@
           (None [] true)))
     (Err [e] false)))
 
-(defn list-of [(doc Document) (key (slice u8))] (-> (slice (slice u8)))
+(defn list-of [(doc Document) (key String)] (-> (slice String))
   (match (front-list doc key)
     (Some [items] items)
     (None []
           (do
             (assert false)
-            (zeroed (slice (slice u8)))))))
+            (zeroed (slice String))))))
 
 (defn section-at [(doc Document) (i i64)] (-> Section)
   (get (doc-sections doc) i))
 
-(defn title-at [(doc Document) (i i64)] (-> (slice u8))
+(defn title-at [(doc Document) (i i64)] (-> String)
   (let [s (section-at doc i)]
     (.title s)))
 
@@ -80,11 +80,11 @@
   (let [s (section-at doc i)]
     (.level s)))
 
-(defn body-at [(doc Document) (i i64)] (-> (slice u8))
+(defn body-at [(doc Document) (i i64)] (-> String)
   (let [s (section-at doc i)]
     (.body s)))
 
-(defn own-body-at [(doc Document) (i i64)] (-> (slice u8))
+(defn own-body-at [(doc Document) (i i64)] (-> String)
   (let [s (section-at doc i)]
     (.own-body s)))
 
@@ -161,16 +161,20 @@
       (Some [found]
             (let [(mut tools) found]
               (assert-eq (len (load tools)) 3)
-              (assert (= (get (load tools) 0) "read"))
-              (assert (= (get (load tools) 1) "write"))
-              (assert (= (get (load tools) 2) "bash"))
+              (assert (= (get (load tools) 0)
+                         "read"))
+              (assert (= (get (load tools) 1)
+                         "write"))
+              (assert (= (get (load tools) 2)
+                         "bash"))
               (free! (mut tools))))
       (None [] (assert false)))
     (match (front-csv a (load doc) "listed")
       (Some [found]
             (let [(mut listed) found]
               (assert-eq (len (load listed)) 2)
-              (assert (= (get (load listed) 1) "y"))
+              (assert (= (get (load listed) 1)
+                         "y"))
               (free! (mut listed))))
       (None [] (assert false)))
     (assert (match (front-csv a (load doc) "nope")
@@ -208,7 +212,8 @@
           (parse-ok a
                     "\xfeff;---\r\nname: crlf \r\nlist:\r\n  - a\r\n---\r\n## Station: build\r\nmodel: m1\r\n\r\nDo it.\r\n## Station: test ##\r\n")]
     (assert (= (get-value (load doc) "name") "crlf"))
-    (assert (= (get (list-of (load doc) "list") 0) "a"))
+    (assert (= (get (list-of (load doc) "list") 0)
+               "a"))
     (assert-eq (len (doc-sections (load doc))) 2)
     (assert (= (title-at (load doc) 0) "Station: build"))
     (assert (= (title-at (load doc) 1) "Station: test"))
@@ -218,7 +223,7 @@
       (Ok [found]
           (let [(mut sa) found]
             (assert (match (attr-get (load sa) "model")
-                      (Some [v] (= v "m1"))
+                      (Some [v] (= (cast String v) "m1"))
                       (None [] false)))
             (assert (= (.rest sa) "Do it.\r\n"))
             (assert-eq (.rest-line sa) 9)
@@ -297,10 +302,12 @@
           (let [(mut sa) found]
             (assert-eq (len (.attrs sa)) 3)
             (assert (match (attr-get (load sa) "gate")
-                      (Some [v] (= v "make test && echo \"ok\""))
+                      (Some [v]
+                            (= (cast String v)
+                               "make test && echo \"ok\""))
                       (None [] false)))
             (assert (match (attr-get (load sa) "max-turns")
-                      (Some [v] (= v "40"))
+                      (Some [v] (= (cast String v) "40"))
                       (None [] false)))
             (assert (match (attr-get (load sa) "missing")
                       (None [] true)
@@ -339,7 +346,7 @@
           (let [(mut sa) found]
             (assert-eq (len (.attrs sa)) 2)
             (assert (match (attr-get (load sa) "flag")
-                      (Some [v] (= v ""))
+                      (Some [v] (= (cast String v) ""))
                       (None [] false)))
             (assert (= (.rest sa) ""))
             (section-attributes-free! (mut sa))))

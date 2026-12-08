@@ -46,20 +46,20 @@
 
 ;;; One tool call as the overseer remembers it.
 (defstruct Seen
-  [(agent (slice u8))
-   (tool (slice u8))
-   (key (slice u8))
+  [(agent String)
+   (tool String)
+   (key String)
    (ok bool)
    (writes bool)
    (t i64)])
 
 ;;; A short line of what happened, for the reviewer model.
-(defstruct Digest [(line (slice u8))])
+(defstruct Digest [(line String)])
 
-(defstruct Issued [(key (slice u8)) (t i64)])
+(defstruct Issued [(key String) (t i64)])
 
 (defstruct Watch
-  [(id (slice u8))
+  [(id String)
    (stable (dyn Allocator))
    (cursor i64)
    (arena (ptr scratch/ScratchArena))
@@ -74,23 +74,23 @@
    (last-worktree-t i64)
    (reviews-loaded bool)
    (reviews (ArrayList (ptr Review)))
-   (current-agent (slice u8))
+   (current-agent String)
    ;;; The last command seen that changes git state shared with the checkout.
-   (risky-git (slice u8))
+   (risky-git String)
    ;;; The arguments of the call in flight, which identify a repetition better
    ;;; than its one-line summary (long commands share a truncated prefix).
-   (pending-args (slice u8))])
+   (pending-args String)])
 
 (defstruct Overseer
   [(allocator (dyn Allocator))
-   (home (slice u8))
+   (home String)
    (config SiteConfig)
    (watches (ArrayList (ptr Watch)))
    ;;; Nonzero once the daemon is stopping; reviews in flight are cancelled.
    (stopping (ptr i64))])
 
 (defn overseer-new [(a (dyn Allocator))
-                    (home (slice u8))
+                    (home String)
                     (config SiteConfig)
                     (stopping (ptr i64))] (-> (ptr Overseer))
   (let [o (box! a Overseer (zeroed Overseer))]
@@ -101,7 +101,7 @@
     (set! (.stopping o) stopping)
     o))
 
-(defn watch-for [(o (ptr Overseer)) (id (slice u8))] (-> (ptr Watch))
+(defn watch-for [(o (ptr Overseer)) (id String)] (-> (ptr Watch))
   (let [(mut found) (cast (ptr Watch) 0)]
     (for w (iter (.watches o))
       (when (= (.id w) id) (set! found w) 0))
@@ -142,7 +142,7 @@
           drop))))
 
 ;;; Tools that change files: the builtin harness's, and OpenCode's.
-(defn writes-files? [(tool (slice u8))] (-> bool)
+(defn writes-files? [(tool String)] (-> bool)
   (or (= tool "write_file")
       (= tool "edit_file")
       (= tool "write")
@@ -151,12 +151,12 @@
       (= tool "patch")
       (= tool "multiedit")))
 
-(defn digest-push! [(w (ptr Watch)) (line (slice u8))] (-> i64)
+(defn digest-push! [(w (ptr Watch)) (line String)] (-> i64)
   (let [wa (allocator (.arena w))]
     (push! [Digest] (mut (.digest w)) (Digest :line (copy-bytes wa line)))
     (keep-last! [Digest] (mut (.digest w)) 60)))
 
-(defn text-join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn text-join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -275,7 +275,7 @@
   (allocator (.arena w)))
 
 ;;; Whether a finding with this key was issued in the quiet period.
-(defn recently-issued? [(w (ptr Watch)) (key (slice u8)) (now i64)] (-> bool)
+(defn recently-issued? [(w (ptr Watch)) (key String) (now i64)] (-> bool)
   (let [(mut found) false]
     (for issued (iter (.issued w))
       (let [i issued]
@@ -285,13 +285,13 @@
     (load found)))
 
 (defstruct Finding
-  [(severity (slice u8))
-   (code (slice u8))
-   (agent (slice u8))
-   (message (slice u8))
-   (advice (slice u8))
+  [(severity String)
+   (code String)
+   (agent String)
+   (message String)
+   (advice String)
    ;;; The reviewer that found it, or "" for the overseer's own checks.
-   (reviewer (slice u8))])
+   (reviewer String)])
 
 (defn issue! [(o (ptr Overseer))
               (w (ptr Watch))
@@ -443,10 +443,10 @@
                   (text-join a
                              ["Ran `"
                               (first-line a
-                                          (subslice [u8]
-                                                    (.risky-git w)
+                                          (cast String (subslice [u8]
+                                                    (cast (slice u8) (.risky-git w))
                                                     2
-                                                    (len (.risky-git w)))
+                                                    (len (.risky-git w))))
                                           160)
                               "`, which changes git state shared with the person's checkout."])
                 :advice
@@ -473,15 +473,15 @@
       0)
     0))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
 
-(defn minutes-text [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn minutes-text [(a (dyn Allocator)) (ms i64)] (-> String)
   (text-join a [(int-text a (/ ms 60000)) " minutes"]))
 
-(defn test-path? [(path (slice u8))] (-> bool)
+(defn test-path? [(path String)] (-> bool)
   (or (match (find path "test") (Some [at] true) (None [] false))
       (match (find path "spec") (Some [at] true) (None [] false))))
 
@@ -489,8 +489,8 @@
 (defn check-worktree! [(o (ptr Overseer))
                        (w (ptr Watch))
                        (a (dyn Allocator))
-                       (workspace (slice u8))
-                       (base (slice u8))] (-> i64)
+                       (workspace String)
+                       (base String)] (-> i64)
   (if (or (= (len base) 0) (= (len workspace) 0))
       0
       (let [deleted (git-deleted-files a workspace base)
@@ -567,7 +567,7 @@
                                                                             problems)))))
                  0))))
 
-(defn activity-text [(a (dyn Allocator)) (w (ptr Watch))] (-> (slice u8))
+(defn activity-text [(a (dyn Allocator)) (w (ptr Watch))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for d (iter (.digest w))
       (let [entry d]
@@ -651,8 +651,8 @@
 (defn reviewer-failed! [(o (ptr Overseer))
                         (w (ptr Watch))
                         (a (dyn Allocator))
-                        (reviewer (slice u8))
-                        (message (slice u8))] (-> i64)
+                        (reviewer String)
+                        (message String)] (-> i64)
   (let [now (wall-ms)
         key
           (text-join a
@@ -735,7 +735,7 @@
                            0))))))
 
 ;;; Collect every review that has finished, on every run.
-(defn collect-reviews! [(o (ptr Overseer)) (running (slice (slice u8)))]
+(defn collect-reviews! [(o (ptr Overseer)) (running (slice String))]
   (-> i64)
   (for w (iter (.watches o))
     (for review (iter (.reviews w))
@@ -771,7 +771,7 @@
 ;;; builtin one when its model call returns). Wait up to `limit-ms` for them.
 (defn overseer-stop! [(o (ptr Overseer)) (limit-ms i64)] (-> i64)
   (let [(mut waited) 0
-        none (slice::new (cast (ptr (slice u8)) 0) 0)]
+        none (slice::new (cast (ptr String) 0) 0)]
     (loop (do
             (collect-reviews! o none)
             (if (or (not (reviews-in-flight? o)) (>= (load waited) limit-ms))
@@ -818,11 +818,11 @@
 
 ;;; What the overseer needs to know about a run from the site.
 (defstruct Subject
-  [(id (slice u8))
-   (status (slice u8))
-   (workspace (slice u8))
-   (base (slice u8))
-   (brief (slice u8))])
+  [(id String)
+   (status String)
+   (workspace String)
+   (base String)
+   (brief String)])
 
 ;;; Look at one run. Call without the site lock: this reads files, runs git,
 ;;; and may call a model.
@@ -860,12 +860,12 @@
     (close! (mut arena))
     0))
 
-(defn contains-text? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains-text? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [at] true) (None [] false)))
 
 ;;; Shell commands that change git state a worktree shares with the person's
 ;;; checkout: stashes, branches, pushes, hard resets.
-(defn shared-git-command? [(summary (slice u8))] (-> bool)
+(defn shared-git-command? [(summary String)] (-> bool)
   (and (starts-with summary "$ ")
        (or (contains-text? summary "git stash")
            (contains-text? summary "git push")

@@ -25,11 +25,11 @@
    (thread thread/Thread)
    (done i64)
    (kind i64)
-   (home (slice u8))
-   (address (slice u8))
-   (name (slice u8))
-   (endpoint (slice u8))
-   (body (slice u8))
+   (home String)
+   (address String)
+   (name String)
+   (endpoint String)
+   (body String)
    (hub Hub)
    (reply Reply)
    (references i64)
@@ -48,7 +48,7 @@
           (if (= isolation "invalid")
             (set! (.reply job) (ReplyFailed "Invalid site configuration."))
             (match (actions/dispatch a (.home job) (.address job) isolation request)
-              (Err [why] (set! (.reply job) (ReplyFailed why)))
+              (Err [why] (set! (.reply job) (ReplyFailed (cast String why))))
               (Ok [v] (set! (.reply job) (ReplyOk 200 v (jv-encode a v)))))))
         (atomic/store (field job done) 1)
         (return-from :run 0))
@@ -60,7 +60,7 @@
                                     (tunnel/tunnel-base-url a port)))
           (tunnel/TunnelFailed [why]
                                (do
-                                 (set! (.reply job) (ReplyFailed why))
+                                 (set! (.reply job) (ReplyFailed (cast String why)))
                                  (return-from :run 0)))))
       (when (= (.kind job) 7)
         (set! (.reply job) (hub-call a (.hub job) "POST" (.endpoint job) (.body job) 10000))
@@ -77,13 +77,13 @@
               (return-from :run 0))
             0))
       (when (starts-with (.address job) "ssh://")
-        (let [destination (subslice (.address job) 6 (len (.address job)))
+        (let [destination (String::sub (.address job) 6 (len (.address job)))
               t
                 (match (target/parse-target destination)
                   (Ok [t] t)
                   (Err [why]
                        (do
-                         (set! (.reply job) (ReplyFailed why))
+                         (set! (.reply job) (ReplyFailed (cast String why)))
                          (return-from :run 0))))]
           (when (= (.kind job) 4)
             (match (ssh/ssh-run a
@@ -147,7 +147,7 @@
                                         (tunnel/tunnel-base-url a port)))
               (tunnel/TunnelFailed [why]
                                    (do
-                                     (set! (.reply job) (ReplyFailed why))
+                                     (set! (.reply job) (ReplyFailed (cast String why)))
                                      (return-from :run 0)))))))
       (if (= (.kind job) 3)
           (let [(mut attempt) 0]
@@ -180,13 +180,13 @@
 
 (defn start-request [(a (dyn Allocator))
                          (kind i64)
-                         (home (slice u8))
+                         (home String)
                          (hub Hub)
-                         (address (slice u8))
-                         (name (slice u8))
+                         (address String)
+                         (name String)
                          (borrowed-tunnel (ptr tunnel/Tunnel))
-                         (endpoint (slice u8))
-                         (body (slice u8))
+                         (endpoint String)
+                         (body String)
                          (owner (ptr Job))] (-> (ptr Job))
   (let [job (box! a Job (zeroed Job))]
     (scratch/ScratchArena::init (field job arena) (malloc-allocator))
@@ -214,17 +214,17 @@
       (atomic/store (field job done) 1))
     job))
 
-(defn start-with-tunnel [(a (dyn Allocator)) (kind i64) (home (slice u8)) (hub Hub)
-                         (address (slice u8)) (name (slice u8))
-                         (borrowed-tunnel (ptr tunnel/Tunnel)) (endpoint (slice u8))] (-> (ptr Job))
+(defn start-with-tunnel [(a (dyn Allocator)) (kind i64) (home String) (hub Hub)
+                         (address String) (name String)
+                         (borrowed-tunnel (ptr tunnel/Tunnel)) (endpoint String)] (-> (ptr Job))
   (start-request a kind home hub address name borrowed-tunnel endpoint "" (cast (ptr Job) 0)))
 
 (defn start [(a (dyn Allocator))
              (kind i64)
-             (home (slice u8))
+             (home String)
              (hub Hub)
-             (address (slice u8))
-             (name (slice u8))] (-> (ptr Job))
+             (address String)
+             (name String)] (-> (ptr Job))
   (start-with-tunnel a
                      kind
                      home
@@ -235,9 +235,9 @@
                      (if (= kind 2) "/v1/overview" "/v1/site")))
 
 (defn refresh [(a (dyn Allocator))
-               (home (slice u8))
+               (home String)
                (hub Hub)
-               (name (slice u8))
+               (name String)
                (owner (ptr Job))] (-> (ptr Job))
   (start-request a
                      2
@@ -251,10 +251,10 @@
                      "/v1/overview" "" owner))
 
 (defn fetch [(a (dyn Allocator))
-             (home (slice u8))
+             (home String)
              (hub Hub)
-             (name (slice u8))
-             (endpoint (slice u8))
+             (name String)
+             (endpoint String)
              (owner (ptr Job))] (-> (ptr Job))
   (start-request a
                      5

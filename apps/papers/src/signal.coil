@@ -15,26 +15,26 @@
 ;;; recipient come from the existing Signal setup's .env file; nothing about
 ;;; them is kept anywhere else.
 
-(defn strip-quotes [(value (slice u8))] (-> (slice u8))
+(defn strip-quotes [(value String)] (-> String)
   (let [v (trim value)]
     (if (and (>= (len v) 2)
              (or (and (= (get v 0) #\") (= (get v (- (len v) 1)) #\"))
                  (and (= (get v 0) #\') (= (get v (- (len v) 1)) #\'))))
-        (subslice v 1 (- (len v) 1))
+        (String::sub v 1 (- (len v) 1))
         v)))
 
 ;;; `NAME`'s value in an .env file's text (`NAME=value`, `export NAME=value`,
 ;;; quoted or not); "" when it is not set.
-(defn env-value [(a (dyn Allocator)) (text (slice u8)) (name (slice u8))] (-> (slice u8))
+(defn env-value [(a (dyn Allocator)) (text String) (name String)] (-> String)
   (let [(mut found) ""]
     (for raw (iter (split a text "\n"))
-      (let [line (let [t (trim raw)] (if (starts-with t "export ") (trim (subslice t 7 (len t))) t))]
+      (let [line (let [t (trim raw)] (if (starts-with t "export ") (trim (String::sub t 7 (len t))) t))]
         (when (and (not (starts-with line "#")) (starts-with line (join a [name "="])))
-          (set! found (strip-quotes (subslice line (+ (len name) 1) (len line))))
+          (set! found (strip-quotes (String::sub line (+ (len name) 1) (len line))))
           0)))
     (load found)))
 
-(defn write-all [(a (dyn Allocator)) (conn (ptr socket/UnixConnection)) (bytes (slice u8))] (-> (Result i64 (slice u8)))
+(defn write-all [(a (dyn Allocator)) (conn (ptr socket/UnixConnection)) (bytes String)] (-> (Result i64 (slice u8)))
   (let [(mut sent) 0
         (mut failed) false]
     (loop (if (or (>= (load sent) (len bytes)) (load failed))
@@ -44,22 +44,22 @@
                                                    (- (len bytes) (load sent)))
                 (Ok [n] (if (<= n 0) (set! failed true) (set! sent (+ (load sent) n))))
                 (Err [_] (set! failed true)))))
-    (if (load failed) (Err "cannot write to the Signal socket") (Ok 0))))
+    (if (load failed) (Err (cast (slice u8) "cannot write to the Signal socket")) (Ok 0))))
 
 ;;; Lines from the socket until the reply with `id`, which is returned.
-(defn reply-for [(a (dyn Allocator)) (conn (ptr socket/UnixConnection)) (id (slice u8))] (-> (Result JVal (slice u8)))
+(defn reply-for [(a (dyn Allocator)) (conn (ptr socket/UnixConnection)) (id String)] (-> (Result JVal (slice u8)))
   (let [(mut pending) (StrBuf::new a)
         (mut buffer) (zeroed (array u8 4096))
-        (mut result) (Err [JVal (slice u8)] "the Signal socket closed before answering")]
+        (mut result) (Err [JVal (slice u8)] (cast (slice u8) "the Signal socket closed before answering"))]
     (loop (match (socket/UnixConnection::read conn (cast (ptr i8) (mut buffer)) 4096)
-            (Err [_] (do (set! result (Err "cannot read the Signal socket")) (break)))
+            (Err [_] (do (set! result (Err (cast (slice u8) "cannot read the Signal socket"))) (break)))
             (Ok [n]
                 (if (<= n 0)
                     (break)
                     (do
                       (for i (range 0 n) (push! (mut pending) (get buffer i)))
                       (when (> (len (str (load pending))) 1048576)
-                        (set! result (Err "the Signal reply is too large"))
+                        (set! result (Err (cast (slice u8) "the Signal reply is too large")))
                         (break))
                       (let [text (str (load pending))
                             (mut done) false]
@@ -77,16 +77,16 @@
 
 ;;; Send `message`; Ok once signal-cli acknowledges it with a timestamp and
 ;;; no recipient failed.
-(defn send-message [(a (dyn Allocator)) (env-file (slice u8)) (message (slice u8))] (-> (Result i64 (slice u8)))
+(defn send-message [(a (dyn Allocator)) (env-file String) (message String)] (-> (Result i64 (slice u8)))
   (try (let [text (try! (read-required a env-file))
              account (env-value a text "SIGNAL_PHONE_NUMBER")
              path (env-value a text "SIGNAL_SOCKET_PATH")
              recipients (split a (env-value a text "ALLOWED_SENDERS") ",")]
          (when (or (= (len account) 0) (= (len path) 0))
-           (try! (Err [i64 (slice u8)] "the Signal setup names no account or socket")))
+           (try! (Err [i64 (slice u8)] (cast (slice u8) "the Signal setup names no account or socket"))))
          (when (or (!= (len recipients) 1) (= (len (trim (get recipients 0))) 0))
-           (try! (Err [i64 (slice u8)] "the Signal setup must allow exactly one sender, the recipient")))
-         (let [id (match (ids/random-hex a 16) (Ok [h] h) (Err [_] "papers"))
+           (try! (Err [i64 (slice u8)] (cast (slice u8) "the Signal setup must allow exactly one sender, the recipient"))))
+         (let [id (match (ids/random-hex a 16) (Ok [h] h) (Err [_] (cast (slice u8) "papers")))
                request (jv-object a)
                params (jv-object a)
                to (jv-array a)
@@ -96,27 +96,27 @@
            (jv-put! params "recipient" to)
            (jv-put! params "message" (JStr message))
            (jv-put! request "jsonrpc" (JStr "2.0"))
-           (jv-put! request "id" (JStr id))
+           (jv-put! request "id" (JStr (cast String id)))
            (jv-put! request "method" (JStr "send"))
            (jv-put! request "params" params)
            (match (socket/UnixConnection::connect (mut conn) path)
-             (Err [_] (try! (Err [i64 (slice u8)] "cannot connect to the Signal daemon's socket")))
+             (Err [_] (try! (Err [i64 (slice u8)] (cast (slice u8) "cannot connect to the Signal daemon's socket"))))
              (Ok [_] 0))
            (defer (socket/UnixConnection::close! (mut conn)))
            (try! (write-all a (mut conn) (join a [(jv-encode a request) "\n"])))
-           (let [reply (try! (reply-for a (mut conn) id))
+           (let [reply (try! (reply-for a (mut conn) (cast String id)))
                  result (jv-get reply "result")
                  results (jv-get result "results")]
              ;; Error details can carry the account's number; report only the code.
              (match (jv-get reply "error")
                (JNull [] 0)
                (_ (try! (Err [i64 (slice u8)]
-                             (join a ["Signal refused the message (code "
+                             (cast (slice u8) (join a ["Signal refused the message (code "
                                       (match (jv-get (jv-get reply "error") "code") (JInt [c] (int-text a c)) (_ "?"))
-                                      ")"])))))
+                                      ")"]))))))
              (when (match (jv-get result "timestamp") (JInt [_] false) (_ true))
-               (try! (Err [i64 (slice u8)] "Signal did not acknowledge the message")))
+               (try! (Err [i64 (slice u8)] (cast (slice u8) "Signal did not acknowledge the message"))))
              (for i (range 0 (jv-len results))
                (when (!= (jv-string-or (jv-get (jv-nth results i) "type") "") "SUCCESS")
-                 (try! (Err [i64 (slice u8)] "Signal could not deliver to the recipient"))))
+                 (try! (Err [i64 (slice u8)] (cast (slice u8) "Signal could not deliver to the recipient")))))
              (Ok 0))))))

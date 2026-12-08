@@ -11,21 +11,21 @@
 (import "sse.core" :as sse)
 (import "ai.chat" :use *)
 
-(defstruct HttpReply [(status i64) (body (slice u8)) (error (slice u8))])
+(defstruct HttpReply [(status i64) (body String) (error String)])
 
 (deftrait ChatHttpTransport [Self]
   (send-chat-http [(self (ptr Self))
                    (a (dyn Allocator))
-                   (url (slice u8))
-                   (authorization (slice u8))
-                   (body (slice u8))
+                   (url String)
+                   (authorization String)
+                   (body String)
                    (timeout-ms i64)]
     (-> HttpReply))
   (send-chat-http-stream [(self (ptr Self))
                           (a (dyn Allocator))
-                          (url (slice u8))
-                          (authorization (slice u8))
-                          (body (slice u8))
+                          (url String)
+                          (authorization String)
+                          (body String)
                           (timeout-ms i64)
                           (decoder (ptr sse/SseDecoder))]
     (-> HttpReply)))
@@ -35,16 +35,16 @@
 (defn chat-stream-chunk [(data (ptr u8)) (length i64) (context (ptr i8))]
   (-> i64)
   (if (sse/sse-decoder-feed! (cast (ptr sse/SseDecoder) context)
-                             (slice::new [u8] data length))
+                             (cast String (slice::new [u8] data length)))
       http/BODY-CONTINUE
       http/BODY-STOP))
 
 (impl ChatHttpTransport NativeChatHttp
   (send-chat-http [(self (ptr NativeChatHttp))
                    (a (dyn Allocator))
-                   (url (slice u8))
-                   (authorization (slice u8))
-                   (body (slice u8))
+                   (url String)
+                   (authorization String)
+                   (body String)
                    (timeout-ms i64)]
     (-> HttpReply)
     (let [(mut headers) (zeroed (array http/Header 2))
@@ -66,7 +66,7 @@
             (slice::new [http/Header]
                         (primitive/cast (ptr http/Header) (mut headers))
                         2))
-      (set! (.body request) body)
+      (set! (.body request) (cast (slice u8) body))
       (set! (.connect-timeout-ms request) timeout-ms)
       (set! (.timeout-ms request) timeout-ms)
       (set! (.follow-redirects request) false)
@@ -82,16 +82,16 @@
                     (http/response-status response))
               (match (concat a
                              ""
-                             (http/response-body response))
+                             (cast String (http/response-body response)))
                 (Some [owned] (set! (.body reply) owned))
                 (None [] (set! (.error reply) "out of memory")))
               (http/response-free a response))))
       (load reply)))
   (send-chat-http-stream [(self (ptr NativeChatHttp))
                           (a (dyn Allocator))
-                          (url (slice u8))
-                          (authorization (slice u8))
-                          (body (slice u8))
+                          (url String)
+                          (authorization String)
+                          (body String)
                           (timeout-ms i64)
                           (decoder (ptr sse/SseDecoder))]
     (-> HttpReply)
@@ -115,7 +115,7 @@
             (slice::new [http/Header]
                         (primitive/cast (ptr http/Header) (mut headers))
                         2))
-      (set! (.body request) body)
+      (set! (.body request) (cast (slice u8) body))
       (set! (.connect-timeout-ms request) timeout-ms)
       (set! (.timeout-ms request) timeout-ms)
       (set! (.follow-redirects request) false)
@@ -136,16 +136,16 @@
       (load reply))))
 
 (defstruct OpenAiChat
-  [(url (slice u8))
-   (api-key (slice u8))
+  [(url String)
+   (api-key String)
    (transport (dyn ChatHttpTransport))])
 
-(defn json-string [(a (dyn Allocator)) (value JVal)] (-> (slice u8))
+(defn json-string [(a (dyn Allocator)) (value JVal)] (-> String)
   (match (to-json-str a value)
     (Ok [encoded] encoded)
     (Err [failure] "")))
 
-(defn decode-response [(a (dyn Allocator)) (body (slice u8))] (-> ChatResult)
+(defn decode-response [(a (dyn Allocator)) (body String)] (-> ChatResult)
   (match (from-json [JVal] a body)
     (Err [failure]
          (ChatFailed (chat-error "protocol"
@@ -225,8 +225,8 @@
                               (set! (.tool-calls delta)
                                     (jv-get part "tool_calls"))
                               (set! (.finish-reason delta)
-                                    (jv-str (jv-get choice
-                                                    "finish_reason")))
+                                    (cast (slice u8) (jv-str (jv-get choice
+                                                    "finish_reason"))))
                               (set! (.raw delta) root)
                               (on-chat-delta (.sink self)
                                              (load delta))))))))))))
@@ -235,7 +235,7 @@
                              (request ChatRequest)
                              (stream bool)
                              (include-usage bool)]
-  (-> (slice u8))
+  (-> String)
   (let [(mut payload) (object-new a)]
     (object-put! (mut payload) "model" (JStr (.model request)))
     (object-put! (mut payload) "messages" (.messages request))
@@ -250,11 +250,11 @@
     (json-string a (load payload))))
 
 (defn openai-payload [(a (dyn Allocator)) (request ChatRequest) (stream bool)]
-  (-> (slice u8))
+  (-> String)
   (openai-payload-options a request stream false))
 
-(defn openai-authorization [(a (dyn Allocator)) (key (slice u8))]
-  (-> (slice u8))
+(defn openai-authorization [(a (dyn Allocator)) (key String)]
+  (-> String)
   (let [(mut auth) (StrBuf::new a)]
     (push-str! (mut auth) "Bearer ")
     (push-str! (mut auth) key)

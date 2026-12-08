@@ -9,7 +9,7 @@
 ;;; A preorder tree. Depth starts at zero; a child is one level below its
 ;;; parent. IDs must be unique and stable across refreshes. Labels are borrowed.
 (defstruct TreeNode
-  [(id (slice u8)) (depth i64) (label (slice u8)) (style Style)])
+  [(id String) (depth i64) (label String) (style Style)])
 
 ;;; Only IDs of open branches are retained, copied into the tree's allocator.
 (defstruct TreeView
@@ -28,16 +28,17 @@
   (free! (mut (.expanded tree)))
   0)
 
-(defn tree-expanded? [(tree (ptr TreeView)) (id (slice u8))] (-> bool)
+(defn tree-expanded? [(tree (ptr TreeView)) (id String)] (-> bool)
   (block :find
     (for value (iter (.expanded tree))
-      (when (= value id) (return-from :find true)))
+      (when (= (cast String value) id)
+        (return-from :find true)))
     false))
 
-(defn tree-toggle! [(tree (ptr TreeView)) (id (slice u8))] (-> i64)
+(defn tree-toggle! [(tree (ptr TreeView)) (id String)] (-> i64)
   (block :toggle
     (for i (range 0 (len (.expanded tree)))
-      (when (= (get (.expanded tree) i) id)
+      (when (= (cast String (get (.expanded tree) i)) id)
         (free [u8] (.allocator tree) (get (.expanded tree) i))
         (set! (mut (.expanded tree))
               i
@@ -45,7 +46,7 @@
         (pop! (mut (.expanded tree)))
         (return-from :toggle 0)))
     (let [(mut owned) (ArrayList::new [u8] (.allocator tree))]
-      (for byte (iter id) (push! (mut owned) byte))
+      (for byte (iter (cast (slice u8) id)) (push! (mut owned) byte))
       (push! (mut (.expanded tree)) (into-slice (mut owned))))
     0))
 

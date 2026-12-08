@@ -18,7 +18,7 @@
 (defn problem! [(a (dyn Allocator))
                 (problems (mut (ArrayList SpecProblem)))
                 (line i64)
-                (parts (slice (slice u8)))] (-> i64)
+                (parts (slice String))] (-> i64)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (let [message (finish! (mut out))]
@@ -26,7 +26,7 @@
              (mut problems)
              (SpecProblem :line line :message message)))))
 
-(defn known-front-key? [(key (slice u8))] (-> bool)
+(defn known-front-key? [(key String)] (-> bool)
   (or (= key "name")
       (= key "description")
       (= key "input")
@@ -39,7 +39,7 @@
       (= key "tools")
       (= key "attempts")))
 
-(defn known-station-key? [(key (slice u8))] (-> bool)
+(defn known-station-key? [(key String)] (-> bool)
   (or (= key "gate")
       (= key "attempts")
       (= key "model")
@@ -52,7 +52,7 @@
   (if (and (>= c 65) (<= c 90)) (+ c 32) c))
 
 ;;; The station name when `title` is `Station: name` (any case), else None.
-(defn station-title [(title (slice u8))] (-> (Option (slice u8)))
+(defn station-title [(title String)] (-> (Option (slice u8)))
   (let [prefix "station:"
         n (len prefix)]
     (if (< (len title) n)
@@ -68,12 +68,12 @@
                         0)
                       (set! i (+ (load i) 1)))))
           (if (load same)
-              (Some (trim (subslice [u8] title n (len title))))
+              (Some (cast (slice u8) (trim (cast String (subslice [u8] (cast (slice u8) title) n (len title))))))
               (None))))))
 
 ;;; A tool list written either `files, shell` or `[files, shell]`, as the
 ;;; canonical comma-separated text.
-(defn front-tools [(a (dyn Allocator)) (entry md/FrontEntry)] (-> (slice u8))
+(defn front-tools [(a (dyn Allocator)) (entry md/FrontEntry)] (-> String)
   (if (.is-list entry)
       (let [(mut out) (StrBuf::new a)
             (mut first) true]
@@ -86,7 +86,7 @@
 
 (defn parse-attempts [(a (dyn Allocator))
                       (problems (mut (ArrayList SpecProblem)))
-                      (text (slice u8))
+                      (text String)
                       (line i64)] (-> i64)
   (match (parse-int (trim text))
     (Some [n]
@@ -107,8 +107,8 @@
             0))))
 
 ;;; Lines of `body` (whose first line is `body-line`) before `stop-line`.
-(defn text-before-line [(body (slice u8)) (body-line i64) (stop-line i64)]
-  (-> (slice u8))
+(defn text-before-line [(body String) (body-line i64) (stop-line i64)]
+  (-> String)
   (let [(mut at) 0
         (mut line) body-line
         n (len body)]
@@ -121,9 +121,9 @@
                           (set! at (+ (load at) 1))))
                 (when (< (load at) n) (set! at (+ (load at) 1)) 0)
                 (set! line (+ (load line) 1)))))
-    (subslice [u8] body 0 (load at))))
+    (cast String (subslice [u8] (cast (slice u8) body) 0 (load at)))))
 
-(defn parse-factory [(a (dyn Allocator)) (text (slice u8))] (-> SpecResult)
+(defn parse-factory [(a (dyn Allocator)) (text String)] (-> SpecResult)
   (let [(mut problems) (ArrayList::new [SpecProblem] a)
         (mut spec) (zeroed FactorySpec)]
     (set! (.stations spec) (ArrayList::new [StationSpec] a))
@@ -236,25 +236,25 @@
                                         (mut problems)
                                         (.line s)
                                         ["a station heading must be level 2: `## Station: "
-                                         name
+                                         (cast String name)
                                          "`"])
                               (do
                                 (when (< (load first-station-line) 0)
                                   (set! first-station-line (.line s))
                                   0)
-                                (cond (not (kebab-name? name))
+                                (cond (not (kebab-name? (cast String name)))
                                         (problem! a
                                                   (mut problems)
                                                   (.line s)
                                                   ["station name \""
-                                                   name
+                                                   (cast String name)
                                                    "\" must be lowercase letters, digits, and dashes"])
-                                      (>= (find-station (mut spec) name) 0)
+                                      (>= (find-station (mut spec) (cast String name)) 0)
                                         (problem! a
                                                   (mut problems)
                                                   (.line s)
                                                   ["there is already a station named \""
-                                                   name
+                                                   (cast String name)
                                                    "\""])
                                       :else 0)
                                 (match (md/section-attributes a
@@ -269,7 +269,7 @@
                                   (Ok [found]
                                       (let [settings found
                                             (mut station) (zeroed StationSpec)]
-                                        (set! (.name station) name)
+                                        (set! (.name station) (cast String name))
                                         (set! (.line station) (.line s))
                                         (set! (.gate station) "")
                                         (set! (.model station) "")
@@ -361,7 +361,7 @@
                                                     (mut problems)
                                                     (.line s)
                                                     ["station \""
-                                                     name
+                                                     (cast String name)
                                                      "\" has no instructions"])
                                           0)
                                         (push! [StationSpec]
@@ -401,7 +401,7 @@
         (SpecOk (load spec)))))
 
 (defn problems-text [(a (dyn Allocator)) (problems (ArrayList SpecProblem))]
-  (-> (slice u8))
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut first) true]
     (for problem (iter problems)

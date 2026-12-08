@@ -15,30 +15,30 @@
 
 ;;; `factory flow …`: check a flow, run its heartbeat, and a person's controls.
 
-(defn absolute-path [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+(defn absolute-path [(a (dyn Allocator)) (path String)] (-> String)
   (if (starts-with path "/")
       path
       (match (os/current-dir a)
         (Ok [dir] (path-join a (slice dir) path))
         (Err [_] (panic "factory flow: cannot read the current directory")))))
 
-(defn complain [(message (slice u8))] (-> i64)
+(defn complain [(message String)] (-> i64)
   (println "factory flow: {s}" message)
   1)
 
 ;;; The flow's engine, ready for one command, or why not. `Busy`: another
 ;;; heartbeat holds the lock.
-(defsum Opening (Ready [(engine Engine)]) (Busy) (Failed [(why (slice u8))]))
+(defsum Opening (Ready [(engine Engine)]) (Busy) (Failed [(why String)]))
 
 ;;; Load the flow and its state under the flow's engine lock. The lock is held
 ;;; until this process exits. With `wait`, wait for a heartbeat in progress.
-(defn open-engine [(a (dyn Allocator)) (flow-file (slice u8)) (wait bool)] (-> Opening)
+(defn open-engine [(a (dyn Allocator)) (flow-file String) (wait bool)] (-> Opening)
   (let [path (absolute-path a flow-file)]
     (match (load-flow a path)
-      (Err [why] (Failed why))
+      (Err [why] (Failed (cast String why)))
       (Ok [flow]
           (match (ensure-dir a (.state flow) 448)
-            (Err [why] (Failed why))
+            (Err [why] (Failed (cast String why)))
             (Ok [_]
                 (match (lock/lock-open! a (path-join a (.state flow) "engine.lock"))
                   (Err [_] (Failed "cannot open the engine lock"))
@@ -51,7 +51,7 @@
                               (not got) (Busy)
                               :else
                                 (match (read-state a (.state flow) (.name flow))
-                                  (Err [why] (Failed why))
+                                  (Err [why] (Failed (cast String why)))
                                   (Ok [state]
                                       (Ready
                                         (Engine
@@ -72,44 +72,44 @@
     (Ok [_] 0)
     (Err [why]
          (do
-           (set! (.error (field e state)) why)
+           (set! (.error (field e state)) (cast String why))
            (save e)
-           (complain why)))))
+           (complain (cast String why))))))
 
 ;;; `factory flow tick FLOW`: one heartbeat; skipped while another runs.
-(defn cmd-tick [(a (dyn Allocator)) (flow-file (slice u8))] (-> i64)
+(defn cmd-tick [(a (dyn Allocator)) (flow-file String)] (-> i64)
   (match (open-engine a flow-file false)
     (Failed [why] (complain why))
     (Busy [] 0)
     (Ready [engine] (let [(mut e) engine] (conclude (mut e) (tick (mut e)))))))
 
 ;;; `factory flow start FLOW`: queue a run now, as a person asked.
-(defn cmd-start [(a (dyn Allocator)) (flow-file (slice u8))] (-> i64)
+(defn cmd-start [(a (dyn Allocator)) (flow-file String)] (-> i64)
   (match (open-engine a flow-file true)
     (Failed [why] (complain why))
     (Busy [] (complain "busy"))
     (Ready [engine]
            (let [(mut e) engine]
              (match (queue-manual (mut e))
-               (Ok [id] (do (println "factory flow: queued {s}" id) 0))
+               (Ok [id] (do (println "factory flow: queued {s}" (cast String id)) 0))
                (Err [why] (conclude (mut e) (Err why))))))))
 
-(defn cmd-stop [(a (dyn Allocator)) (flow-file (slice u8)) (run (slice u8))] (-> i64)
+(defn cmd-stop [(a (dyn Allocator)) (flow-file String) (run String)] (-> i64)
   (match (open-engine a flow-file true)
     (Failed [why] (complain why))
     (Busy [] (complain "busy"))
     (Ready [engine] (let [(mut e) engine] (conclude (mut e) (stop-run (mut e) run))))))
 
-(defn cmd-resume [(a (dyn Allocator)) (flow-file (slice u8)) (run (slice u8))] (-> i64)
+(defn cmd-resume [(a (dyn Allocator)) (flow-file String) (run String)] (-> i64)
   (match (open-engine a flow-file true)
     (Failed [why] (complain why))
     (Busy [] (complain "busy"))
     (Ready [engine] (let [(mut e) engine] (conclude (mut e) (resume-run (mut e) run))))))
 
 ;;; `factory flow check FLOW`: whether the flow can run, and its shape.
-(defn cmd-check [(a (dyn Allocator)) (flow-file (slice u8))] (-> i64)
+(defn cmd-check [(a (dyn Allocator)) (flow-file String)] (-> i64)
   (match (load-flow a (absolute-path a flow-file))
-    (Err [why] (complain why))
+    (Err [why] (complain (cast String why)))
     (Ok [flow]
         (do
           (println "flow {s}: {} steps, {} triggers, {} model sources"
@@ -123,16 +123,16 @@
                          ;; The station each attempt will run, parsed as the site will.
                          (match (checked-station-text a flow (self-executable a) (absolute-path a flow-file) step "BASE")
                            (Ok [_] 0)
-                           (Err [why] (do (println "    {s}" why) (set! bad (+ (load bad) 1)) 0)))))
+                           (Err [why] (do (println "    {s}" (cast String why)) (set! bad (+ (load bad) 1)) 0)))))
                 (Command [argv timeout]
                          (println "  {s}: command {s}" (.name step) (argv-text a argv)))))
             (if (> (load bad) 0) 1 0))))))
 
 ;;; `factory flow gate FLOW --step NAME --base SHA`: whether the step's work in
 ;;; the current directory is acceptable. A native station's gate.
-(defn cmd-gate [(a (dyn Allocator)) (flow-file (slice u8)) (step-name (slice u8)) (base (slice u8))] (-> i64)
+(defn cmd-gate [(a (dyn Allocator)) (flow-file String) (step-name String) (base String)] (-> i64)
   (match (load-flow a (absolute-path a flow-file))
-    (Err [why] (complain why))
+    (Err [why] (complain (cast String why)))
     (Ok [flow]
         (let [i (find-step flow step-name)]
           (if (< i 0)
@@ -143,7 +143,7 @@
                     (do (println "step {s}: its work is acceptable" step-name) 0)
                     (do (println "step {s} is not done:\n{s}" step-name (problems-text a problems)) 1))))))))
 
-(defn find-step [(flow Flow) (name (slice u8))] (-> i64)
+(defn find-step [(flow Flow) (name String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for step (iter (.steps flow))
@@ -152,12 +152,12 @@
     (load found)))
 
 ;;; `factory flow status FLOW`: every run, newest first, and what it is doing.
-(defn cmd-status [(a (dyn Allocator)) (flow-file (slice u8))] (-> i64)
+(defn cmd-status [(a (dyn Allocator)) (flow-file String)] (-> i64)
   (match (load-flow a (absolute-path a flow-file))
-    (Err [why] (complain why))
+    (Err [why] (complain (cast String why)))
     (Ok [flow]
         (match (read-state a (.state flow) (.name flow))
-          (Err [why] (complain why))
+          (Err [why] (complain (cast String why)))
           (Ok [state]
               (do
                 (when (> (len (.error state)) 0)
@@ -175,7 +175,7 @@
                               (set! i (- (load i) 1))))))
                 0))))))
 
-(defn run-place [(a (dyn Allocator)) (flow Flow) (run Run)] (-> (slice u8))
+(defn run-place [(a (dyn Allocator)) (flow Flow) (run Run)] (-> String)
   (if (>= (.step run) (len (.steps run)))
       ""
       (let [state (get (.steps run) (.step run))
@@ -192,7 +192,7 @@
 
 ;;; `factory flow reserve FLOW ID…`: run ids the flow must never use (days
 ;;; from before the engine ran the flow).
-(defn cmd-reserve [(a (dyn Allocator)) (flow-file (slice u8)) (ids (slice (slice u8)))] (-> i64)
+(defn cmd-reserve [(a (dyn Allocator)) (flow-file String) (ids (slice String))] (-> i64)
   (match (open-engine a flow-file true)
     (Failed [why] (complain why))
     (Busy [] (complain "busy"))
@@ -206,7 +206,7 @@
 
 ;;; `factory flow skip-requests FLOW ID…`: request ids the flow must not queue
 ;;; (requests handled before the engine ran the flow).
-(defn cmd-skip-requests [(a (dyn Allocator)) (flow-file (slice u8)) (ids (slice (slice u8)))] (-> i64)
+(defn cmd-skip-requests [(a (dyn Allocator)) (flow-file String) (ids (slice String))] (-> i64)
   (match (open-engine a flow-file true)
     (Failed [why] (complain why))
     (Busy [] (complain "busy"))

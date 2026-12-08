@@ -17,22 +17,22 @@
 
 (defstruct Plan
   [(action GoalAction)
-   (objective (slice u8))
-   (reviewers (slice u8))
-   (error (slice u8))])
+   (objective String)
+   (reviewers String)
+   (error String)])
 
-(defn active? [(s (slice u8))] (-> bool)
+(defn active? [(s String)] (-> bool)
   (let [s (trim s)]
     (or (= s "goal") (starts-with s "goal ") (starts-with s "goal\t"))))
 
 (defn plan [(action GoalAction)] (-> Plan)
   (Plan :action action :objective "" :reviewers "" :error ""))
 
-(defn refused [(why (slice u8))] (-> Plan)
+(defn refused [(why String)] (-> Plan)
   (Plan :action (ShowGoal) :objective "" :reviewers "" :error why))
 
 ;;; The text after the first `n` words of `s`, as typed.
-(defn after-words [(s (slice u8)) (n i64)] (-> (slice u8))
+(defn after-words [(s String) (n i64)] (-> String)
   (let [(mut i) 0
         (mut left) n]
     (loop (when (or (>= (load i) (len s)) (= (load left) 0)) (break))
@@ -41,9 +41,9 @@
       (loop (when (or (>= (load i) (len s)) (space? (get s (load i)))) (break))
         (set! i (+ (load i) 1)))
       (set! left (- (load left) 1)))
-    (trim (subslice s (load i) (len s)))))
+    (trim (String::sub s (load i) (len s)))))
 
-(defn parse [(a (dyn Allocator)) (s (slice u8))] (-> Plan)
+(defn parse [(a (dyn Allocator)) (s String)] (-> Plan)
   (block :parse
     (let [tokens (words a s)]
       (when (or (= (len tokens) 0) (not (= (get tokens 0) "goal")))
@@ -73,7 +73,7 @@
               :else
                 (Plan :action (SetGoal) :objective (after-words s 1) :reviewers "" :error ""))))))
 
-(defn suggestions [(a (dyn Allocator)) (query (slice u8))] (-> (ArrayList Suggestion))
+(defn suggestions [(a (dyn Allocator)) (query String)] (-> (ArrayList Suggestion))
   (let [tokens (words a query)
         (mut out) (ArrayList::new [Suggestion] a)
         trailing (and (> (len query) 0) (space? (get query (- (len query) 1))))
@@ -101,13 +101,13 @@
              (a (dyn Allocator))
              (bounds Rect)
              (theme Theme)
-             (summary (slice u8))] (-> i64)
+             (summary String)] (-> i64)
   (let [r (rect-center bounds 86 18)
         (mut opts) (panel-opts theme "Goal" true)
         query (input-text (field p input))
-        items (suggestions a (subslice query 0 (.cursor (.input p))))
+        items (suggestions a (String::sub query 0 (.cursor (.input p))))
         help (= (trim query) "goal --help")
-        (mut labels) (ArrayList::new [(slice u8)] a)]
+        (mut labels) (ArrayList::new [String] a)]
     (set! (.footer opts) "Tab completes · Enter applies · Esc closes")
     (fill! c r 32 (style-default))
     (let [inner (draw-box! c r opts)]
@@ -141,7 +141,7 @@
               (push! (mut labels)
                      (concat a
                              [(.label item)
-                              (subslice "              " 0 (- 14 (len (.label item))))
+                              (String::sub "              " 0 (- 14 (len (.label item))))
                               (.detail item)])))
             (draw-list! c
                         (rect-drop-top inner 4)

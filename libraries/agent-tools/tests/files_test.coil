@@ -10,13 +10,13 @@
 (import "agent_tools.workspace" :use *)
 (import "agent_tools.test-support" :use *)
 
-(defn open-ws [(a (dyn Allocator)) (root (slice u8))] (-> Workspace)
+(defn open-ws [(a (dyn Allocator)) (root String)] (-> Workspace)
   (match (workspace-open a root)
     (Ok [ws] ws)
     (Err [message]
          (do (println "{}" message) (assert false) (Workspace :root "")))))
 
-(defn args [(a (dyn Allocator)) (json (slice u8))] (-> JVal)
+(defn args [(a (dyn Allocator)) (json String)] (-> JVal)
   (try (let [v
                (try-or! (from-json [JVal] a json)
                         (do
@@ -25,7 +25,7 @@
                           (JNull)))]
          v)))
 
-(defn run-tool [(a (dyn Allocator)) (tool (dyn Tool)) (json (slice u8))]
+(defn run-tool [(a (dyn Allocator)) (tool (dyn Tool)) (json String)]
   (-> ToolOutcome)
   (let [spec (tool-spec tool)]
     (tool-run tool
@@ -33,12 +33,12 @@
               (tool-call "c1" (.name spec) (args a json) json)
               (box! a NeverCancelled (NeverCancelled :unused 0)))))
 
-(defn ok-text [(outcome ToolOutcome)] (-> (slice u8))
+(defn ok-text [(outcome ToolOutcome)] (-> String)
   (match outcome
     (ToolOk [text] text)
     (ToolFailed [m] (do (println "tool failed: {}" m) (assert false) ""))))
 
-(defn failed-text [(outcome ToolOutcome)] (-> (slice u8))
+(defn failed-text [(outcome ToolOutcome)] (-> String)
   (match outcome
     (ToolOk [text]
             (do
@@ -47,12 +47,12 @@
               ""))
     (ToolFailed [m] m)))
 
-(defn summary [(a (dyn Allocator)) (tool (dyn Tool)) (json (slice u8))]
-  (-> (slice u8))
+(defn summary [(a (dyn Allocator)) (tool (dyn Tool)) (json String)]
+  (-> String)
   (tool-summary tool a (tool-call "c1" "t" (args a json) json)))
 
 ;;; "1\n2\n...\nn\n" as "line 1".."line n".
-(defn numbered-file [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn numbered-file [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut b) (StrBuf::new a)
         (mut i) 1]
     (loop (if (> (load i) n)
@@ -319,7 +319,7 @@
       (assert (not (contains? text "f1500"))))
     (remove-tree a dir)))
 
-(defn search-fixture [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn search-fixture [(a (dyn Allocator)) (label String)] (-> String)
   (let [dir (temp-dir a label)]
     (run-argv a
               ["/bin/mkdir"
@@ -336,7 +336,7 @@
 
 (defn check-search [(a (dyn Allocator))
                     (backend SearchBackend)
-                    (label (slice u8))] (-> i64)
+                    (label String)] (-> i64)
   (let [dir (search-fixture a label)
         ws (open-ws a dir)
         tool (box! a SearchTool (search-tool ws backend))]

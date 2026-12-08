@@ -10,28 +10,28 @@
 (import "ai.openai" :as openai)
 (import "ai.responses" :use *)
 
-(defn contains? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [_] true) (None [] false)))
 
-(defn parse [(a (dyn Allocator)) (text (slice u8))] (-> JVal)
+(defn parse [(a (dyn Allocator)) (text String)] (-> JVal)
   (try (let [v (try-or! (from-json [JVal] a text) (do (assert false) (JNull)))]
          v)))
 
 ;;; Replays one canned stream per call, and remembers what it was sent.
 (defstruct FakeStream
   [(allocator (dyn Allocator))
-   (replies (slice (slice u8)))
+   (replies (slice String))
    (statuses (slice i64))
    (calls i64)
    (bodies (ArrayList (slice u8)))
-   (headers (ArrayList (slice u8)))])
+   (headers (ArrayList String))])
 
 (impl ResponsesTransport FakeStream
   (post-stream [(self (ptr FakeStream))
                 (a (dyn Allocator))
-                (url (slice u8))
+                (url String)
                 (headers (slice http/Header))
-                (body (slice u8))
+                (body String)
                 (timeout-ms i64)
                 (bytes (dyn ResponseBytes))]
     (-> openai/HttpReply)
@@ -46,15 +46,15 @@
       (push! (mut (.headers self)) (finish! (mut seen)))
       (push! (mut (.bodies self))
              (match (concat (.allocator self) "" body)
-               (Some [kept] kept)
-               (None [] "")))
+               (Some [kept] (cast (slice u8) kept))
+               (None [] (cast (slice u8) ""))))
       (set! (.calls self) (+ n 1))
       (on-response-bytes bytes (get (.replies self) n))
       (set! (.status reply) (get (.statuses self) n))
       (load reply))))
 
 ;;; Hands out `first`; renewing gives `second`, or fails when it is "".
-(defstruct FakeLogin [(first (slice u8)) (second (slice u8)) (renewals i64)])
+(defstruct FakeLogin [(first String) (second String) (renewals i64)])
 
 (impl ResponsesLogin FakeLogin
   (login-current [(self (ptr FakeLogin)) (a (dyn Allocator))]
@@ -98,7 +98,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
 
 ")
 
-(defn tools-json [] (-> (slice u8))
+(defn tools-json [] (-> String)
   "[{\"type\":\"function\",\"function\":{\"name\":\"report_error\",\"description\":\"Report one error.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"original\":{\"type\":\"string\"}}}}}]")
 
 (defn transcript [(a (dyn Allocator))] (-> JVal)
@@ -106,7 +106,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
          "[{\"role\":\"system\",\"content\":\"You are a proofreader.\"},{\"role\":\"system\",\"content\":\"Call done at the end.\"},{\"role\":\"user\",\"content\":\"<input>Their is a eror.</input>\"}]"))
 
 (defn fake [(a (dyn Allocator))
-            (replies (slice (slice u8)))
+            (replies (slice String))
             (statuses (slice i64))] (-> (ptr FakeStream))
   (box! a
         FakeStream
@@ -116,7 +116,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
           :statuses statuses
           :calls 0
           :bodies (ArrayList::new [(slice u8)] a)
-          :headers (ArrayList::new [(slice u8)] a))))
+          :headers (ArrayList::new [String] a))))
 
 (defn provider [(a (dyn Allocator))
                 (transport (ptr FakeStream))
@@ -176,7 +176,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
                                            "encrypted_content"))
                            "SECRET")))))
     ;; What was sent.
-    (let [body (parse a (get (.bodies transport) 0))
+    (let [body (parse a (cast String (get (.bodies transport) 0)))
           headers (get (.headers transport) 0)
           tool (jv-nth (jv-get body "tools") 0)]
       (assert (= (jv-str (jv-get body "instructions"))
@@ -202,7 +202,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
                                "\n"])))
       (assert (starts-with (jv-str (jv-get body "prompt_cache_key")) "factory-")))))
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -238,8 +238,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
     (match (chat chat-provider a (request a (load messages)))
       (ChatFailed [e] (assert false))
       (ChatOk [r] (assert (= (.text r) "All done."))))
-    (let [first (parse a (get (.bodies transport) 0))
-          second (parse a (get (.bodies transport) 1))
+    (let [first (parse a (cast String (get (.bodies transport) 0)))
+          second (parse a (cast String (get (.bodies transport) 1)))
           input (jv-get second "input")]
       (assert (= (jv-str (jv-get first "instructions"))
                  (jv-str (jv-get second "instructions"))))
@@ -271,7 +271,8 @@ data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\"
     (match (chat (provider a transport login) a (request a messages))
       (ChatFailed [e] (assert false))
       (ChatOk [r] (assert (= (.finish-reason r) "stop"))))
-    (let [input (jv-get (parse a (get (.bodies transport) 0)) "input")]
+    (let [input
+            (jv-get (parse a (cast String (get (.bodies transport) 0))) "input")]
       (assert-eq (jv-len input) 4)
       (assert (= (jv-str (jv-get (jv-nth (jv-get (jv-nth input 1) "content") 0)
                                  "type"))

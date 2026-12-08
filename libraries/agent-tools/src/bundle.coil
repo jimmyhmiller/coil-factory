@@ -29,10 +29,10 @@
    (search (Option (ptr SearchTool)))
    (shell (Option (ptr ShellTool)))])
 
-(defn known-group? [(name (slice u8))] (-> bool)
+(defn known-group? [(name String)] (-> bool)
   (or (= name "files") (= name "read") (= name "shell")))
 
-(defn selected? [(groups (slice (slice u8))) (name (slice u8))] (-> bool)
+(defn selected? [(groups (slice String)) (name String)] (-> bool)
   (let [(mut i) 0
         (mut found) false]
     (loop (if (or (load found) (>= (load i) (len groups)))
@@ -45,7 +45,7 @@
     (load found)))
 
 ;;; Err for an unknown or repeated group name. Names match exactly.
-(defn check-groups [(a (dyn Allocator)) (groups (slice (slice u8)))]
+(defn check-groups [(a (dyn Allocator)) (groups (slice String))]
   (-> (Result i64 (slice u8)))
   (let [(mut i) 0
         (mut outcome) (: (Ok 0) (Result i64 (slice u8)))]
@@ -55,23 +55,23 @@
                 (cond (not (known-group? name))
                         (do
                           (set! outcome
-                                (Err (join3 a
+                                (Err (cast (slice u8) (join3 a
                                             "unknown tool group "
                                             (quoted a name)
-                                            "; the groups are \"files\", \"read\", and \"shell\"")))
+                                            "; the groups are \"files\", \"read\", and \"shell\""))))
                           (break))
                       (and (= name "read") (selected? groups "files"))
                         (do
                           (set! outcome
-                                (Err "tool groups \"files\" and \"read\" overlap; \"files\" already includes reading"))
+                                (Err (cast (slice u8) "tool groups \"files\" and \"read\" overlap; \"files\" already includes reading")))
                           (break))
                       (selected? (subslice groups 0 (load i)) name)
                         (do
                           (set! outcome
-                                (Err (join3 a
+                                (Err (cast (slice u8) (join3 a
                                             "tool group "
                                             (quoted a name)
-                                            " is listed more than once")))
+                                            " is listed more than once"))))
                           (break))
                       :else (set! i (+ (load i) 1))))))
     (load outcome)))
@@ -129,7 +129,7 @@
 (defn standard-tools [(a (dyn Allocator))
                       (workspace Workspace)
                       (policy SandboxPolicy)
-                      (groups (slice (slice u8)))]
+                      (groups (slice String))]
   (-> (Result StandardTools (slice u8)))
   (match (check-groups a groups)
     (Err [message] (Err message))

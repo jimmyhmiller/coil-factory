@@ -11,22 +11,22 @@
 
 ;;; Each conversation/station owns a board. Sections and items have stable ids;
 ;;; updates lock and atomically replace the document, independently of transcripts.
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut s) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut s) part))
     (finish! (mut s))))
 
-(defn text [(v JVal) (key (slice u8))] (-> (slice u8))
+(defn text [(v JVal) (key String)] (-> String)
   (jv-string-or (jv-get v key) ""))
 
 (defn jv-bool [(v JVal)] (-> bool)
   (match v (JBool [b] b) (_ false)))
 
-(defn identifier? [(id (slice u8)) (limit i64)] (-> bool)
+(defn identifier? [(id String) (limit i64)] (-> bool)
   (block :key
     (when (or (= (len id) 0) (> (len id) limit) (= id ".") (= id ".."))
       (return-from :key false))
-    (for b (iter id)
+    (for b (iter (cast (slice u8) id))
       (when (not (or (and (>= b 65) (<= b 90))
                      (and (>= b 97) (<= b 122))
                      (and (>= b 48) (<= b 57))
@@ -36,16 +36,16 @@
         (return-from :key false)))
     true))
 
-(defn key? [(id (slice u8))] (-> bool)
+(defn key? [(id String)] (-> bool)
   (identifier? id 64))
 
-(defn scope? [(id (slice u8))] (-> bool)
+(defn scope? [(id String)] (-> bool)
   (identifier? id 128))
 
 (defn file [(a (dyn Allocator))
-            (root (slice u8))
-            (agent (slice u8))
-            (suffix (slice u8))] (-> (slice u8))
+            (root String)
+            (agent String)
+            (suffix String)] (-> String)
   (cat a [root "/sidebar/" agent suffix]))
 
 (defn empty-board [(a (dyn Allocator))] (-> JVal)
@@ -109,27 +109,32 @@
                 (return-from :board false)))))
         true)))
 
-(defn read-board [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+(defn read-board [(a (dyn Allocator)) (root String) (agent String)]
   (-> (Result JVal (slice u8)))
   (if (or (= (len root) 0) (not (scope? agent)))
-      (Err "Invalid sidebar scope.")
+      (Err (cast (slice u8) "Invalid sidebar scope."))
       (match (disk/read-file-if-exists a (file a root agent ".json"))
         (Ok [found]
             (match found
               (None [] (Ok (empty-board a)))
               (Some [data]
-                    (match (jv-parse a data)
+                    (match (jv-parse a (cast String data))
                       (Some [v]
                             (if (and (<= (len data) 1048576) (board-valid? v))
                                 (Ok v)
-                                (Err "The saved sidebar is invalid; it was preserved.")))
-                      (_ (Err "The saved sidebar is not valid JSON; it was preserved."))))))
-        (_ (Err "Cannot read the saved sidebar.")))))
+                                (Err (cast (slice u8)
+                                           "The saved sidebar is invalid; it was preserved."))))
+                      (_ (Err (cast (slice u8)
+                                    "The saved sidebar is not valid JSON; it was preserved.")))))))
+        (_ (Err (cast (slice u8) "Cannot read the saved sidebar."))))))
 
-(defn view [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))] (-> JVal)
+(defn view [(a (dyn Allocator)) (root String) (agent String)] (-> JVal)
   (match (read-board a root agent)
     (Ok [v] v)
-    (Err [why] (let [v (empty-board a)] (jv-put! v "error" (JStr why)) v))))
+    (Err [why]
+         (let [v (empty-board a)]
+           (jv-put! v "error" (JStr (cast String why)))
+           v))))
 
 ;;; kind 2 replaces a section's list; kind 3 updates one item without touching
 ;;; its siblings. Optional expected_revision makes stale full-list writes fail.
@@ -146,18 +151,22 @@
         (when (not (key? id))
           (return-from
             :change
-              (Err "section must be a stable id (1–64 letters, digits, dots, dashes or underscores).")))
+              (Err (cast (slice u8)
+                         "section must be a stable id (1–64 letters, digits, dots, dashes or underscores)."))))
         (when (not (match remove (JNull [] true) (JBool [_] true) (_ false)))
-          (return-from :change (Err "remove must be a boolean.")))
+          (return-from
+            :change (Err (cast (slice u8) "remove must be a boolean."))))
         (when (not (match expected
                      (JNull [] true)
                      (JInt [n] (= n (jv-int (jv-get board "revision"))))
                      (_ false)))
           (return-from
             :change
-              (Err "Sidebar revision changed. Read it again before replacing a section.")))
+              (Err (cast (slice u8)
+                         "Sidebar revision changed. Read it again before replacing a section."))))
         (when (and (= kind 3) (not (key? (text args "id"))))
-          (return-from :change (Err "An item needs a stable id.")))
+          (return-from
+            :change (Err (cast (slice u8) "An item needs a stable id."))))
         (for s (range 0 (jv-count sections))
           (let [old (jv-nth sections s)]
             (if (not (= (text old "id") id))
@@ -197,7 +206,9 @@
         (when (not (load found))
           (when (= kind 3)
             (return-from
-              :change (Err "Create this section with sidebar_section first.")))
+              :change
+                (Err (cast (slice u8)
+                           "Create this section with sidebar_section first."))))
           (when (not (jv-bool remove))
             (let [section (jv-object a)]
               (jv-put! section "id" (JStr id))
@@ -217,7 +228,8 @@
         (jv-put! board "updated" (JInt (wall-ms)))
         (if (and (board-valid? board) (<= (len (jv-encode a board)) 1048576))
             (Ok board)
-            (Err "Use at most 32 sections, 128 items per section, 120-byte titles and 2048-byte item text. Ids must be unique; status is info, todo, doing or done. The whole sidebar is limited to 1 MiB.")))))
+            (Err (cast (slice u8)
+                       "Use at most 32 sections, 128 items per section, 120-byte titles and 2048-byte item text. Ids must be unique; status is info, todo, doing or done. The whole sidebar is limited to 1 MiB."))))))
 
 (defn new-item [(a (dyn Allocator)) (args JVal)] (-> JVal)
   (merge-item a (jv-object a) args))
@@ -231,25 +243,28 @@
     item))
 
 (defn update! [(a (dyn Allocator))
-               (root (slice u8))
-               (agent (slice u8))
+               (root String)
+               (agent String)
                (kind i64)
                (args JVal)] (-> (Result JVal (slice u8)))
   (block :update
     (when (or (= (len root) 0) (not (scope? agent)))
-      (return-from :update (Err "Invalid sidebar scope.")))
+      (return-from :update (Err (cast (slice u8) "Invalid sidebar scope."))))
     (match (disk/ensure-dir! a (cat a [root "/sidebar"]) 448)
       (Ok [_] 0)
-      (_ (return-from :update (Err "Cannot create sidebar storage."))))
+      (_ (return-from
+           :update (Err (cast (slice u8) "Cannot create sidebar storage.")))))
     (let [(mut gate)
             (match (lock/lock-open! a (file a root agent ".lock"))
               (Ok [g] g)
-              (_ (return-from :update (Err "Cannot open sidebar lock."))))]
+              (_ (return-from
+                   :update (Err (cast (slice u8) "Cannot open sidebar lock.")))))]
       (match (lock/lock-wait! (mut gate))
         (Ok [_] 0)
         (_ (do
              (lock/lock-close! (mut gate))
-             (return-from :update (Err "Cannot lock sidebar.")))))
+             (return-from
+               :update (Err (cast (slice u8) "Cannot lock sidebar."))))))
       (let [result
               (match (read-board a root agent)
                 (Err [why] (Err why))
@@ -265,11 +280,12 @@
                                                           (jv-encode a v)
                                                           384)
                             (Ok [_] (Ok v))
-                            (_ (Err "Could not save the sidebar.")))))))]
+                            (_ (Err (cast (slice u8)
+                                          "Could not save the sidebar."))))))))]
         (lock/lock-close! (mut gate))
         result))))
 
-(defstruct SidebarTool [(root (slice u8)) (agent (slice u8)) (kind i64)])
+(defstruct SidebarTool [(root String) (agent String) (kind i64)])
 
 (impl Tool SidebarTool
   (tool-spec [(self (ptr SidebarTool))] (-> ToolSpec)
@@ -289,7 +305,7 @@
              (- (.kind self) 1))
       :self-checked false))
   (tool-summary [(self (ptr SidebarTool)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     (cat a ["sidebar " (call-string call "section")]))
   (tool-run [(self (ptr SidebarTool))
              (a (dyn Allocator))
@@ -320,12 +336,12 @@
                                               (jv-get (.arguments call) "id"))
                                      0)
                                    ack)))))
-      (Err [why] (ToolFailed why)))))
+      (Err [why] (ToolFailed (cast String why))))))
 
 (defn register! [(a (dyn Allocator))
                  (registry (ptr ToolRegistry))
-                 (root (slice u8))
-                 (agent (slice u8))] (-> i64)
+                 (root String)
+                 (agent String)] (-> i64)
   (when (> (len root) 0)
     (for kind (range 1 4)
       (registry-add! registry

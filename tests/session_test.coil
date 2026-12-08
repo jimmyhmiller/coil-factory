@@ -14,7 +14,7 @@
 (import "claude.harness" :as claude)
 (import "codex.harness" :as codex)
 
-(defn fresh-home [(a (dyn Allocator)) (tag (slice u8))] (-> (slice u8))
+(defn fresh-home [(a (dyn Allocator)) (tag String)] (-> String)
   (let [home
           (session/cat a
                        ["/private/tmp/factory-session-test-"
@@ -27,15 +27,15 @@
     (match (disk/ensure-dir! a home 448) (Ok [_] 0) (_ (assert false)))
     home))
 
-(defn created [(a (dyn Allocator)) (home (slice u8))] (-> (slice u8))
+(defn created [(a (dyn Allocator)) (home String)] (-> String)
   (match (session/create! a
                           home
                           "claude"
                           "haiku"
                           home
                           "A personal conversation")
-    (Ok [id] id)
-    (Err [e] (do (println "{s}" e) (assert false) ""))))
+    (Ok [id] (cast String id))
+    (Err [e] (do (println "{s}" (cast String e)) (assert false) ""))))
 
 (deftest sessions-are-durable-conversations-without-runs-or-a-hub
   (let [a (malloc-allocator)
@@ -159,10 +159,10 @@
       (assert-eq (jv-count records) 1)
       (assert (<= (len (session/str (jv-nth records 0) "text")) 131075)))))
 
-(defn contains? [(text (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(text String) (needle String)] (-> bool)
   (match (find text needle) (Some [_] true) (_ false)))
 
-(defn switch-worker [(a (dyn Allocator)) (home (slice u8)) (id (slice u8))]
+(defn switch-worker [(a (dyn Allocator)) (home String) (id String)]
   (-> (ptr session/Worker))
   (let [w (box! a session/Worker (zeroed session/Worker))]
     (set! (.allocator w) a)
@@ -332,40 +332,46 @@
                                        "Fast"
                                        "priority")
             (Ok [id] id)
-            (_ (do (assert false) "")))
-        fast (session/info a home id)
-        w (switch-worker a home id)]
+            (_ (do (assert false) (cast (slice u8) ""))))
+        fast (session/info a home (cast String id))
+        w (switch-worker a home (cast String id))]
     (let [h
             (box! a
                   codex/CodexHarness
                   (codex/codex-new a (zeroed codex/CodexOptions) w w))]
       (assert (session/restore-conversation! w (.selection w) (JNull) h)))
     (assert (= (session/str fast "service_tier") "priority"))
-    (assert (match (session/select-model! a home id "codex" "gpt-6-sol")
+    (assert (match (session/select-model! a
+                                          home
+                                          (cast String id)
+                                          "codex"
+                                          "gpt-6-sol")
               (Ok [_] true)
               (_ false)))
-    (let [standard (session/info a home id)]
+    (let [standard (session/info a home (cast String id))]
       (assert (= (session/str standard "service_tier") ""))
       (assert (not (session/same-selection? fast standard))))
     (append-record! a
-                    (session/path a home id "inbox.jsonl")
+                    (session/path a home (cast String id) "inbox.jsonl")
                     (ev-str! (ev a "message.sent") "text" "standard next"))
     (assert-eq (len (control-inbox w a)) 0)
     (session/save! w)
     (assert (= (session/str (session/read-doc a
                                               (session/path a
                                                             home
-                                                            id
+                                                            (cast String id)
                                                             "checkpoint.json"))
                             "service_tier")
                "priority"))
-    (assert-eq (len (control-inbox (switch-worker a home id) a)) 1)
+    (assert-eq (len (control-inbox (switch-worker a home (cast String id)) a))
+               1)
     (assert (match (session/select-model-tier! a
                                                home
-                                               id
+                                               (cast String id)
                                                "claude"
                                                "opus"
                                                "priority")
               (Err [_] true)
               (_ false)))
-    (assert (= (session/str (session/info a home id) "harness") "codex"))))
+    (assert (= (session/str (session/info a home (cast String id)) "harness")
+               "codex"))))

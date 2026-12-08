@@ -121,7 +121,7 @@
   (let [value (os/getenv name)]
     (if (= (cast i64 value) 0)
         (None)
-        (Some (from-cstr value)))))
+        (Some (cast (slice u8) (from-cstr value))))))
 
 (defn env-nonempty? [(name (ptr i8))] (-> bool)
   (match (env-value name)
@@ -130,7 +130,7 @@
 
 (defn term-dumb? [] (-> bool)
   (match (env-value c"TERM")
-    (Some [value] (= value "dumb"))
+    (Some [value] (= (cast String value) "dumb"))
     (None [] false)))
 
 ;;; True when `fd` refers to a terminal.
@@ -144,7 +144,7 @@
 ;;; exactly when `fd` is a terminal.
 (defn color-enabled? [(fd i32)] (-> bool)
   (match (env-value c"FORCE_COLOR")
-    (Some [value] (not (or (= value "0") (= value "false"))))
+    (Some [value] (not (or (= (cast String value) "0") (= (cast String value) "false"))))
     (None []
           (cond (env-nonempty? c"NO_COLOR") false
                 (term-dumb?) false
@@ -153,7 +153,7 @@
 (defn ascii-lower [(b u8)] (-> u8)
   (if (and (>= b 65) (<= b 90)) (+ b 32) b))
 
-(defn contains-ignoring-case? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains-ignoring-case? [(hay String) (needle String)] (-> bool)
   (let [n (len hay)
         m (len needle)
         (mut start) 0
@@ -173,7 +173,7 @@
     (load found)))
 
 ;;; True when a locale name such as `en_US.UTF-8` or `C.utf8` selects UTF-8.
-(defn utf8-locale? [(locale (slice u8))] (-> bool)
+(defn utf8-locale? [(locale String)] (-> bool)
   (or (contains-ignoring-case? locale "utf-8")
       (contains-ignoring-case? locale "utf8")))
 
@@ -184,15 +184,15 @@
       false
       (cond (env-nonempty? c"LC_ALL")
               (match (env-value c"LC_ALL")
-                (Some [value] (utf8-locale? value))
+                (Some [value] (utf8-locale? (cast String value)))
                 (None [] false))
             (env-nonempty? c"LC_CTYPE")
               (match (env-value c"LC_CTYPE")
-                (Some [value] (utf8-locale? value))
+                (Some [value] (utf8-locale? (cast String value)))
                 (None [] false))
             (env-nonempty? c"LANG")
               (match (env-value c"LANG")
-                (Some [value] (utf8-locale? value))
+                (Some [value] (utf8-locale? (cast String value)))
                 (None [] false))
             :else false)))
 
@@ -225,7 +225,7 @@
 (defn rgb [(r i64) (g i64) (b i64)] (-> Color)
   (if (or (< r 0) (> r 255) (< g 0) (> g 255) (< b 0) (> b 255))
       (do
-        (cli-fail! "rgb: channel values must be in 0..255")
+        (cli-fail! (cast (slice u8) "rgb: channel values must be in 0..255"))
         (Default))
       (Rgb
         :r (cast u8 r)
@@ -301,7 +301,7 @@
       (.italic s)
       (.underline s)))
 
-(defn sgr-part! [(out (mut StrBuf)) (parts (mut i64)) (code (slice u8))]
+(defn sgr-part! [(out (mut StrBuf)) (parts (mut i64)) (code String)]
   (-> i64)
   (when (> (load parts) 0) (push! (mut out) 59) 0)
   (push-str! (mut out) code)
@@ -331,7 +331,7 @@
 
 ;;; Append `text` to `out`, wrapped in the escape sequences for `s` when `term`
 ;;; has color and `s` is active, and verbatim otherwise.
-(defn paint-into! [(out (mut StrBuf)) (term Term) (s Style) (text (slice u8))]
+(defn paint-into! [(out (mut StrBuf)) (term Term) (s Style) (text String)]
   (-> i64)
   (if (and (.color term) (style-active? s) (> (len text) 0))
       (let [(mut parts) 0]
@@ -347,8 +347,8 @@
       (push-str! (mut out) text)))
 
 ;;; `text` painted with `s`, as a newly allocated string.
-(defn paint [(a (dyn Allocator)) (term Term) (s Style) (text (slice u8))]
-  (-> (slice u8))
+(defn paint [(a (dyn Allocator)) (term Term) (s Style) (text String)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (paint-into! (mut out) term s text)
     (finish! (mut out))))
@@ -372,74 +372,74 @@
   (bold (style)))
 
 ;;; Success: green.
-(defn ok [(a (dyn Allocator)) (term Term) (text (slice u8))] (-> (slice u8))
+(defn ok [(a (dyn Allocator)) (term Term) (text String)] (-> String)
   (paint a term (ok-style) text))
 
 ;;; Needs attention: yellow.
-(defn warn [(a (dyn Allocator)) (term Term) (text (slice u8))] (-> (slice u8))
+(defn warn [(a (dyn Allocator)) (term Term) (text String)] (-> String)
   (paint a term (warn-style) text))
 
 ;;; Failure: bold red.
-(defn err [(a (dyn Allocator)) (term Term) (text (slice u8))] (-> (slice u8))
+(defn err [(a (dyn Allocator)) (term Term) (text String)] (-> String)
   (paint a term (err-style) text))
 
 ;;; Secondary detail: gray.
-(defn muted [(a (dyn Allocator)) (term Term) (text (slice u8))] (-> (slice u8))
+(defn muted [(a (dyn Allocator)) (term Term) (text String)] (-> String)
   (paint a term (muted-style) text))
 
 ;;; Names, commands, identifiers: cyan.
-(defn accent [(a (dyn Allocator)) (term Term) (text (slice u8))] (-> (slice u8))
+(defn accent [(a (dyn Allocator)) (term Term) (text String)] (-> String)
   (paint a term (accent-style) text))
 
 ;;; Emphasis: bold.
-(defn strong [(a (dyn Allocator)) (term Term) (text (slice u8))] (-> (slice u8))
+(defn strong [(a (dyn Allocator)) (term Term) (text String)] (-> String)
   (paint a term (strong-style) text))
 
-(defn glyph [(term Term) (fancy (slice u8)) (plain (slice u8))] (-> (slice u8))
+(defn glyph [(term Term) (fancy String) (plain String)] (-> String)
   (if (.unicode term) fancy plain))
 
 ;;; `●` / `*` — something active or running.
-(defn glyph-dot [(term Term)] (-> (slice u8))
+(defn glyph-dot [(term Term)] (-> String)
   (glyph term "\x25cf;" "*"))
 
 ;;; `○` / `o` — idle or pending.
-(defn glyph-circle [(term Term)] (-> (slice u8))
+(defn glyph-circle [(term Term)] (-> String)
   (glyph term "\x25cb;" "o"))
 
 ;;; `◉` / `@` — selected or focused.
-(defn glyph-target [(term Term)] (-> (slice u8))
+(defn glyph-target [(term Term)] (-> String)
   (glyph term "\x25c9;" "@"))
 
 ;;; `◆` / `+` — a marker or milestone.
-(defn glyph-diamond [(term Term)] (-> (slice u8))
+(defn glyph-diamond [(term Term)] (-> String)
   (glyph term "\x25c6;" "+"))
 
 ;;; `✓` / `v` — success.
-(defn glyph-check [(term Term)] (-> (slice u8))
+(defn glyph-check [(term Term)] (-> String)
   (glyph term "\x2713;" "v"))
 
 ;;; `✗` / `x` — failure.
-(defn glyph-cross [(term Term)] (-> (slice u8))
+(defn glyph-cross [(term Term)] (-> String)
   (glyph term "\x2717;" "x"))
 
 ;;; `⚠` / `!` — warning.
-(defn glyph-warning [(term Term)] (-> (slice u8))
+(defn glyph-warning [(term Term)] (-> String)
   (glyph term "\x26a0;" "!"))
 
 ;;; `→` / `->` — leads to.
-(defn glyph-arrow [(term Term)] (-> (slice u8))
+(defn glyph-arrow [(term Term)] (-> String)
   (glyph term "\x2192;" "->"))
 
 ;;; `─` / `-` — horizontal rule segment.
-(defn glyph-hline [(term Term)] (-> (slice u8))
+(defn glyph-hline [(term Term)] (-> String)
   (glyph term "\x2500;" "-"))
 
 ;;; `│` / `|` — vertical rule segment.
-(defn glyph-vline [(term Term)] (-> (slice u8))
+(defn glyph-vline [(term Term)] (-> String)
   (glyph term "\x2502;" "|"))
 
 ;;; `…` / `...` — elided text.
-(defn glyph-ellipsis [(term Term)] (-> (slice u8))
+(defn glyph-ellipsis [(term Term)] (-> String)
   (glyph term "\x2026;" "..."))
 
 ; ---- display width ----------------------------------------------------------
@@ -500,7 +500,7 @@
 
 (defstruct Decoded [(code i64) (size i64)])
 
-(defn cont-byte [(text (slice u8)) (i i64)] (-> i64)
+(defn cont-byte [(text String) (i i64)] (-> i64)
   (if (>= i (len text))
       -1
       (let [b (cast i64 (get text i))]
@@ -508,7 +508,7 @@
 
 ;; Decode the scalar at `i`. Malformed input decodes as U+FFFD consuming one
 ;; byte, so a width computation over arbitrary bytes always makes progress.
-(defn decode-at [(text (slice u8)) (i i64)] (-> Decoded)
+(defn decode-at [(text String) (i i64)] (-> Decoded)
   (let [b0 (cast i64 (get text i))
         bad (Decoded :code 0xFFFD :size 1)]
     (cond (< b0 0x80) (Decoded :code b0 :size 1)
@@ -546,7 +546,7 @@
 ;; Index just past the escape sequence starting at `start` (an ESC byte): CSI
 ;; (`ESC [ ... final`), OSC (`ESC ] ... BEL` or `ESC ] ... ESC \`, as used by
 ;; hyperlinks), or a two-byte escape.
-(defn skip-escape [(text (slice u8)) (start i64)] (-> i64)
+(defn skip-escape [(text String) (start i64)] (-> i64)
   (let [n (len text)]
     (if (>= (+ start 1) n)
         n
@@ -581,7 +581,7 @@
 ;;; hyperlinks) occupy no columns, so painted text measures like its plain form.
 ;;; A scalar following a zero-width joiner joins the preceding glyph and adds no
 ;;; width, so an emoji ZWJ sequence measures as one emoji.
-(defn display-width [(text (slice u8))] (-> i64)
+(defn display-width [(text String)] (-> i64)
   (let [n (len text)
         (mut i) 0
         (mut width) 0
@@ -612,16 +612,16 @@
 
 ;;; `text` followed by spaces up to `width` display columns. Text that is already
 ;;; at least that wide is returned unchanged (copied), never truncated.
-(defn pad-right [(a (dyn Allocator)) (text (slice u8)) (width i64)]
-  (-> (slice u8))
+(defn pad-right [(a (dyn Allocator)) (text String) (width i64)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) text)
     (push-spaces! (mut out) (- width (display-width text)))
     (finish! (mut out))))
 
 ;;; Spaces up to `width` display columns followed by `text`.
-(defn pad-left [(a (dyn Allocator)) (text (slice u8)) (width i64)]
-  (-> (slice u8))
+(defn pad-left [(a (dyn Allocator)) (text String) (width i64)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-spaces! (mut out) (- width (display-width text)))
     (push-str! (mut out) text)
@@ -636,13 +636,13 @@
 (defstruct Table
   [(allocator (dyn Allocator))
    (columns i64)
-   (headers (ArrayList (slice u8)))
-   (cells (ArrayList (slice u8)))
+   (headers (ArrayList String))
+   (cells (ArrayList String))
    (aligns (ArrayList Align))])
 
 (defn table-new-headless [(a (dyn Allocator)) (columns i64)] (-> Table)
   (when (< columns 1)
-    (cli-fail! "table-new-headless: a table needs at least one column")
+    (cli-fail! (cast (slice u8) "table-new-headless: a table needs at least one column"))
     0)
   (let [(mut aligns) (ArrayList::new [Align] a)
         (mut k) 0]
@@ -654,13 +654,13 @@
     (Table
       :allocator a
       :columns columns
-      :headers (ArrayList::new [(slice u8)] a)
-      :cells (ArrayList::new [(slice u8)] a)
+      :headers (ArrayList::new [String] a)
+      :cells (ArrayList::new [String] a)
       :aligns (load aligns))))
 
 ;;; A table whose header row is `headers`; the column count is its length. The
 ;;; header slice is copied, so it may be a temporary array literal.
-(defn table-new [(a (dyn Allocator)) (headers (slice (slice u8)))] (-> Table)
+(defn table-new [(a (dyn Allocator)) (headers (slice String))] (-> Table)
   (let [(mut table) (table-new-headless a (len headers))
         (mut k) 0]
     (loop (if (>= (load k) (len headers))
@@ -672,13 +672,13 @@
 
 (defn table-align! [(table (mut Table)) (column i64) (align Align)] (-> i64)
   (if (or (< column 0) (>= column (.columns table)))
-      (cli-fail! "table-align!: column index out of range")
+      (cli-fail! (cast (slice u8) "table-align!: column index out of range"))
       (set! (mut (.aligns table)) column align)))
 
 ;;; Append one row. It must have exactly as many cells as the table has columns.
-(defn table-row! [(table (mut Table)) (cells (slice (slice u8)))] (-> i64)
+(defn table-row! [(table (mut Table)) (cells (slice String))] (-> i64)
   (if (!= (len cells) (.columns table))
-      (cli-fail! "table-row!: row cell count differs from the table's column count")
+      (cli-fail! (cast (slice u8) "table-row!: row cell count differs from the table's column count"))
       (let [(mut k) 0]
         (loop (if (>= (load k) (len cells))
                   (break)
@@ -701,7 +701,7 @@
                    (term Term)
                    (table Table)
                    (widths (slice i64))
-                   (cells (slice (slice u8)))
+                   (cells (slice String))
                    (header bool)] (-> i64)
   (let [(mut line) (StrBuf::new (.allocator table))
         columns (.columns table)
@@ -724,7 +724,7 @@
                      (= (cast i64 (get text (- (load end) 1))) 32))
                 (set! end (- (load end) 1))
                 (break)))
-      (push-str! (mut out) (subslice text 0 (load end)))
+      (push-str! (mut out) (String::sub text 0 (load end)))
       (push! (mut out) 10))
     (free! (mut line))
     0))
@@ -732,7 +732,7 @@
 ;;; Render every line of `table`, each terminated by a newline. Headers, when the
 ;;; table has them, are painted muted.
 (defn table-render [(a (dyn Allocator)) (term Term) (table Table)]
-  (-> (slice u8))
+  (-> String)
   (let [columns (.columns table)
         rows (table-row-count table)
         has-header (> (len (.headers table)) 0)
@@ -801,8 +801,8 @@
 (defn push-scaled! [(out (mut StrBuf))
                     (n i64)
                     (base i64)
-                    (units (slice (slice u8)))
-                    (separator (slice u8))] (-> i64)
+                    (units (slice String))
+                    (separator String)] (-> i64)
   (if (< n base)
       (do
         (push-i64! (mut out) n)
@@ -844,29 +844,29 @@
         :else (- 0 n)))
 
 ;;; A byte count in binary units: "0 B", "512 B", "1.5 KiB", "12 KiB", "3.4 GiB".
-(defn human-bytes [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn human-bytes [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (when (< n 0) (push! (mut out) 45) 0)
     (push-scaled! (mut out) (magnitude n) 1024 BYTE_UNITS " ")
     (finish! (mut out))))
 
 ;;; A count in decimal units: "999", "1.2k", "12k", "3.4M", "2B".
-(defn human-count [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn human-count [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (when (< n 0) (push! (mut out) 45) 0)
     (push-scaled! (mut out) (magnitude n) 1000 COUNT_UNITS "")
     (finish! (mut out))))
 
 ;;; `singular` when `n` is exactly 1, `plural-form` otherwise.
-(defn plural [(n i64) (singular (slice u8)) (plural-form (slice u8))]
-  (-> (slice u8))
+(defn plural [(n i64) (singular String) (plural-form String)]
+  (-> String)
   (if (= n 1) singular plural-form))
 
 ;;; "1 run", "3 runs".
 (defn count-noun [(a (dyn Allocator))
                   (n i64)
-                  (singular (slice u8))
-                  (plural-form (slice u8))] (-> (slice u8))
+                  (singular String)
+                  (plural-form String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (push! (mut out) 32)
@@ -900,7 +900,7 @@
 ;;; A compact age for a millisecond delta (`now - then`): under a second is
 ;;; "just now", then "12s", "4m", "3h", "2d", "5mo", "1y" (each unit truncated).
 ;;; A negative delta is in the future: "in 4m".
-(defn relative-time [(a (dyn Allocator)) (delta-ms i64)] (-> (slice u8))
+(defn relative-time [(a (dyn Allocator)) (delta-ms i64)] (-> String)
   (let [seconds (/ (magnitude delta-ms) 1000)
         (mut out) (StrBuf::new a)]
     (if (< seconds 1)
@@ -911,7 +911,7 @@
     (finish! (mut out))))
 
 ;;; Like `relative-time`, with " ago" after past ages: "4m ago", "in 4m", "just now".
-(defn relative-time-ago [(a (dyn Allocator)) (delta-ms i64)] (-> (slice u8))
+(defn relative-time-ago [(a (dyn Allocator)) (delta-ms i64)] (-> String)
   (let [seconds (/ (magnitude delta-ms) 1000)
         (mut out) (StrBuf::new a)]
     (cond (< seconds 1) (push-str! (mut out) "just now")

@@ -11,7 +11,7 @@
 (import "factory.session-test" :use [fresh-home])
 (import "factory.sidebar-test" :use [ok])
 
-(defn action-is? [(plan command/Plan) (word (slice u8))] (-> bool)
+(defn action-is? [(plan command/Plan) (word String)] (-> bool)
   (= word
      (match (.action plan)
        (command/ShowGoal [] "show")
@@ -50,26 +50,26 @@
         home (fresh-home a "goal-session")
         id (match (session/create! a home "builtin" "test/model" home "Goals")
              (Ok [id] id)
-             (Err [why] (do (println "{s}" why) (assert false) "")))
-        root (session/path a home id "")]
+             (Err [why] (do (println "{s}" (cast String why)) (assert false) (cast (slice u8) ""))))
+        root (session/path a home (cast String id) "")]
     ;; This process stands in for the conversation's worker, so sending
     ;; queues the message without starting one.
-    (assert (session/set-pid! a home id (proc/pid)))
-    (assert (> (len (match (session/set-goal! a home "nope" "x" "") (Err [why] why) (Ok [_] ""))) 0))
+    (assert (session/set-pid! a home (cast String id) (proc/pid)))
+    (assert (> (len (match (session/set-goal! a home "nope" "x" "") (Err [why] why) (Ok [_] (cast (slice u8) "")))) 0))
     ;; Setting it sends the message that starts work.
-    (let [set (ok (session/set-goal! a home id "Make the build green." ""))]
+    (let [set (ok (session/set-goal! a home (cast String id) "Make the build green." ""))]
       (assert (= (goals/text set "status") "active"))
       (assert (> (jv-int (jv-get set "ref")) 0))
       (assert (starts-with (goals/text set "text") goals/START-LEAD))
       (assert (= (goals/message-label a (goals/text set "text")) "goal: Make the build green.")))
-    (assert (= (goals/text (jv-get (session/summary a home id) "goal") "status") "active"))
-    (ok (session/pause-goal! a home id))
+    (assert (= (goals/text (jv-get (session/summary a home (cast String id)) "goal") "status") "active"))
+    (ok (session/pause-goal! a home (cast String id)))
     (assert (= (goals/text (goals/view a root "assistant") "status") "paused"))
-    (ok (session/resume-goal! a home id))
+    (ok (session/resume-goal! a home (cast String id)))
     ;; The person's word resumes a blocked goal.
     (ok (goals/block! a root "assistant" "Which database?"))
-    (match (session/send! a home id "Use SQLite.") (Ok [_] 0) (Err [why] (do (println "{s}" why) (assert false))))
+    (match (session/send! a home (cast String id) "Use SQLite.") (Ok [_] 0) (Err [why] (do (println "{s}" (cast String why)) (assert false))))
     (assert (= (goals/text (goals/view a root "assistant") "status") "active"))
-    (ok (session/clear-goal! a home id))
-    (assert (jv-null? (jv-get (session/summary a home id) "goal")))
-    (session/set-pid! a home id 0)))
+    (ok (session/clear-goal! a home (cast String id)))
+    (assert (jv-null? (jv-get (session/summary a home (cast String id)) "goal")))
+    (session/set-pid! a home (cast String id) 0)))

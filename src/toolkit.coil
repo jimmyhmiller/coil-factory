@@ -19,17 +19,17 @@
 
 (defsum PolicyResult
   (PolicyOk [(policy sandbox/SandboxPolicy)])
-  (PolicyBad [(message (slice u8))]))
+  (PolicyBad [(message String)]))
 
 ;;; `isolation` is the site setting: "none" or "sandbox". A site that asks for
 ;;; a sandbox on a machine without one is refused, never run unconfined.
 (defn policy-for [(a (dyn Allocator))
                   (workspace ws/Workspace)
-                  (isolation (slice u8))] (-> PolicyResult)
+                  (isolation String)] (-> PolicyResult)
   (if (= isolation "none")
       (PolicyOk (sandbox/NoSandbox))
       (match (sandbox/workspace-sandbox-options a workspace true)
-        (Err [message] (PolicyBad message))
+        (Err [message] (PolicyBad (cast String message)))
         (Ok [options]
             (let [policy (sandbox/sandbox-detect a options)]
               (match policy
@@ -37,26 +37,26 @@
                                    (PolicyBad "this site's isolation is \"sandbox\" but this machine has neither sandbox-exec nor bwrap"))
                 (_ (PolicyOk policy))))))))
 
-(defn split-groups [(a (dyn Allocator)) (tools (slice u8))]
-  (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn split-groups [(a (dyn Allocator)) (tools String)]
+  (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for raw (iter (split a tools ","))
       (let [name (trim raw)]
-        (when (> (len name) 0) (push! [(slice u8)] (mut out) name) 0)))
+        (when (> (len name) 0) (push! (mut out) name) 0)))
     (load out)))
 
 ;;; Register the tools named in `tools` ("files, shell") over the workspace.
 ;;; Returns a problem description, or None.
 (defn add-tool-groups! [(a (dyn Allocator))
                         (registry (mut ToolRegistry))
-                        (workspace-path (slice u8))
-                        (tools (slice u8))
-                        (isolation (slice u8))] (-> (Option (slice u8)))
+                        (workspace-path String)
+                        (tools String)
+                        (isolation String)] (-> (Option (slice u8)))
   (match (ws/workspace-open a workspace-path)
     (Err [message] (Some message))
     (Ok [workspace]
         (match (policy-for a workspace isolation)
-          (PolicyBad [message] (Some message))
+          (PolicyBad [message] (Some (cast (slice u8) message)))
           (PolicyOk [policy]
                     (let [groups (split-groups a tools)]
                       (match (bundle/standard-tools a
@@ -79,20 +79,20 @@
                                           (set! i (+ (load i) 1)))))
                               (None))))))))))
 
-(defstruct GateRun [(ok bool) (exit i64) (output (slice u8)) (cancelled bool)])
+(defstruct GateRun [(ok bool) (exit i64) (output String) (cancelled bool)])
 
 ;;; Run a station's gate in the workspace, cancellable through `control`.
 (defn run-gate [(a (dyn Allocator))
-                (workspace-path (slice u8))
-                (gate (slice u8))
-                (isolation (slice u8))
+                (workspace-path String)
+                (gate String)
+                (isolation String)
                 (control (dyn AgentControl))] (-> GateRun)
   (match (ws/workspace-open a workspace-path)
     (Err [message]
          (GateRun
            :ok false
            :exit -1
-           :output message
+           :output (cast String message)
            :cancelled false))
     (Ok [workspace]
         (match (policy-for a workspace isolation)
@@ -117,7 +117,7 @@
                              (GateRun
                                :ok false
                                :exit -1
-                               :output message
+                               :output (cast String message)
                                :cancelled false))
                         (Ok [ran]
                             (let [result ran
@@ -136,7 +136,7 @@
                                       (.output result))
                                 :cancelled (.cancelled result)))))))))))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))

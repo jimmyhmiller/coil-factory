@@ -11,53 +11,53 @@
 
 ;;; The one directory an agent works in. `root` is absolute and canonical (the
 ;;; result of `realpath`), with no trailing slash unless it is "/" itself.
-(defstruct Workspace [(root (slice u8))])
+(defstruct Workspace [(root String)])
 
 ;;; A model-supplied path after it has been checked. `absolute` is what the
 ;;; tools open; `relative` is the normalized workspace-relative spelling ("."
 ;;; for the root) used in messages.
-(defstruct ResolvedPath [(absolute (slice u8)) (relative (slice u8))])
+(defstruct ResolvedPath [(absolute String) (relative String)])
 
-(defn workspace-root [(workspace Workspace)] (-> (slice u8))
+(defn workspace-root [(workspace Workspace)] (-> String)
   (.root workspace))
 
 ;;; Open a workspace at an absolute directory path. The root is canonicalized
 ;;; with realpath, so later containment checks compare canonical paths.
-(defn workspace-open [(a (dyn Allocator)) (path (slice u8))] (-> (Result Workspace (slice u8)))
-  (cond (= (len path) 0) (Err "workspace root is empty; pass an absolute directory path")
+(defn workspace-open [(a (dyn Allocator)) (path String)] (-> (Result Workspace (slice u8)))
+  (cond (= (len path) 0) (Err (cast (slice u8) "workspace root is empty; pass an absolute directory path"))
         (!= (get path 0) (primitive/cast u8 #\/))
-          (Err (join3 a "workspace root " (quoted a path) " is not an absolute path"))
+          (Err (cast (slice u8) (join3 a "workspace root " (quoted a path) " is not an absolute path")))
         :else
           (match (sys/real-path a path)
             (sys/PathErrno [code]
-                           (Err (join3 a
+                           (Err (cast (slice u8) (join3 a
                                        "cannot open workspace root "
                                        (quoted a path)
-                                       (join2 a ": " (sys/errno-text code)))))
+                                       (join2 a ": " (sys/errno-text code))))))
             (sys/PathOk [real]
                         (if (sys/directory? a real)
                             (Ok (Workspace :root real))
-                            (Err (join3 a "workspace root " (quoted a path) " is not a directory")))))))
+                            (Err (cast (slice u8) (join3 a "workspace root " (quoted a path) " is not a directory"))))))))
 
 ;;; Whether a canonical absolute path is the root or lies beneath it.
-(defn workspace-contains? [(workspace Workspace) (absolute (slice u8))] (-> bool)
+(defn workspace-contains? [(workspace Workspace) (absolute String)] (-> bool)
   (let [root (.root workspace)
         n (len root)]
     (cond (= root "/") (and (> (len absolute) 0) (= (get absolute 0) (primitive/cast u8 #\/)))
           (= absolute root) true
           (<= (len absolute) n) false
-          :else (and (= (subslice absolute 0 n) root)
+          :else (and (= (String::sub absolute 0 n) root)
                      (= (get absolute n) (primitive/cast u8 #\/))))))
 
 ;;; The lexical parent of an absolute path ("/a/b" -> "/a", "/a" -> "/").
-(defn parent-path [(path (slice u8))] (-> (slice u8))
+(defn parent-path [(path String)] (-> String)
   (let [(mut i) (- (len path) 1)]
     (loop (if (or (<= (load i) 0) (= (get path (load i)) (primitive/cast u8 #\/)))
               (break)
               (set! i (- (load i) 1))))
-    (if (<= (load i) 0) "/" (subslice path 0 (load i)))))
+    (if (<= (load i) 0) "/" (String::sub path 0 (load i)))))
 
-(defn has-nul? [(path (slice u8))] (-> bool)
+(defn has-nul? [(path String)] (-> bool)
   (let [(mut i) 0
         (mut found) false]
     (loop (if (or (load found) (>= (load i) (len path)))
@@ -70,8 +70,8 @@
 
 ;;; Split a relative path into components, dropping empty and "." parts and
 ;;; applying "..". None when ".." would climb above the root.
-(defn normalize-components [(a (dyn Allocator)) (path (slice u8))] (-> (Option (ArrayList (slice u8))))
-  (let [(mut parts) (ArrayList::new [(slice u8)] a)
+(defn normalize-components [(a (dyn Allocator)) (path String)] (-> (Option (ArrayList String)))
+  (let [(mut parts) (ArrayList::new [String] a)
         n (len path)
         (mut start) 0
         (mut i) 0
@@ -79,7 +79,7 @@
     (loop (if (or (load escaped) (> (load i) n))
               (break)
               (do (when (or (= (load i) n) (= (get path (load i)) (primitive/cast u8 #\/)))
-                    (let [part (subslice path (load start) (load i))]
+                    (let [part (String::sub path (load start) (load i))]
                       (cond (= (len part) 0) 0
                             (= part ".") 0
                             (= part "..") (match (pop! (mut parts))
@@ -94,7 +94,7 @@
         (do (free! (mut parts)) (None))
         (Some (load parts)))))
 
-(defn join-components [(a (dyn Allocator)) (parts (ArrayList (slice u8)))] (-> (slice u8))
+(defn join-components [(a (dyn Allocator)) (parts (ArrayList String))] (-> String)
   (if (= (len parts) 0)
       "."
       (let [(mut b) (StrBuf::new a)
@@ -108,64 +108,64 @@
                       (set! i (+ (load i) 1)))))
         (finish! (mut b)))))
 
-(defn absolute-error [(a (dyn Allocator)) (workspace Workspace) (path (slice u8))] (-> (slice u8))
+(defn absolute-error [(a (dyn Allocator)) (workspace Workspace) (path String)] (-> (slice u8))
   (let [root (.root workspace)
         inside (and (> (len path) (+ (len root) 1))
                     (workspace-contains? workspace path))]
     (if inside
-        (join3 a
+        (cast (slice u8) (join3 a
                (join3 a "path " (quoted a path) " is absolute. Pass it relative to the workspace root instead: ")
-               (quoted a (subslice path (+ (len root) 1) (len path)))
-               ".")
-        (join3 a
+               (quoted a (String::sub path (+ (len root) 1) (len path)))
+               "."))
+        (cast (slice u8) (join3 a
                "path "
                (quoted a path)
-               " is absolute. Tools only reach files inside the workspace; pass a path relative to the workspace root, such as \"src/main.coil\"."))))
+               " is absolute. Tools only reach files inside the workspace; pass a path relative to the workspace root, such as \"src/main.coil\".")))))
 
 ;;; The workspace-relative spelling of a lexical absolute path under the root.
-(defn relative-of [(workspace Workspace) (absolute (slice u8))] (-> (slice u8))
+(defn relative-of [(workspace Workspace) (absolute String)] (-> String)
   (let [root (.root workspace)
         skip (if (= root "/") 1 (+ (len root) 1))]
     (if (<= (len absolute) skip)
         "."
-        (subslice absolute skip (len absolute)))))
+        (String::sub absolute skip (len absolute)))))
 
 ;;; Check that the path's existing prefix, after following every symbolic
 ;;; link, stays inside the workspace. Components that do not exist yet cannot
 ;;; be links, except a dangling link, which is refused.
 (defn check-links [(a (dyn Allocator))
                    (workspace Workspace)
-                   (relative (slice u8))
-                   (absolute (slice u8))] (-> (Result i64 (slice u8)))
+                   (relative String)
+                   (absolute String)] (-> (Result i64 (slice u8)))
   (let [(mut candidate) absolute
         (mut outcome) (: (Ok 0) (Result i64 (slice u8)))]
     (loop (match (sys/real-path a (load candidate))
             (sys/PathOk [real]
                         (do (when (not (workspace-contains? workspace real))
                               (set! outcome
-                                    (Err (join3 a
+                                    (Err (cast (slice u8) (join3 a
                                                 (join3 a "path " (quoted a relative) " resolves through a symbolic link to ")
                                                 (quoted a real)
-                                                ", which is outside the workspace. Only paths inside the workspace are allowed.")))
+                                                ", which is outside the workspace. Only paths inside the workspace are allowed."))))
                               0)
                             (break)))
             (sys/PathErrno [code]
                            (cond (and (= code sys/ENOENT) (sys/symlink? a (load candidate)))
                                    (do (set! outcome
-                                             (Err (join3 a
+                                             (Err (cast (slice u8) (join3 a
                                                          (join3 a "path " (quoted a relative) " goes through the symbolic link ")
                                                          (quoted a (relative-of workspace (load candidate)))
-                                                         ", whose target does not exist. Refusing to follow it.")))
+                                                         ", whose target does not exist. Refusing to follow it."))))
                                        (break))
                                  (and (or (= code sys/ENOENT) (= code sys/ENOTDIR))
                                       (> (len (load candidate)) (len (.root workspace))))
                                    (set! candidate (parent-path (load candidate)))
                                  :else
                                    (do (set! outcome
-                                             (Err (join3 a
+                                             (Err (cast (slice u8) (join3 a
                                                          "cannot resolve path "
                                                          (quoted a relative)
-                                                         (join2 a ": " (sys/errno-text code)))))
+                                                         (join2 a ": " (sys/errno-text code))))))
                                        (break))))))
     (load outcome)))
 
@@ -173,20 +173,20 @@
 ;;; NUL bytes, absolute paths, ".." that climbs above the root, and symbolic
 ;;; links whose targets leave the workspace. The messages say what to do
 ;;; instead, because the model reads them.
-(defn resolve [(a (dyn Allocator)) (workspace Workspace) (path (slice u8))] (-> (Result ResolvedPath (slice u8)))
+(defn resolve [(a (dyn Allocator)) (workspace Workspace) (path String)] (-> (Result ResolvedPath (slice u8)))
   (cond (= (len path) 0)
-          (Err "path is empty. Pass a path relative to the workspace root, such as \"src/main.coil\", or \".\" for the root.")
+          (Err (cast (slice u8) "path is empty. Pass a path relative to the workspace root, such as \"src/main.coil\", or \".\" for the root."))
         (has-nul? path)
-          (Err "path contains a NUL byte. Pass a plain path relative to the workspace root.")
+          (Err (cast (slice u8) "path contains a NUL byte. Pass a plain path relative to the workspace root."))
         (= (get path 0) (primitive/cast u8 #\/))
           (Err (absolute-error a workspace path))
         :else
           (match (normalize-components a path)
             (None []
-                 (Err (join3 a
+                 (Err (cast (slice u8) (join3 a
                              "path "
                              (quoted a path)
-                             " uses \"..\" to leave the workspace. Only paths inside the workspace are allowed.")))
+                             " uses \"..\" to leave the workspace. Only paths inside the workspace are allowed."))))
             (Some [parts]
                 (let [relative (join-components a parts)
                       root (.root workspace)

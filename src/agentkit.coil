@@ -47,30 +47,30 @@
 ;;; fails the call, with the goal's last state in the result.
 
 (defstruct AgentCall
-  [(input (slice u8))
+  [(input String)
    ;;; "" for the agent's own `model:`, then the site's default.
-   (model (slice u8))
+   (model String)
    ;;; "" for the agent's own `harness:`, then the site's default.
-   (harness (slice u8))
+   (harness String)
    ;;; Where the agent works: its tool groups' directory, and the directory
    ;;; its commands may write. "" when it has neither tool groups nor commands.
-   (workdir (slice u8))
+   (workdir String)
    ;;; Where its commands are found (its `AgentEntry` home); "" runs them in
    ;;; `workdir`.
-   (home (slice u8))
+   (home String)
    ;;; Where an outside harness keeps the conversation. "" is a temporary
    ;;; directory, removed afterwards; a caller that wants to continue an
    ;;; OpenCode or Codex conversation from the checkpoint names one to keep.
-   (state-dir (slice u8))
+   (state-dir String)
    ;;; The program that answers `_mcp-agent` for an outside harness; "" is
    ;;; this program, which must then dispatch it to `agent-server-main`.
-   (server-program (slice u8))
+   (server-program String)
    ;;; An objective to pursue until a reviewer confirms it; "" for none.
-   (goal (slice u8))
+   (goal String)
    ;;; Who judges the goal; "" for the site's `goal_reviewers`.
-   (goal-reviewers (slice u8))])
+   (goal-reviewers String)])
 
-(defn agent-call [(input (slice u8)) (workdir (slice u8)) (home (slice u8))]
+(defn agent-call [(input String) (workdir String) (home String)]
   (-> AgentCall)
   (AgentCall
     :input input
@@ -88,20 +88,20 @@
    ;;; Every collect-tool call that passed its checks and was not retracted,
    ;;; in order. Kept when the agent fails too, as what it had reported.
    (reports (ArrayList Report))
-   (summary (slice u8))
+   (summary String)
    ;;; Why the agent did not finish; "" when `ok`.
-   (failure (slice u8))
+   (failure String)
    ;;; The model, and the harness when it is not the builtin one.
-   (label (slice u8))
+   (label String)
    (input-tokens i64)
    ;;; The part of `input-tokens` served from the provider's prompt cache.
    (cached-input-tokens i64)
    (output-tokens i64)
    ;;; Why the token counts are too low, when the harness could not count
    ;;; every run; "" when they are complete.
-   (usage-unknown (slice u8))
+   (usage-unknown String)
    ;;; The conversation, for `harness-restore!`; "" when it never started.
-   (checkpoint (slice u8))
+   (checkpoint String)
    ;;; The goal's last state, for a call with one; JNull otherwise.
    (goal JVal)])
 
@@ -133,7 +133,7 @@
    (input i64)
    (cached i64)
    (output i64)
-   (unknown (slice u8))])
+   (unknown String)])
 
 (defn counting-new [(a (dyn Allocator)) (inner (dyn AgentObserver))]
   (-> Counting)
@@ -165,12 +165,12 @@
         (_ 0))
       (observe (.inner self) event))))
 
-(defn kit-cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn kit-cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn failed-result [(a (dyn Allocator)) (failure (slice u8))] (-> AgentResult)
+(defn failed-result [(a (dyn Allocator)) (failure String)] (-> AgentResult)
   (AgentResult
     :ok false
     :reports (ArrayList::new [Report] a)
@@ -198,9 +198,9 @@
 ;;; read. `prefix` is what the harness puts in front of its tools' names.
 (defn agent-system-prompt [(a (dyn Allocator))
                            (spec (ptr AgentSpec))
-                           (workdir (slice u8))
-                           (tools-note (slice u8))
-                           (prefix (slice u8))] (-> (slice u8))
+                           (workdir String)
+                           (tools-note String)
+                           (prefix String)] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut collect) (StrBuf::new a)
         (mut rules) (StrBuf::new a)]
@@ -266,15 +266,15 @@
                          "` with a short summary. Until then, every reply calls a tool."]))
     (finish! (mut out))))
 
-(defn agent-input-message [(a (dyn Allocator)) (input (slice u8))]
-  (-> (slice u8))
+(defn agent-input-message [(a (dyn Allocator)) (input String)]
+  (-> String)
   (kit-cat a ["<input>\n" input "\n</input>"]))
 
 (const REMINDER
        "You replied without calling a tool. Only your tool calls are kept: use your tools, then call `done`.")
 
 ;;; What an agent with a goal is told about it, after its instructions.
-(defn goal-note [(a (dyn Allocator)) (prefix (slice u8))] (-> (slice u8))
+(defn goal-note [(a (dyn Allocator)) (prefix String)] (-> String)
   (kit-cat a
            ["\n\n## Your goal\n\nYou also have a goal, which `"
             prefix
@@ -287,15 +287,15 @@
             prefix
             "goal_blocked` if you cannot go on."]))
 
-(defn goal-accepted-message [(a (dyn Allocator)) (prefix (slice u8))] (-> (slice u8))
+(defn goal-accepted-message [(a (dyn Allocator)) (prefix String)] (-> String)
   (kit-cat a
            ["[goal] A reviewer accepted your claim: the goal is achieved. Call `"
             prefix
             DONE-TOOL
             "` with a short summary."]))
 
-(defn goal-open-message [(a (dyn Allocator)) (prefix (slice u8)) (status (slice u8))]
-  (-> (slice u8))
+(defn goal-open-message [(a (dyn Allocator)) (prefix String) (status String)]
+  (-> String)
   (kit-cat a
            ["[goal] The goal is "
             status
@@ -314,7 +314,7 @@
    (host (dyn goal-loop/GoalHost))
    (judge (dyn goal-loop/GoalJudge))
    ;;; What the harness puts in front of the goal tools' names.
-   (prefix (slice u8))])
+   (prefix String)])
 
 ;;; A call's goal records nothing as it goes; the result carries its last
 ;;; state.
@@ -359,31 +359,31 @@
 (defsum GateOutcome
   (GatePassed)
   ;;; The check ran and did not pass; what it said goes back to the agent.
-  (GateFailed [(report (slice u8))])
+  (GateFailed [(report String)])
   ;;; The check could not be made; the agent fails.
-  (GateBroken [(message (slice u8))]))
+  (GateBroken [(message String)]))
 
 ;;; What checks an agent's results when it calls `done`. `results` is
 ;;; `{"agent": …, "summary": …, "reports": [...]}`.
 (deftrait ResultGate [Self]
-  (gate-check [(self (ptr Self)) (a (dyn Allocator)) (results (slice u8))]
+  (gate-check [(self (ptr Self)) (a (dyn Allocator)) (results String)]
     (-> GateOutcome)))
 
 (defstruct NoGate [(unused u8)])
 
 (impl ResultGate NoGate
-  (gate-check [(self (ptr NoGate)) (a (dyn Allocator)) (results (slice u8))]
+  (gate-check [(self (ptr NoGate)) (a (dyn Allocator)) (results String)]
     (-> GateOutcome)
     (GatePassed)))
 
 ;;; The agent's `gate:` command, with the results on its standard input.
 (defstruct CommandGate
-  [(command (slice u8)) (place AgentPlace) (control (dyn AgentControl))])
+  [(command String) (place AgentPlace) (control (dyn AgentControl))])
 
 (impl ResultGate CommandGate
   (gate-check [(self (ptr CommandGate))
                (a (dyn Allocator))
-               (results (slice u8))] (-> GateOutcome)
+               (results String)] (-> GateOutcome)
     (let [context
             (box! a
                   ControlledContext
@@ -399,7 +399,7 @@
                                   ["the gate `"
                                    (.command self)
                                    "` could not run: "
-                                   message])))
+                                   (cast String message)])))
         (Ok [finished]
             (let [(mut ran) finished]
               (cond (command-ok? (mut ran)) (GatePassed)
@@ -423,11 +423,11 @@
 (defn converse! [(a (dyn Allocator))
                  (harness (dyn Harness))
                  (spec (ptr AgentSpec))
-                 (input (slice u8))
-                 (system (slice u8))
+                 (input String)
+                 (system String)
                  (sink (ptr Collected))
                  (gate (dyn ResultGate))
-                 (results-file (slice u8))
+                 (results-file String)
                  (goal (Option GoalRun))] (-> AgentResult)
   (let [(mut reminded) false
         (mut accepted) false
@@ -462,7 +462,7 @@
                           (harness-add-user! harness (goal-open-message a prefix open))
                           (continue))
                         (match loaded
-                          (Err [message] (do (set! failure message) (break)))
+                          (Err [message] (do (set! failure (cast String message)) (break)))
                           (Ok [_]
                               (let [results (jv-object a)]
                                 (jv-put! results "agent" (JStr (.name spec)))
@@ -566,27 +566,27 @@
 
 ;;; A new directory for one call's state, canonical (the macOS sandbox
 ;;; compares resolved paths).
-(defn make-temp-dir [(a (dyn Allocator)) (name (slice u8))]
+(defn make-temp-dir [(a (dyn Allocator)) (name String)]
   (-> (Result (slice u8) (slice u8)))
   (match (ids/random-hex a 8)
-    (Err [e] (Err "could not make a name for the agent's temporary directory"))
+    (Err [e] (Err (cast (slice u8) "could not make a name for the agent's temporary directory")))
     (Ok [hex]
         (let [path
                 (path-join a
                            (env-or a "TMPDIR" "/tmp")
-                           (kit-cat a ["factory-agent-" name "-" hex]))]
+                           (kit-cat a ["factory-agent-" name "-" (cast String hex)]))]
           (match (atomic/ensure-dir! a path 448)
-            (Err [e] (Err (kit-cat a ["could not create " path])))
+            (Err [e] (Err (cast (slice u8) (kit-cat a ["could not create " path]))))
             (Ok [_]
                 (Ok (match (real-path a path)
                       (Some [canonical] canonical)
-                      (None [] path)))))))))
+                      (None [] (cast (slice u8) path))))))))))
 
-(defn write-state! [(a (dyn Allocator)) (path (slice u8)) (text (slice u8))]
+(defn write-state! [(a (dyn Allocator)) (path String) (text String)]
   (-> (Option (slice u8)))
   (match (atomic/write-file-atomic! a path text 384)
     (Ok [_] (None))
-    (Err [e] (Some (kit-cat a ["could not write " path])))))
+    (Err [e] (Some (cast (slice u8) (kit-cat a ["could not write " path]))))))
 
 ;;; Run `spec` on `call.input`. `observer` sees everything the agent does,
 ;;; and `control` may pause or cancel it (`Unobserved` and `Unattended` for
@@ -656,7 +656,7 @@
 
 (defn base-request [(spec (ptr AgentSpec))
                     (call AgentCall)
-                    (harness-name (slice u8))] (-> AgentRequest)
+                    (harness-name String)] (-> AgentRequest)
   (AgentRequest
     :service-tier ""
     :harness harness-name
@@ -689,10 +689,10 @@
                 (config (ptr SiteConfig))
                 (spec (ptr AgentSpec))
                 (call AgentCall)
-                (root (slice u8))
+                (root String)
                 (watching (ptr goal-loop/GoalWatch))
                 (control (dyn AgentControl))
-                (prefix (slice u8))] (-> (Option GoalRun))
+                (prefix String)] (-> (Option GoalRun))
   (if (= (len (.goal call)) 0)
       (None)
       (Some (GoalRun
@@ -716,19 +716,19 @@
 (defn goal-problem [(a (dyn Allocator))
                     (spec (ptr AgentSpec))
                     (call AgentCall)
-                    (root (slice u8))] (-> (slice u8))
+                    (root String)] (-> String)
   (cond (= (len (.goal call)) 0) ""
         (= (len (.workdir call)) 0)
           "a goal needs a directory to work in: its reviewer judges what is there"
         :else
           (match (goals/set-goal! a root (.name spec) (.goal call) "you" (.goal-reviewers call))
             (Ok [_] "")
-            (Err [why] (kit-cat a ["the goal could not be set: " why])))))
+            (Err [why] (kit-cat a ["the goal could not be set: " (cast String why)])))))
 
 (defn with-goal-note [(a (dyn Allocator))
                       (call AgentCall)
-                      (system (slice u8))
-                      (prefix (slice u8))] (-> (slice u8))
+                      (system String)
+                      (prefix String)] (-> String)
   (if (= (len (.goal call)) 0) system (kit-cat a [system (goal-note a prefix)])))
 
 ;;; The builtin harness: the tools run here.
@@ -736,7 +736,7 @@
                        (config (ptr SiteConfig))
                        (spec (ptr AgentSpec))
                        (call AgentCall)
-                       (harness-name (slice u8))
+                       (harness-name String)
                        (place AgentPlace)
                        (gate (dyn ResultGate))
                        (observer (dyn AgentObserver))
@@ -748,8 +748,8 @@
           root (cond (= (len (.goal call)) 0) ""
                      temporary
                        (match (make-temp-dir a (.name spec))
-                         (Err [message] (return-from :inside (failed-result a message)))
-                         (Ok [made] made))
+                         (Err [message] (return-from :inside (failed-result a (cast String message))))
+                         (Ok [made] (cast String made)))
                      :else
                        (match (atomic/ensure-dir! a (.state-dir call) 448)
                          (Err [_]
@@ -761,7 +761,7 @@
             (if (> (len problem) 0)
                 (failed-result a problem)
                 (match (agent-tool-list a spec (.input call) place sink context)
-                  (Err [message] (failed-result a message))
+                  (Err [message] (failed-result a (cast String message)))
                   (Ok [made]
                       (let [(mut tools) made
                             (mut offered) (ArrayList::new [(dyn Tool)] a)
@@ -821,7 +821,7 @@
                     (config (ptr SiteConfig))
                     (spec (ptr AgentSpec))
                     (call AgentCall)
-                    (harness-name (slice u8))
+                    (harness-name String)
                     (place AgentPlace)
                     (gate (dyn ResultGate))
                     (observer (dyn AgentObserver))
@@ -833,7 +833,7 @@
               (if temporary
                   (match (make-temp-dir a (.name spec))
                     (Err [message]
-                         (return-from :outside (failed-result a message)))
+                         (return-from :outside (failed-result a (cast String message))))
                     (Ok [made] made))
                   (match (atomic/ensure-dir! a (.state-dir call) 448)
                     (Err [e]
@@ -846,20 +846,20 @@
                     (Ok [_]
                         (match (real-path a (.state-dir call))
                           (Some [p] p)
-                          (None [] (.state-dir call))))))
-            agent-file (path-join a dir "agent.md")
-            input-file (path-join a dir "input.txt")
-            results-file (path-join a dir "results.jsonl")
-            error-file (path-join a dir "tools-error.txt")
+                          (None [] (cast (slice u8) (.state-dir call)))))))
+            agent-file (path-join a (cast String dir) "agent.md")
+            input-file (path-join a (cast String dir) "input.txt")
+            results-file (path-join a (cast String dir) "results.jsonl")
+            error-file (path-join a (cast String dir) "tools-error.txt")
             result
               (block :prepared
                 (match (write-state! a agent-file (.source spec))
                   (Some [message]
-                        (return-from :prepared (failed-result a message)))
+                        (return-from :prepared (failed-result a (cast String message))))
                   (None [] 0))
                 (match (write-state! a input-file (.input call))
                   (Some [message]
-                        (return-from :prepared (failed-result a message)))
+                        (return-from :prepared (failed-result a (cast String message))))
                   (None [] 0))
                 ;; A fresh call starts with no reports and no error.
                 (atomic/unlink-path a results-file)
@@ -868,15 +868,15 @@
                         (if (> (len (.server-program call)) 0)
                             (.server-program call)
                             (self-executable a))
-                      (mut server) (ArrayList::new [(slice u8)] a)
+                      (mut server) (ArrayList::new [String] a)
                       sink (box! a Collected (collected-new a))
                       counting (box! a Counting (counting-new a observer))
                       watching (box! a goal-loop/GoalWatch (goal-loop/watch counting))
-                      problem (goal-problem a spec call dir)
+                      problem (goal-problem a spec call (cast String dir))
                       (mut request) (base-request spec call harness-name)]
                   (when (> (len problem) 0)
                     (return-from :prepared (failed-result a problem)))
-                  (set! (.run-dir request) dir)
+                  (set! (.run-dir request) (cast String dir))
                   (for word (iter [program
                                    "_mcp-agent"
                                    "--agent"
@@ -897,7 +897,7 @@
                                    (.isolation config)])
                     (push! (mut server) word))
                   (when (> (len (.goal call)) 0)
-                    (for word (iter ["--goal-root" dir "--goal-agent" (.name spec)])
+                    (for word (iter ["--goal-root" (cast String dir) "--goal-agent" (.name spec)])
                       (push! (mut server) word))
                     0)
                   (set! (.agent-server request) (slice server))
@@ -930,7 +930,7 @@
                                                              config
                                                              spec
                                                              call
-                                                             dir
+                                                             (cast String dir)
                                                              watching
                                                              control
                                                              (.tool-prefix ready)))]
@@ -942,10 +942,10 @@
                                       (Ok [found]
                                           (match found
                                             (Some [text]
-                                                  (when (> (len (trim text)) 0)
+                                                  (when (> (len (trim (cast String text))) 0)
                                                     (set! (.failure result)
                                                           (kit-cat a
-                                                                   [(trim text)
+                                                                   [(trim (cast String text))
                                                                     " ("
                                                                     (.failure result)
                                                                     ")"]))
@@ -954,7 +954,7 @@
                                       (Err [e] 0))
                                     0)
                                   (load result))))))]
-        (when temporary (atomic/remove-tree! a dir) 0)
+        (when temporary (atomic/remove-tree! a (cast String dir)) 0)
         result)))
 
 ;;; The result as JSON: what `factory agent run` prints.
@@ -966,7 +966,7 @@
 ;;; with `"failure": "…"` when `ok` is false, and `"goal": {…}` (its last
 ;;; state: status, round, reason, the reviewers' notes) for a call with one.
 (defn agent-result-json [(a (dyn Allocator))
-                         (name (slice u8))
+                         (name String)
                          (result (ptr AgentResult))] (-> JVal)
   (let [out (jv-object a)
         usage (jv-object a)]
@@ -990,20 +990,20 @@
 ;; Serving an agent's tools to an outside harness
 
 (defstruct ServerArgs
-  [(agent (slice u8))
-   (input (slice u8))
-   (results (slice u8))
-   (error (slice u8))
-   (workdir (slice u8))
-   (home (slice u8))
-   (site-home (slice u8))
-   (isolation (slice u8))
-   (ready (slice u8))
-   (sidebar-root (slice u8))
-   (sidebar-agent (slice u8))
+  [(agent String)
+   (input String)
+   (results String)
+   (error String)
+   (workdir String)
+   (home String)
+   (site-home String)
+   (isolation String)
+   (ready String)
+   (sidebar-root String)
+   (sidebar-agent String)
    ;;; Where the call's goal is kept, and its scope; "" without a goal.
-   (goal-root (slice u8))
-   (goal-agent (slice u8))])
+   (goal-root String)
+   (goal-agent String)])
 
 (defn server-args [(args (slice (slice u8)))] (-> ServerArgs)
   (let [(mut out)
@@ -1026,25 +1026,25 @@
               (break)
               (let [flag (get args (load i))
                     value (get args (+ (load i) 1))]
-                (cond (= flag "--agent") (set! (.agent out) value)
-                      (= flag "--input") (set! (.input out) value)
-                      (= flag "--results") (set! (.results out) value)
-                      (= flag "--error") (set! (.error out) value)
-                      (= flag "--workdir") (set! (.workdir out) value)
-                      (= flag "--home") (set! (.home out) value)
-                      (= flag "--site-home") (set! (.site-home out) value)
-                      (= flag "--isolation") (set! (.isolation out) value)
-                      (= flag "--ready") (set! (.ready out) value)
-                      (= flag "--sidebar-root") (set! (.sidebar-root out) value)
-                      (= flag "--sidebar-agent")
-                        (set! (.sidebar-agent out) value)
-                      (= flag "--goal-root") (set! (.goal-root out) value)
-                      (= flag "--goal-agent") (set! (.goal-agent out) value)
+                (cond (= (cast String flag) "--agent") (set! (.agent out) (cast String value))
+                      (= (cast String flag) "--input") (set! (.input out) (cast String value))
+                      (= (cast String flag) "--results") (set! (.results out) (cast String value))
+                      (= (cast String flag) "--error") (set! (.error out) (cast String value))
+                      (= (cast String flag) "--workdir") (set! (.workdir out) (cast String value))
+                      (= (cast String flag) "--home") (set! (.home out) (cast String value))
+                      (= (cast String flag) "--site-home") (set! (.site-home out) (cast String value))
+                      (= (cast String flag) "--isolation") (set! (.isolation out) (cast String value))
+                      (= (cast String flag) "--ready") (set! (.ready out) (cast String value))
+                      (= (cast String flag) "--sidebar-root") (set! (.sidebar-root out) (cast String value))
+                      (= (cast String flag) "--sidebar-agent")
+                        (set! (.sidebar-agent out) (cast String value))
+                      (= (cast String flag) "--goal-root") (set! (.goal-root out) (cast String value))
+                      (= (cast String flag) "--goal-agent") (set! (.goal-agent out) (cast String value))
                       :else 0)
                 (set! i (+ (load i) 2)))))
     (load out)))
 
-(defn server-fail [(a (dyn Allocator)) (args ServerArgs) (message (slice u8))]
+(defn server-fail [(a (dyn Allocator)) (args ServerArgs) (message String)]
   (-> i64)
   (do
     (when (> (len (.error args)) 0)
@@ -1074,7 +1074,7 @@
                                    (kit-cat a
                                             ["no agent file at " (.agent args)])))
                 (Some [text]
-                      (match (parse-agent a text)
+                      (match (parse-agent a (cast String text))
                         (AgentSpecBad [problems]
                                       (server-fail a
                                                    args
@@ -1087,8 +1087,8 @@
                                                (Ok [found]
                                                    (match found
                                                      (Some [t] t)
-                                                     (None [] "")))
-                                               (Err [e] ""))
+                                                     (None [] (cast (slice u8) ""))))
+                                               (Err [e] (cast (slice u8) "")))
                                            ;; Started again (Codex does on each resume), it
                                            ;; goes on from the reports already made.
                                            sink
@@ -1099,7 +1099,7 @@
                                                       :serve
                                                         (server-fail a
                                                                      args
-                                                                     message)))
+                                                                     (cast String message))))
                                                (Ok [resumed]
                                                    (box! a Collected resumed)))
                                            place
@@ -1113,12 +1113,12 @@
                                                    (NeverCancelled :unused 0))]
                                        (match (agent-tool-list a
                                                                (mut spec)
-                                                               input
+                                                               (cast String input)
                                                                place
                                                                sink
                                                                context)
                                          (Err [message]
-                                              (server-fail a args message))
+                                              (server-fail a args (cast String message)))
                                          (Ok [made]
                                              (let [(mut tools) made
                                                    (mut registry)

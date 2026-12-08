@@ -22,28 +22,28 @@
 ;;; Starting and stopping the hub, and the machines it reaches.
 
 (defn site-line [(a (dyn Allocator)) (term style/Term) (site JVal)]
-  (-> (ArrayList (slice u8)))
-  (let [(mut cells) (ArrayList::new [(slice u8)] a)
+  (-> (ArrayList String))
+  (let [(mut cells) (ArrayList::new [String] a)
         status (str-field site "status")
         up (= status "up")]
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (if up
                (style/ok a term "●")
                (if (= status "connecting")
                    (style/warn a term "◌")
                    (style/err a term "●"))))
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (style/strong a term (str-field site "name")))
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (style/muted a
                         term
                         (if (= (str-field site "kind") "ssh")
                             (str-field site "ssh")
                             "this machine")))
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (if up
                (style/ok a term "up")
@@ -51,7 +51,7 @@
                          term
                          (if (= status "connecting") (amber) (soft-red))
                          status)))
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (if up
                (join a
@@ -62,7 +62,7 @@
                                 ["/" (int-text a (int-field site "max_runs"))]))
                       " running"])
                ""))
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (if up
                (style/muted a
@@ -75,7 +75,7 @@
                                        (str-field site "default_model")
                                        "no default model")]))
                ""))
-    (push! [(slice u8)]
+    (push! 
            (mut cells)
            (truncate a (style/err a term (str-field site "error")) 60))
     (load cells)))
@@ -241,7 +241,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Remote machines
 
-(defn ssh-target-or-fail [(ctx (ptr Ctx)) (text (slice u8))]
+(defn ssh-target-or-fail [(ctx (ptr Ctx)) (text String)]
   (-> (Option target/Target))
   (match (target/parse-target text)
     (Ok [t] (Some t))
@@ -249,14 +249,14 @@
          (do
            (fail-with ctx
                       (join (.allocator ctx)
-                            ["bad ssh destination \"" text "\": " message]))
+                            ["bad ssh destination \"" text "\": " (cast String message)]))
            (None)))))
 
-(defstruct Remote [(ok bool) (exit i64) (out (slice u8)) (err (slice u8))])
+(defstruct Remote [(ok bool) (exit i64) (out String) (err String)])
 
 (defn remote [(ctx (ptr Ctx))
               (t target/Target)
-              (command (slice u8))
+              (command String)
               (stdin (Option (slice u8)))
               (timeout-ms i64)] (-> Remote)
   (let [a (.allocator ctx)]
@@ -275,15 +275,15 @@
               :out (.stdout r)
               :err (if (.timed-out r) "timed out" (.stderr r))))))))
 
-(defn step [(ctx (ptr Ctx)) (text (slice u8))] (-> i64)
+(defn step [(ctx (ptr Ctx)) (text String)] (-> i64)
   (let [a (.allocator ctx)]
     (say (join a [(style/muted a (.out ctx) "  · ") text]))))
 
-(defn step-done [(ctx (ptr Ctx)) (text (slice u8))] (-> i64)
+(defn step-done [(ctx (ptr Ctx)) (text String)] (-> i64)
   (let [a (.allocator ctx)]
     (say (join a [(style/ok a (.out ctx) "  ✓ ") text]))))
 
-(defn remote-failed [(ctx (ptr Ctx)) (what (slice u8)) (r Remote)] (-> i64)
+(defn remote-failed [(ctx (ptr Ctx)) (what String) (r Remote)] (-> i64)
   (let [a (.allocator ctx)]
     (fail-with ctx what)
     (let [detail (trim (join a [(.err r) "\n" (.out r)]))]
@@ -292,8 +292,8 @@
 
 ;;; `factory site add NAME --ssh HOST [--sandbox] [--port N]`
 (defn cmd-site-add [(ctx (ptr Ctx))
-                    (name (slice u8))
-                    (ssh (slice u8))
+                    (name String)
+                    (ssh String)
                     (sandbox bool)
                     (port i64)] (-> i64)
   (let [a (.allocator ctx)
@@ -414,7 +414,7 @@
                 0)
               1))))))
 
-(defn cmd-site-remove [(ctx (ptr Ctx)) (name (slice u8))] (-> i64)
+(defn cmd-site-remove [(ctx (ptr Ctx)) (name String)] (-> i64)
   (let [a (.allocator ctx)]
     (match (post-json ctx (join a ["/v1/sites/" name "/remove"]) (jv-object a))
       (FetchedFailed [code] code)
@@ -428,7 +428,7 @@
                    0)))))
 
 ;;; The target triple for a machine's `uname -sm`, or "".
-(defn triple-for [(uname (slice u8))] (-> (slice u8))
+(defn triple-for [(uname String)] (-> String)
   (cond (= uname "Linux x86_64") "x86_64-unknown-linux-gnu"
         (= uname "Linux aarch64") "aarch64-unknown-linux-gnu"
         (= uname "Darwin arm64") "arm64-apple-macosx11.0.0"
@@ -439,9 +439,9 @@
 ;;; the remote machine here, ship the object, and link it there. The remote
 ;;; machine needs only a C toolchain's `cc` and libcurl, not Coil.
 (defn cmd-site-install [(ctx (ptr Ctx))
-                        (name (slice u8))
-                        (ssh (slice u8))
-                        (source (slice u8))] (-> i64)
+                        (name String)
+                        (ssh String)
+                        (source String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]
     (block
@@ -459,18 +459,18 @@
                             (fail-with ctx
                                        "run this inside the factory source checkout, or pass --source DIR"))))
               app root]
-          (match (atomic/file-exists? a (path-join a app "Coil.toml"))
+          (match (atomic/file-exists? a (path-join a (cast String app) "Coil.toml"))
             (Ok [exists]
                 (when (not exists)
                   (return-from
                     :install
                       (fail-with ctx
                                  (join a
-                                       [root
+                                       [(cast String root)
                                         " is not the factory source (no Coil.toml)"])))))
             (Err [e]
                  (return-from
-                   :install (fail-with ctx (join a ["cannot read " app])))))
+                   :install (fail-with ctx (join a ["cannot read " (cast String app)])))))
           (say (join a
                      ["Installing factory on "
                       (style/strong a term name)
@@ -480,9 +480,9 @@
                                          [" ("
                                           ssh
                                           ") from "
-                                          root
+                                          (cast String root)
                                           " @ "
-                                          (git-short a root "HEAD")]))]))
+                                          (git-short a (cast String root) "HEAD")]))]))
           (let [probe
                   (remote ctx
                           t
@@ -529,7 +529,7 @@
                                         triple
                                         "-o"
                                         object]
-                                       app
+                                       (cast String app)
                                        900000
                                        16777216)]
                 (when (not (.ok compiled))
@@ -544,8 +544,8 @@
                   (return-from :install 1))
                 (let [bytes
                         (match (atomic/read-file-if-exists a object)
-                          (Ok [found] (match found (Some [b] b) (None [] "")))
-                          (Err [e] ""))]
+                          (Ok [found] (match found (Some [b] b) (None [] (cast (slice u8) ""))))
+                          (Err [e] (cast (slice u8) "")))]
                   (when (= (len bytes) 0)
                     (return-from
                       :install (fail-with ctx "the compiled object is missing")))
@@ -596,8 +596,8 @@
 ;;; `factory site secrets NAME VAR...`: copy each variable's value from this
 ;;; shell into the remote site's secrets.env (0600), over ssh stdin.
 (defn cmd-site-secrets [(ctx (ptr Ctx))
-                        (name (slice u8))
-                        (vars (slice (slice u8)))] (-> i64)
+                        (name String)
+                        (vars (slice String))] (-> i64)
   (let [a (.allocator ctx)]
     (block
       :secrets
@@ -630,7 +630,7 @@
                                   name
                                   "\" (`factory sites`)"]))))
           (let [t
-                  (match (ssh-target-or-fail ctx ssh)
+                  (match (ssh-target-or-fail ctx (cast String ssh))
                     (Some [t] t)
                     (None [] (return-from :secrets 1)))]
             (for var (iter vars)
@@ -648,7 +648,7 @@
                             (remote ctx
                                     t
                                     script
-                                    (Some (join a [var "=" value "\n"]))
+                                    (Some (cast (slice u8) (join a [var "=" value "\n"])))
                                     30000)]
                       (if (.ok r)
                           (step-done ctx (join a [var " → " name]))

@@ -32,45 +32,45 @@
   [(Bundled :name "grammar" :text BUNDLED-GRAMMAR)])
 
 (defstruct AgentEntry
-  [(name (slice u8))
+  [(name String)
    ;;; "file", "project", "site", or "bundled".
-   (origin (slice u8))
+   (origin String)
    ;;; The file it was read from; "" when bundled.
-   (path (slice u8))
-   (text (slice u8))
+   (path String)
+   (text String)
    ;;; Where its relative commands are found; "" when bundled.
-   (home (slice u8))])
+   (home String)])
 
 (defsum AgentFound
   (AgentFoundOk [(entry AgentEntry)])
-  (AgentNotFound [(message (slice u8))]))
+  (AgentNotFound [(message String)]))
 
 ;;; The project a directory belongs to: `root` is the nearest directory with
 ;;; `.factory/agents/` (then `has-agents`) or, failing that, the root of its
 ;;; git repository.
-(defstruct Project [(root (slice u8)) (has-agents bool)])
+(defstruct Project [(root String) (has-agents bool)])
 
-(defn exists? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn exists? [(a (dyn Allocator)) (path String)] (-> bool)
   (match (atomic/path-kind a path)
     (Ok [kind] (match kind (atomic/Missing [] false) (_ true)))
     (Err [failure] false)))
 
-(defn directory? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn directory? [(a (dyn Allocator)) (path String)] (-> bool)
   (match (atomic/dir-exists? a path)
     (Ok [found] found)
     (Err [failure] false)))
 
 ;;; The directory part of an absolute path ("/" for a top-level entry).
-(defn parent-of [(path (slice u8))] (-> (slice u8))
+(defn parent-of [(path (slice u8))] (-> String)
   (let [(mut i) (- (len path) 1)]
     (loop (if (or (< (load i) 0) (= (cast i64 (get path (load i))) 47))
               (break)
               (set! i (- (load i) 1))))
     (cond (<= (load i) 0) "/"
-          :else (subslice [u8] path 0 (load i)))))
+          :else (cast String (subslice [u8] path 0 (load i))))))
 
 ;;; Whether `dir/.factory` is the site's own home, which is never a project.
-(defn site-home? [(a (dyn Allocator)) (dir (slice u8)) (home (slice u8))] (-> bool)
+(defn site-home? [(a (dyn Allocator)) (dir String) (home String)] (-> bool)
   (match (real-path a (path-join a dir ".factory"))
     (None [] false)
     (Some [here] (match (real-path a home)
@@ -79,7 +79,7 @@
 
 ;;; The project `start` is in, searching upward and stopping at the root of
 ;;; its git repository; None outside of any.
-(defn find-project [(a (dyn Allocator)) (start (slice u8)) (home (slice u8))] (-> (Option Project))
+(defn find-project [(a (dyn Allocator)) (start String) (home String)] (-> (Option Project))
   (match (real-path a start)
     (None [] (None))
     (Some [canonical]
@@ -87,83 +87,83 @@
                 (mut found) (: (None) (Option Project))]
             (loop
               (let [here (load dir)]
-                (cond (and (directory? a (path-join a here ".factory/agents"))
-                           (not (site-home? a here home)))
-                        (do (set! found (Some (Project :root here :has-agents true))) (break))
-                      (exists? a (path-join a here ".git"))
-                        (do (set! found (Some (Project :root here :has-agents false))) (break))
-                      (= here "/") (break)
-                      :else (set! dir (parent-of here)))))
+                (cond (and (directory? a (path-join a (cast String here) ".factory/agents"))
+                           (not (site-home? a (cast String here) home)))
+                        (do (set! found (Some (Project :root (cast String here) :has-agents true))) (break))
+                      (exists? a (path-join a (cast String here) ".git"))
+                        (do (set! found (Some (Project :root (cast String here) :has-agents false))) (break))
+                      (= (cast String here) "/") (break)
+                      :else (set! dir (cast (slice u8) (parent-of here))))))
             (load found)))))
 
 ;;; The projects whose agents a search from `start` sees: the project's
 ;;; directory when it has `.factory/agents/`, else "".
-(defn project-agents-root [(a (dyn Allocator)) (start (slice u8)) (home (slice u8))] (-> (slice u8))
+(defn project-agents-root [(a (dyn Allocator)) (start String) (home String)] (-> String)
   (match (find-project a start home)
     (Some [project] (if (.has-agents project) (.root project) ""))
     (None [] "")))
 
 ;;; Where an agent works when it is run from `start`: its project, else
 ;;; `start` itself.
-(defn work-directory [(a (dyn Allocator)) (start (slice u8)) (home (slice u8))] (-> (slice u8))
+(defn work-directory [(a (dyn Allocator)) (start String) (home String)] (-> String)
   (match (find-project a start home)
     (Some [project] (.root project))
-    (None [] (match (real-path a start) (Some [canonical] canonical) (None [] start)))))
+    (None [] (match (real-path a start) (Some [canonical] (cast String canonical)) (None [] start)))))
 
-(defn agent-file [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))] (-> (slice u8))
+(defn agent-file [(a (dyn Allocator)) (dir String) (name String)] (-> String)
   (path-join a dir (join a [name ".md"])))
 
-(defn project-agents-dir [(a (dyn Allocator)) (root (slice u8))] (-> (slice u8))
+(defn project-agents-dir [(a (dyn Allocator)) (root String)] (-> String)
   (path-join a root ".factory/agents"))
 
 ;;; The home of an agent read from `path`: the project when the file is in a
 ;;; project's `.factory/agents/`, else the file's directory.
-(defn path-home [(a (dyn Allocator)) (path (slice u8)) (home (slice u8))] (-> (slice u8))
-  (let [canonical (match (real-path a path) (Some [p] p) (None [] path))
+(defn path-home [(a (dyn Allocator)) (path String) (home String)] (-> String)
+  (let [canonical (match (real-path a path) (Some [p] p) (None [] (cast (slice u8) path)))
         dir (parent-of canonical)
         marker "/.factory/agents"]
     (if (and (> (len dir) (len marker))
-             (= (subslice [u8] dir (- (len dir) (len marker)) (len dir)) marker))
-        (let [root (subslice [u8] dir 0 (- (len dir) (len marker)))
-              root-dir (if (= (len root) 0) "/" root)]
+             (= (subslice [u8] (cast (slice u8) dir) (- (len dir) (len marker)) (len dir)) (cast (slice u8) marker)))
+        (let [root (subslice [u8] (cast (slice u8) dir) 0 (- (len dir) (len marker)))
+              root-dir (if (= (len root) 0) "/" (cast String root))]
           (if (site-home? a root-dir home) dir root-dir))
         dir)))
 
-(defn read-entry [(a (dyn Allocator)) (path (slice u8))] (-> (Result (Option (slice u8)) (slice u8)))
+(defn read-entry [(a (dyn Allocator)) (path String)] (-> (Result (Option (slice u8)) (slice u8)))
   (match (atomic/read-file-if-exists a path)
     (Ok [found] (Ok found))
-    (Err [failure] (Err (join a ["cannot read " path])))))
+    (Err [failure] (Err (cast (slice u8) (join a ["cannot read " path]))))))
 
 ;;; Find the agent `reference` names, seen from `project` (a project root
 ;;; with `.factory/agents/`, or "" for none).
-(defn find-agent [(a (dyn Allocator)) (home (slice u8)) (project (slice u8)) (reference (slice u8))] (-> AgentFound)
+(defn find-agent [(a (dyn Allocator)) (home String) (project String) (reference String)] (-> AgentFound)
   (block :find
          (when (path-like? reference)
            (return-from :find
                           (match (read-entry a reference)
-                            (Err [message] (AgentNotFound message))
+                            (Err [message] (AgentNotFound (cast String message)))
                             (Ok [found]
                                 (match found
-                                  (Some [text] (AgentFoundOk (AgentEntry :name reference :origin "file" :path reference :text text
+                                  (Some [text] (AgentFoundOk (AgentEntry :name reference :origin "file" :path reference :text (cast String text)
                                                                          :home (path-home a reference home))))
                                   (None [] (AgentNotFound (join a ["no agent file at " reference]))))))))
          (when (> (len project) 0)
            (let [path (agent-file a (project-agents-dir a project) reference)]
              (match (read-entry a path)
-               (Err [message] (return-from :find (AgentNotFound message)))
+               (Err [message] (return-from :find (AgentNotFound (cast String message))))
                (Ok [found]
                    (match found
                      (Some [text] (return-from :find (AgentFoundOk (AgentEntry :name reference :origin "project" :path path
-                                                                               :text text :home project))))
+                                                                               :text (cast String text) :home project))))
                      (None [] 0))))))
          (let [dir (agents-dir a home)
                path (agent-file a dir reference)]
            (match (read-entry a path)
-             (Err [message] (return-from :find (AgentNotFound message)))
+             (Err [message] (return-from :find (AgentNotFound (cast String message))))
              (Ok [found]
                  (match found
                    (Some [text] (return-from :find (AgentFoundOk (AgentEntry :name reference :origin "site" :path path
-                                                                             :text text :home dir))))
+                                                                             :text (cast String text) :home dir))))
                    (None [] 0)))))
          (for b (iter (bundled-agents))
            (when (= (.name b) reference)
@@ -173,7 +173,7 @@
 
 ;;; An agent `factory agents` lists, and the origin of the one it hides, if
 ;;; any ("" when it hides none).
-(defstruct AgentListing [(entry AgentEntry) (shadows (slice u8))])
+(defstruct AgentListing [(entry AgentEntry) (shadows String)])
 
 (defn add-listed! [(out (ptr (ArrayList AgentListing))) (entry AgentEntry)] (-> i64)
   (let [(mut hidden) false
@@ -192,20 +192,20 @@
 
 (defn list-dir-agents! [(a (dyn Allocator))
                         (out (ptr (ArrayList AgentListing)))
-                        (dir (slice u8))
-                        (origin (slice u8))
-                        (home (slice u8))] (-> i64)
+                        (dir String)
+                        (origin String)
+                        (home String)] (-> i64)
   (match (atomic/list-dir a dir)
     (Err [failure] 0)
     (Ok [names]
         (do (for file (iter names)
-              (when (and (> (len file) 3) (= (subslice [u8] file (- (len file) 3) (len file)) ".md"))
-                (let [path (path-join a dir file)]
+              (when (and (> (len file) 3) (= (cast String (subslice [u8] file (- (len file) 3) (len file))) ".md"))
+                (let [path (path-join a dir (cast String file))]
                   (match (read-entry a path)
                     (Ok [found]
                         (match found
-                          (Some [text] (add-listed! out (AgentEntry :name (subslice [u8] file 0 (- (len file) 3))
-                                                                    :origin origin :path path :text text :home home)))
+                          (Some [text] (add-listed! out (AgentEntry :name (cast String (subslice [u8] file 0 (- (len file) 3)))
+                                                                    :origin origin :path path :text (cast String text) :home home)))
                           (None [] 0)))
                     (Err [message] 0))
                   0)
@@ -215,7 +215,7 @@
 ;;; Every agent a name can reach from `project`, in the order names resolve:
 ;;; the project's, the site's, then bundled ones. An agent that a name
 ;;; would never reach is not listed; the one that hides it says so.
-(defn list-agents [(a (dyn Allocator)) (home (slice u8)) (project (slice u8))] (-> (ArrayList AgentListing))
+(defn list-agents [(a (dyn Allocator)) (home String) (project String)] (-> (ArrayList AgentListing))
   (let [(mut out) (ArrayList::new [AgentListing] a)
         site (agents-dir a home)]
     (when (> (len project) 0)

@@ -9,9 +9,9 @@
 ;;; arguments, written as JSON text. The strings are borrowed from the tool and
 ;;; must live as long as it does.
 (defstruct ToolSpec
-  [(name (slice u8))
-   (description (slice u8))
-   (parameters (slice u8))
+  [(name String)
+   (description String)
+   (parameters String)
    ;;; True when the tool checks its own arguments, so callers must not
    ;;; check them against `parameters` first: a tool that forwards to an MCP
    ;;; server, whose schema may use keywords `json-schema` cannot check, and
@@ -21,16 +21,16 @@
 ;;; One call proposed by the model. `arguments` is the parsed argument object;
 ;;; `arguments-json` is the exact text the model produced.
 (defstruct ToolCall
-  [(id (slice u8))
-   (name (slice u8))
+  [(id String)
+   (name String)
    (arguments JVal)
-   (arguments-json (slice u8))])
+   (arguments-json String)])
 
 ;;; A tool either produces text for the model or fails with a message the model
 ;;; is shown. A failure is an ordinary outcome, not a crash: the loop continues.
 (defsum ToolOutcome
-  (ToolOk [(output (slice u8))])
-  (ToolFailed [(message (slice u8))]))
+  (ToolOk [(output String)])
+  (ToolFailed [(message String)]))
 
 ;;; What a running tool may ask of the agent that runs it. Long-running tools
 ;;; poll `tool-cancelled?` and stop early when it becomes true.
@@ -42,7 +42,7 @@
   ;;; One short line a person reads in a dashboard, such as "$ coil test" or
   ;;; "edit src/game.coil". Allocate it in `a`.
   (tool-summary [(self (ptr Self)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8)))
+    (-> String))
   (tool-run [(self (ptr Self))
              (a (dyn Allocator))
              (call ToolCall)
@@ -73,7 +73,7 @@
   (get (.tools registry) index))
 
 ;;; Find a tool by name.
-(defn registry-find [(registry (ptr ToolRegistry)) (name (slice u8))]
+(defn registry-find [(registry (ptr ToolRegistry)) (name String)]
   (-> (Option (dyn Tool)))
   (let [(mut i) 0
         count (len (.tools registry))
@@ -96,32 +96,32 @@
       (None [] (do (push! [(dyn Tool)] (mut (.tools registry)) tool) true)))))
 
 ;;; The argument text as a string field, or "" when absent or not a string.
-(defn call-string [(call ToolCall) (key (slice u8))] (-> (slice u8))
+(defn call-string [(call ToolCall) (key String)] (-> String)
   (match (jv-get (.arguments call) key)
     (JStr [s] s)
     (_ "")))
 
 ;;; Whether the argument object has `key` at all.
-(defn call-has? [(call ToolCall) (key (slice u8))] (-> bool)
+(defn call-has? [(call ToolCall) (key String)] (-> bool)
   (not (jv-null? (jv-get (.arguments call) key))))
 
 ;;; An integer field, or `default` when absent or not an integer.
-(defn call-int [(call ToolCall) (key (slice u8)) (default i64)] (-> i64)
+(defn call-int [(call ToolCall) (key String) (default i64)] (-> i64)
   (match (jv-get (.arguments call) key)
     (JInt [n] n)
     (_ default)))
 
 ;;; A boolean field, or `default` when absent or not a boolean.
-(defn call-bool [(call ToolCall) (key (slice u8)) (default bool)] (-> bool)
+(defn call-bool [(call ToolCall) (key String) (default bool)] (-> bool)
   (match (jv-get (.arguments call) key)
     (JBool [b] b)
     (_ default)))
 
 ;;; Build a ToolCall directly, which is how tools are tested without a model.
-(defn tool-call [(id (slice u8))
-                 (name (slice u8))
+(defn tool-call [(id String)
+                 (name String)
                  (arguments JVal)
-                 (arguments-json (slice u8))] (-> ToolCall)
+                 (arguments-json String)] (-> ToolCall)
   (ToolCall
     :id id
     :name name

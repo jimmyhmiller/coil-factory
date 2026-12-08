@@ -27,15 +27,15 @@
 ;; ---------------------------------------------------------------------------
 ;; Triage
 
-(defn json-text [(value JVal)] (-> (slice u8))
+(defn json-text [(value JVal)] (-> String)
   (match value (JStr [s] s) (_ "")))
 
 (defn non-empty-string? [(value JVal)] (-> bool)
   (match value (JStr [s] (> (len (trim s)) 0)) (_ false)))
 
-(defstruct CellText [(id (slice u8)) (text (slice u8))])
+(defstruct CellText [(id String) (text String)])
 
-(defn cell-index [(cells (ArrayList CellText)) (id (slice u8))] (-> i64)
+(defn cell-index [(cells (ArrayList CellText)) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for cell (iter cells)
@@ -44,26 +44,26 @@
     (load found)))
 
 ;;; Everything wrong with `TRIAGE.json` in `workspace`; empty when it holds.
-(defn digits? [(text (slice u8))] (-> bool)
+(defn digits? [(text String)] (-> bool)
   (and (> (len text) 0)
        (let [(mut ok) true]
-         (for b (iter text) (when (or (< (cast i64 b) 48) (> (cast i64 b) 57)) (set! ok false) 0))
+         (for b (iter (cast (slice u8) text)) (when (or (< (cast i64 b) 48) (> (cast i64 b) 57)) (set! ok false) 0))
          (load ok))))
 
 ;;; The rule numbers of SCOPE.md: its `## N.` headings.
-(defn scope-rules [(a (dyn Allocator)) (text (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut ids) (ArrayList::new [(slice u8)] a)]
+(defn scope-rules [(a (dyn Allocator)) (text String)] (-> (ArrayList String))
+  (let [(mut ids) (ArrayList::new [String] a)]
     (for line (iter (split a text "\n"))
       (when (starts-with line "## ")
         (match (find line ".")
-          (Some [dot] (let [id (subslice line 3 dot)] (when (digits? id) (push! (mut ids) id) 0)))
+          (Some [dot] (let [id (String::sub line 3 dot)] (when (digits? id) (push! (mut ids) id) 0)))
           (None [] 0))
         0))
     (load ids)))
 
 ;;; Whether `quote` (at least 12 characters, whitespace squashed) is in one of
 ;;; the cells named by `members`.
-(defn quoted? [(a (dyn Allocator)) (cells (ArrayList CellText)) (members JVal) (quote (slice u8))] (-> bool)
+(defn quoted? [(a (dyn Allocator)) (cells (ArrayList CellText)) (members JVal) (quote String)] (-> bool)
   (let [(mut found) false
         (mut k) 0]
     (loop (if (>= (load k) (jv-len members))
@@ -73,29 +73,29 @@
                 (set! k (+ (load k) 1)))))
     (load found)))
 
-(defn triage-problems [(a (dyn Allocator)) (workspace (slice u8)) (rules (ArrayList (slice u8)))] (-> (ArrayList (slice u8)))
+(defn triage-problems [(a (dyn Allocator)) (workspace String) (rules (ArrayList String))] (-> (ArrayList String))
   (block :check
-         (let [(mut found) (ArrayList::new [(slice u8)] a)
+         (let [(mut found) (ArrayList::new [String] a)
                (mut cells) (ArrayList::new [CellText] a)]
            (let [listing (match (read-required a (path-join a workspace "CELLS.json"))
                            (Ok [text] (match (jv-parse a text)
                                         (Some [v] v)
                                         (None [] (do (push! (mut found) "CELLS.json is not JSON") (return-from :check (load found))))))
-                           (Err [why] (do (push! (mut found) why) (return-from :check (load found)))))
+                           (Err [why] (do (push! (mut found) (cast String why)) (return-from :check (load found)))))
                  (mut i) 0]
              (loop (if (>= (load i) (jv-len listing))
                        (break)
                        (let [entry (jv-nth listing (load i))
                              text (match (read-required a (path-join a workspace (json-text (jv-get entry "file"))))
                                     (Ok [t] t)
-                                    (Err [why] (do (push! (mut found) why) (return-from :check (load found)))))]
+                                    (Err [why] (do (push! (mut found) (cast String why)) (return-from :check (load found)))))]
                          (push! (mut cells) (CellText :id (json-text (jv-get entry "id")) :text text))
                          (set! i (+ (load i) 1))))))
            (let [triage (match (read-text a (path-join a workspace "TRIAGE.json"))
-                          (Err [why] (do (push! (mut found) why) (return-from :check (load found))))
+                          (Err [why] (do (push! (mut found) (cast String why)) (return-from :check (load found))))
                           (Ok [maybe] (match maybe
                                         (None [] (do (push! (mut found) "TRIAGE.json is missing") (return-from :check (load found))))
-                                        (Some [text] (match (jv-parse a text)
+                                        (Some [text] (match (jv-parse a (cast String text))
                                                        (Some [v] v)
                                                        (None [] (do (push! (mut found) "TRIAGE.json is not JSON") (return-from :check (load found)))))))))
                  bugs (jv-get triage "bugs")
@@ -182,23 +182,23 @@
 
 ;;; One entry of a TRIAGE.json that passed its gate.
 (defstruct TriageEntry
-  [(id (slice u8))
-   (cells (ArrayList (slice u8)))
-   (title (slice u8))
-   (status (slice u8))
-   (reason (slice u8))
+  [(id String)
+   (cells (ArrayList String))
+   (title String)
+   (status String)
+   (reason String)
    ;;; For an open bug: "in" or "out"; for "out", the rule, why, and the quote.
-   (scope (slice u8))
-   (rule (slice u8))
-   (scope-reason (slice u8))
-   (scope-quote (slice u8))])
+   (scope String)
+   (rule String)
+   (scope-reason String)
+   (scope-quote String)])
 
-(defn triage-entries [(a (dyn Allocator)) (workspace (slice u8))] (-> (Result (ArrayList TriageEntry) (slice u8)))
+(defn triage-entries [(a (dyn Allocator)) (workspace String)] (-> (Result (ArrayList TriageEntry) (slice u8)))
   (match (read-required a (path-join a workspace "TRIAGE.json"))
     (Err [why] (Err why))
     (Ok [text]
         (match (jv-parse a text)
-          (None [] (Err "TRIAGE.json is not JSON"))
+          (None [] (Err (cast (slice u8) "TRIAGE.json is not JSON")))
           (Some [triage]
                 (let [bugs (jv-get triage "bugs")
                       (mut out) (ArrayList::new [TriageEntry] a)
@@ -207,7 +207,7 @@
                             (break)
                             (let [bug (jv-nth bugs (load i))
                                   members (jv-get bug "cells")
-                                  (mut cells) (ArrayList::new [(slice u8)] a)
+                                  (mut cells) (ArrayList::new [String] a)
                                   (mut m) 0]
                               (loop (if (>= (load m) (jv-len members))
                                         (break)
@@ -228,9 +228,9 @@
 ;; ---------------------------------------------------------------------------
 ;; The reproduction record
 
-(defn string-list [(a (dyn Allocator)) (value JVal)] (-> (Option (ArrayList (slice u8))))
+(defn string-list [(a (dyn Allocator)) (value JVal)] (-> (Option (ArrayList String)))
   (match value
-    (JArr [_] (let [(mut out) (ArrayList::new [(slice u8)] a)
+    (JArr [_] (let [(mut out) (ArrayList::new [String] a)
                     (mut ok) true
                     (mut i) 0]
                 (loop (if (>= (load i) (jv-len value))
@@ -244,48 +244,48 @@
 
 ;;; `.coil-bug/REPRO.json` for bug `bug`, with every field its verdict needs.
 ;;; Anything else is the agent's mistake, named so it can fix it.
-(defn read-repro [(a (dyn Allocator)) (text (slice u8)) (bug (slice u8))] (-> (Result Repro (slice u8)))
+(defn read-repro [(a (dyn Allocator)) (text String) (bug String)] (-> (Result Repro (slice u8)))
   (block :read
          (let [repro (match (jv-parse a text)
-                       (Some [v] (match v (JObj [_] v) (_ (return-from :read (Err ".coil-bug/REPRO.json must be an object")))))
-                       (None [] (return-from :read (Err ".coil-bug/REPRO.json is not JSON"))))
+                       (Some [v] (match v (JObj [_] v) (_ (return-from :read (Err (cast (slice u8) ".coil-bug/REPRO.json must be an object"))))))
+                       (None [] (return-from :read (Err (cast (slice u8) ".coil-bug/REPRO.json is not JSON")))))
                verdict (json-text (jv-get repro "verdict"))
                attempts (jv-get repro "attempts")
                (mut tried) (ArrayList::new [Attempt] a)
                (mut i) 0]
            (when (!= (json-text (jv-get repro "bug")) bug)
-             (return-from :read (Err (join a [".coil-bug/REPRO.json is about bug \"" (json-text (jv-get repro "bug")) "\", not \"" bug "\""]))))
+             (return-from :read (Err (cast (slice u8) (join a [".coil-bug/REPRO.json is about bug \"" (json-text (jv-get repro "bug")) "\", not \"" bug "\""])))))
            (when (not (or (= verdict "reproduces") (= verdict "does_not_reproduce") (= verdict "cannot_verify")))
-             (return-from :read (Err (join a ["verdict must be reproduces, does_not_reproduce, or cannot_verify, not \"" verdict "\""]))))
+             (return-from :read (Err (cast (slice u8) (join a ["verdict must be reproduces, does_not_reproduce, or cannot_verify, not \"" verdict "\""])))))
            (when (not (non-empty-string? (jv-get repro "summary")))
-             (return-from :read (Err "summary must say what you found")))
+             (return-from :read (Err (cast (slice u8) "summary must say what you found"))))
            (loop (if (>= (load i) (jv-len attempts))
                      (break)
                      (let [one (jv-nth attempts (load i))]
                        (when (not (and (non-empty-string? (jv-get one "what")) (non-empty-string? (jv-get one "command"))
                                        (non-empty-string? (jv-get one "result"))))
-                         (return-from :read (Err "attempts must list what you tried: [{what, command, result}, ...]")))
+                         (return-from :read (Err (cast (slice u8) "attempts must list what you tried: [{what, command, result}, ...]"))))
                        (push! (mut tried) (Attempt :what (copy-bytes a (json-text (jv-get one "what")))
                                                    :command (copy-bytes a (json-text (jv-get one "command")))
                                                    :result (copy-bytes a (json-text (jv-get one "result")))))
                        (set! i (+ (load i) 1)))))
            (when (= (len tried) 0)
-             (return-from :read (Err "attempts must list what you tried: [{what, command, result}, ...]")))
+             (return-from :read (Err (cast (slice u8) "attempts must list what you tried: [{what, command, result}, ...]"))))
            (when (and (!= verdict "cannot_verify") (not (non-empty-string? (jv-get repro "check"))))
-             (return-from :read (Err (join a [verdict " needs a check command"]))))
+             (return-from :read (Err (cast (slice u8) (join a [verdict " needs a check command"])))))
            (let [tests (if (= verdict "reproduces")
                            (match (string-list a (jv-get repro "tests"))
                              (Some [list] (if (= (len list) 0)
-                                              (return-from :read (Err "reproduces needs the regression test files in tests"))
+                                              (return-from :read (Err (cast (slice u8) "reproduces needs the regression test files in tests")))
                                               list))
-                             (None [] (return-from :read (Err "reproduces needs the regression test files in tests"))))
-                           (ArrayList::new [(slice u8)] a))]
+                             (None [] (return-from :read (Err (cast (slice u8) "reproduces needs the regression test files in tests")))))
+                           (ArrayList::new [String] a))]
              (for test (iter tests)
                (when (or (starts-with test "/") (contains? test "..") (starts-with test ".coil-bug/") (starts-with test "build/"))
-                 (return-from :read (Err (join a ["test \"" test "\" must be a repository path outside .coil-bug/ and build/"]))))
+                 (return-from :read (Err (cast (slice u8) (join a ["test \"" test "\" must be a repository path outside .coil-bug/ and build/"])))))
                0)
              (when (and (= verdict "cannot_verify") (not (non-empty-string? (jv-get repro "needs"))))
-               (return-from :read (Err "cannot_verify must say in needs exactly what is missing")))
+               (return-from :read (Err (cast (slice u8) "cannot_verify must say in needs exactly what is missing"))))
              (Ok (Repro :bug (copy-bytes a bug) :verdict (copy-bytes a verdict)
                         :summary (copy-bytes a (trim (json-text (jv-get repro "summary"))))
                         :check (copy-bytes a (trim (json-text (jv-get repro "check"))))
@@ -295,11 +295,11 @@
 ;; ---------------------------------------------------------------------------
 ;; Running things in the workspace
 
-(defn git-lines [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))] (-> (Result (ArrayList (slice u8)) (slice u8)))
+(defn git-lines [(a (dyn Allocator)) (dir String) (args (slice String))] (-> (Result (ArrayList String) (slice u8)))
   (let [result (capture a "git" args dir 300000)]
     (if (not (.ok result))
-        (Err (join a ["git " (get args 0) " failed: " (trim (.error result))]))
-        (let [(mut out) (ArrayList::new [(slice u8)] a)]
+        (Err (cast (slice u8) (join a ["git " (get args 0) " failed: " (trim (.error result))])))
+        (let [(mut out) (ArrayList::new [String] a)]
           (for part (iter (split a (.output result) "\x00;"))
             (let [line (trim part)]
               (when (> (len line) 0) (push! (mut out) line) 0)))
@@ -307,7 +307,7 @@
 
 ;;; Every path that differs from `since` in the working tree of `dir`, tracked
 ;;; or not (ignored files, such as build/, excluded).
-(defn changed-paths [(a (dyn Allocator)) (dir (slice u8)) (since (slice u8))] (-> (Result (ArrayList (slice u8)) (slice u8)))
+(defn changed-paths [(a (dyn Allocator)) (dir String) (since String)] (-> (Result (ArrayList String) (slice u8)))
   (match (git-lines a dir ["diff" "--name-only" "-z" since])
     (Err [why] (Err why))
     (Ok [tracked]
@@ -317,7 +317,7 @@
                             (for path (iter untracked) (push! (mut all) path))
                             (Ok (load all))))))))
 
-(defn listed? [(paths (ArrayList (slice u8))) (path (slice u8))] (-> bool)
+(defn listed? [(paths (ArrayList String)) (path String)] (-> bool)
   (let [(mut found) false]
     (for p (iter paths) (when (= p path) (set! found true) 0))
     (load found)))
@@ -327,36 +327,36 @@
 ;;; Run `command` with `sh -c` in `dir`, with `compiler` as $COIL and its
 ;;; directory first on PATH. Prints the tail of its output; returns its exit
 ;;; code, or an error when it could not finish.
-(defn run-check [(a (dyn Allocator)) (dir (slice u8)) (command (slice u8)) (compiler (slice u8)) (label (slice u8))] (-> (Result i64 (slice u8)))
+(defn run-check [(a (dyn Allocator)) (dir String) (command String) (compiler String) (label String)] (-> (Result i64 (slice u8)))
   (match (real-path a compiler)
-    (None [] (Err (join a [label ": the compiler " compiler " does not exist"])))
+    (None [] (Err (cast (slice u8) (join a [label ": the compiler " compiler " does not exist"]))))
     (Some [coil]
-          (let [path (join a [(dir-name coil) ":" (env-or a "PATH" "/usr/bin:/bin")])
-                result (capture-limited a "env" [(join a ["COIL=" coil]) (join a ["PATH=" path]) "sh" "-c" command]
+          (let [path (join a [(dir-name (cast String coil)) ":" (env-or a "PATH" "/usr/bin:/bin")])
+                result (capture-limited a "env" [(join a ["COIL=" (cast String coil)]) (join a ["PATH=" path]) "sh" "-c" command]
                                         dir CHECK-TIMEOUT-MS 16777216)]
-            (println "--- {s}: COIL={s} sh -c '{s}'" label coil command)
+            (println "--- {s}: COIL={s} sh -c '{s}'" label (cast String coil) command)
             (println "{s}" (tail (.output result) 6000))
             (when (> (len (trim (.error result))) 0) (println "{s}" (tail (.error result) 3000)) 0)
             (cond (and (!= (.exit result) 0) (= (.error result) "timed out"))
-                    (Err (join a [label ": the check ran past " (int-text a (/ CHECK-TIMEOUT-MS 60000)) " minutes"]))
-                  (< (.exit result) 0) (Err (join a [label ": the check could not be started"]))
+                    (Err (cast (slice u8) (join a [label ": the check ran past " (int-text a (/ CHECK-TIMEOUT-MS 60000)) " minutes"])))
+                  (< (.exit result) 0) (Err (cast (slice u8) (join a [label ": the check could not be started"])))
                   :else (do (println "--- {s}: exit {}" label (.exit result)) (Ok (.exit result))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The station gates
 
-(defn gate-triage [(a (dyn Allocator)) (workspace (slice u8)) (scope-file (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn gate-triage [(a (dyn Allocator)) (workspace String) (scope-file String)] (-> (Result (slice u8) (slice u8)))
   (match (read-required a scope-file)
     (Err [why] (Err why))
     (Ok [scope] (gate-triage-with a workspace (scope-rules a scope)))))
 
-(defn gate-triage-with [(a (dyn Allocator)) (workspace (slice u8)) (rules (ArrayList (slice u8)))] (-> (Result (slice u8) (slice u8)))
+(defn gate-triage-with [(a (dyn Allocator)) (workspace String) (rules (ArrayList String))] (-> (Result (slice u8) (slice u8)))
   (let [problems (triage-problems a workspace rules)]
     (if (> (len problems) 0)
         (let [(mut out) (StrBuf::new a)]
           (push-str! (mut out) "triage:")
           (for problem (iter problems) (push-str! (mut out) "\n  ") (push-str! (mut out) problem))
-          (Err (finish! (mut out))))
+          (Err (cast (slice u8) (finish! (mut out)))))
         (match (triage-entries a workspace)
           (Err [why] (Err why))
           (Ok [entries]
@@ -366,16 +366,16 @@
                                                    (when (= (.scope e) "out") (set! out (+ (load out) 1)) 0))
                         (= (.status e) "fixed") (set! fixed (+ (load fixed) 1))
                         :else (set! other (+ (load other) 1))))
-                (Ok (join a ["triage: " (int-text a (load open)) " open (" (int-text a (load out)) " out of scope), "
-                             (int-text a (load fixed)) " fixed, " (int-text a (load other)) " not_a_bug"]))))))))
+                (Ok (cast (slice u8) (join a ["triage: " (int-text a (load open)) " open (" (int-text a (load out)) " out of scope), "
+                             (int-text a (load fixed)) " fixed, " (int-text a (load other)) " not_a_bug"])))))))))
 
-(defn gate-repro [(a (dyn Allocator)) (workspace (slice u8)) (bug (slice u8)) (base (slice u8)) (compiler (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn gate-repro [(a (dyn Allocator)) (workspace String) (bug String) (base String) (compiler String)] (-> (Result (slice u8) (slice u8)))
   (block :gate
          (let [repro (match (read-text a (path-join a workspace ".coil-bug/REPRO.json"))
                        (Err [why] (return-from :gate (Err why)))
                        (Ok [maybe] (match maybe
-                                     (None [] (return-from :gate (Err ".coil-bug/REPRO.json is missing")))
-                                     (Some [text] (match (read-repro a text bug)
+                                     (None [] (return-from :gate (Err (cast (slice u8) ".coil-bug/REPRO.json is missing"))))
+                                     (Some [text] (match (read-repro a (cast String text) bug)
                                                     (Ok [r] r)
                                                     (Err [why] (return-from :gate (Err why))))))))
                changed (match (changed-paths a workspace base)
@@ -385,15 +385,15 @@
            (if (= verdict "reproduces")
                (do (for test (iter (.tests repro))
                      (when (not (file-exists? a (path-join a workspace test)))
-                       (return-from :gate (Err (join a ["test " test " does not exist"]))))
+                       (return-from :gate (Err (cast (slice u8) (join a ["test " test " does not exist"])))))
                      (when (not (listed? changed test))
-                       (return-from :gate (Err (join a ["test " test " is not new or changed on this branch"]))))
+                       (return-from :gate (Err (cast (slice u8) (join a ["test " test " is not new or changed on this branch"])))))
                      0)
                    (match (run-check a workspace (.check repro) compiler "check against the base compiler")
                      (Err [why] (Err why))
                      (Ok [code] (if (= code 0)
-                                    (Err "the check passes with the base compiler, so it does not reproduce the bug")
-                                    (Ok (join a ["reproduces: the check fails with the base compiler (exit " (int-text a code) ")"]))))))
+                                    (Err (cast (slice u8) "the check passes with the base compiler, so it does not reproduce the bug"))
+                                    (Ok (cast (slice u8) (join a ["reproduces: the check fails with the base compiler (exit " (int-text a code) ")"])))))))
                (let [(mut stray) (StrBuf::new a)]
                  (for path (iter changed)
                    (when (not (starts-with path ".coil-bug/"))
@@ -401,90 +401,90 @@
                      (push-str! (mut stray) path)
                      0))
                  (when (> (len (str (load stray))) 0)
-                   (return-from :gate (Err (join a [verdict " must leave the repository as it was; changed:" (finish! (mut stray))]))))
+                   (return-from :gate (Err (cast (slice u8) (join a [verdict " must leave the repository as it was; changed:" (finish! (mut stray))])))))
                  (if (= verdict "does_not_reproduce")
                      (match (run-check a workspace (.check repro) compiler "check against the base compiler")
                        (Err [why] (Err why))
                        (Ok [code] (if (!= code 0)
-                                      (Err (join a ["the check fails with the base compiler (exit " (int-text a code) "), so the bug may still happen"]))
-                                      (Ok "does_not_reproduce: the check passes with the base compiler"))))
-                     (Ok (join a ["cannot_verify: " (first-line (.needs repro) 200)]))))))))
+                                      (Err (cast (slice u8) (join a ["the check fails with the base compiler (exit " (int-text a code) "), so the bug may still happen"])))
+                                      (Ok (cast (slice u8) "does_not_reproduce: the check passes with the base compiler")))))
+                     (Ok (cast (slice u8) (join a ["cannot_verify: " (first-line (.needs repro) 200)])))))))))
 
 ;;; The commit the reproduce station left, between `base` and HEAD of `dir`.
-(defn reproduce-commit [(a (dyn Allocator)) (dir (slice u8)) (base (slice u8)) (head (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn reproduce-commit [(a (dyn Allocator)) (dir String) (base String) (head String)] (-> (Result (slice u8) (slice u8)))
   (match (git-lines a dir ["log" "-z" "--format=%H %s" (join a [base ".." head])])
     (Err [why] (Err why))
     (Ok [lines]
         (let [(mut found) (ArrayList::new [(slice u8)] a)]
           (for line (iter lines)
-            (when (and (> (len line) 41) (starts-with (subslice line 41 (len line)) "reproduce:"))
-              (push! (mut found) (subslice line 0 40))
+            (when (and (> (len line) 41) (starts-with (String::sub line 41 (len line)) "reproduce:"))
+              (push! (mut found) (subslice (cast (slice u8) line) 0 40))
               0))
           (if (= (len found) 1)
               (Ok (get found 0))
-              (Err (join a ["expected one reproduce station commit after " base ", found " (int-text a (len found))])))))))
+              (Err (cast (slice u8) (join a ["expected one reproduce station commit after " base ", found " (int-text a (len found))]))))))))
 
-(defn git-show [(a (dyn Allocator)) (dir (slice u8)) (spec (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn git-show [(a (dyn Allocator)) (dir String) (spec String)] (-> (Result (slice u8) (slice u8)))
   (let [result (capture a "git" ["show" spec] dir 60000)]
-    (if (.ok result) (Ok (.output result)) (Err (join a ["git show " spec " failed: " (trim (.error result))])))))
+    (if (.ok result) (Ok (cast (slice u8) (.output result))) (Err (cast (slice u8) (join a ["git show " spec " failed: " (trim (.error result))]))))))
 
 (const BUILD-TIMEOUT-MS 3600000)
 (const SUITE-TIMEOUT-MS 5400000)
 
-(defn run-step [(a (dyn Allocator)) (dir (slice u8)) (label (slice u8)) (argv (slice (slice u8))) (timeout-ms i64)] (-> (Result i64 (slice u8)))
+(defn run-step [(a (dyn Allocator)) (dir String) (label String) (argv (slice String)) (timeout-ms i64)] (-> (Result i64 (slice u8)))
   (let [result (capture-limited a "env" argv dir timeout-ms 16777216)]
     (println "--- {s}" label)
     (println "{s}" (tail (.output result) 8000))
     (when (> (len (trim (.error result))) 0) (println "{s}" (tail (.error result) 4000)) 0)
     (cond (and (!= (.exit result) 0) (= (.error result) "timed out"))
-            (Err (join a [label " ran past " (int-text a (/ timeout-ms 60000)) " minutes"]))
-          (!= (.exit result) 0) (Err (join a [label " exited " (int-text a (.exit result))]))
+            (Err (cast (slice u8) (join a [label " ran past " (int-text a (/ timeout-ms 60000)) " minutes"])))
+          (!= (.exit result) 0) (Err (cast (slice u8) (join a [label " exited " (int-text a (.exit result))])))
           :else (do (println "--- {s}: ok" label) (Ok 0)))))
 
 (const CANDIDATE "build/bin/coil-candidate")
 
-(defn gate-fix [(a (dyn Allocator)) (workspace (slice u8)) (bug (slice u8)) (base (slice u8)) (compiler (slice u8))] (-> (Result (slice u8) (slice u8)))
+(defn gate-fix [(a (dyn Allocator)) (workspace String) (bug String) (base String) (compiler String)] (-> (Result (slice u8) (slice u8)))
   (block :gate
          (let [reproduced-at (match (reproduce-commit a workspace base "HEAD")
                                (Ok [sha] sha)
                                (Err [why] (return-from :gate (Err why))))
-               original (match (git-show a workspace (join a [reproduced-at ":.coil-bug/REPRO.json"]))
+               original (match (git-show a workspace (join a [(cast String reproduced-at) ":.coil-bug/REPRO.json"]))
                           (Ok [text] text)
                           (Err [why] (return-from :gate (Err why))))
                now (match (read-text a (path-join a workspace ".coil-bug/REPRO.json"))
-                     (Ok [maybe] (match maybe (Some [text] text) (None [] (return-from :gate (Err ".coil-bug/REPRO.json is missing")))))
+                     (Ok [maybe] (match maybe (Some [text] text) (None [] (return-from :gate (Err (cast (slice u8) ".coil-bug/REPRO.json is missing"))))))
                      (Err [why] (return-from :gate (Err why))))
-               repro (match (read-repro a original bug)
+               repro (match (read-repro a (cast String original) bug)
                        (Ok [r] r)
                        (Err [why] (return-from :gate (Err why))))
-               changed (match (changed-paths a workspace reproduced-at)
+               changed (match (changed-paths a workspace (cast String reproduced-at))
                          (Ok [c] c)
                          (Err [why] (return-from :gate (Err why))))]
            (when (!= now original)
-             (return-from :gate (Err ".coil-bug/REPRO.json changed after the reproduce station; it is that station's record")))
+             (return-from :gate (Err (cast (slice u8) ".coil-bug/REPRO.json changed after the reproduce station; it is that station's record"))))
            (when (!= (.verdict repro) "reproduces")
              (return-from :gate
                (if (> (len changed) 0)
-                   (Err (join a ["the bug was " (.verdict repro) ", so nothing should change; changed: " (get changed 0)]))
-                   (Ok (join a ["nothing to fix: " (.verdict repro)])))))
+                   (Err (cast (slice u8) (join a ["the bug was " (.verdict repro) ", so nothing should change; changed: " (get changed 0)])))
+                   (Ok (cast (slice u8) (join a ["nothing to fix: " (.verdict repro)]))))))
            (for test (iter (.tests repro))
              (when (listed? changed test)
-               (return-from :gate (Err (join a ["the regression tests must stay as the reproduce station left them; changed: " test]))))
+               (return-from :gate (Err (cast (slice u8) (join a ["the regression tests must stay as the reproduce station left them; changed: " test])))))
              0)
            (let [(mut fixed-something) false]
              (for path (iter changed)
                (when (and (not (starts-with path ".coil-bug/")) (not (listed? (.tests repro) path))) (set! fixed-something true) 0))
              (when (not (load fixed-something))
-               (return-from :gate (Err "nothing outside the tests and .coil-bug/ changed, so nothing was fixed"))))
+               (return-from :gate (Err (cast (slice u8) "nothing outside the tests and .coil-bug/ changed, so nothing was fixed")))))
            (let [fix (match (read-text a (path-join a workspace ".coil-bug/FIX.md"))
-                       (Ok [maybe] (match maybe (Some [text] (trim text)) (None [] "")))
+                       (Ok [maybe] (match maybe (Some [text] (trim (cast String text))) (None [] "")))
                        (Err [why] (return-from :gate (Err why))))]
              (when (< (len fix) 200)
-               (return-from :gate (Err ".coil-bug/FIX.md must explain the root cause, the change, and how it was verified"))))
+               (return-from :gate (Err (cast (slice u8) ".coil-bug/FIX.md must explain the root cause, the change, and how it was verified")))))
            (let [base-compiler (match (real-path a compiler)
                                  (Some [p] p)
-                                 (None [] (return-from :gate (Err (join a ["the base compiler " compiler " does not exist"])))))
-                 path (join a ["PATH=" (dir-name base-compiler) ":" (env-or a "PATH" "/usr/bin:/bin")])]
+                                 (None [] (return-from :gate (Err (cast (slice u8) (join a ["the base compiler " compiler " does not exist"]))))))
+                 path (join a ["PATH=" (dir-name (cast String base-compiler)) ":" (env-or a "PATH" "/usr/bin:/bin")])]
              (atomic-unlink a (path-join a workspace CANDIDATE))
              (match (run-step a workspace "candidate build" [path "python3" "scripts/dev.py" "build" "candidate"] BUILD-TIMEOUT-MS)
                (Err [why] (return-from :gate (Err why)))
@@ -492,12 +492,12 @@
              (match (run-check a workspace (.check repro) (path-join a workspace CANDIDATE) "check against the candidate")
                (Err [why] (return-from :gate (Err why)))
                (Ok [code] (when (!= code 0)
-                            (return-from :gate (Err (join a ["the reproduction still fails with the candidate (exit " (int-text a code) ")"]))))))
+                            (return-from :gate (Err (cast (slice u8) (join a ["the reproduction still fails with the candidate (exit " (int-text a code) ")"])))))))
              (match (run-step a workspace "focused gate" [path "python3" "scripts/dev.py" "test" "modernize-fast" "--compiler" CANDIDATE] SUITE-TIMEOUT-MS)
                (Err [why] (Err why))
-               (Ok [_] (Ok "fixed: the reproduction passes with the candidate, and the focused gate passes")))))))
+               (Ok [_] (Ok (cast (slice u8) "fixed: the reproduction passes with the candidate, and the focused gate passes"))))))))
 
-(defn atomic-unlink [(a (dyn Allocator)) (path (slice u8))] (-> i64)
+(defn atomic-unlink [(a (dyn Allocator)) (path String)] (-> i64)
   (when (file-exists? a path) (atomic/unlink-path a path) 0)
   0)
 
@@ -505,5 +505,5 @@
 ;;; and returns the exit code.
 (defn gate-report [(result (Result (slice u8) (slice u8)))] (-> i64)
   (match result
-    (Ok [message] (do (println "PASS {s}" message) 0))
-    (Err [message] (do (println "FAIL {s}" message) 1))))
+    (Ok [message] (do (println "PASS {s}" (cast String message)) 0))
+    (Err [message] (do (println "FAIL {s}" (cast String message)) 1))))

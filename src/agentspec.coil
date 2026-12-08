@@ -57,37 +57,37 @@
 ;;; are not tools are part of the instructions, as in a factory.
 
 (defstruct AgentToolSpec
-  [(name (slice u8))
+  [(name String)
    ;;; "collect", "run", or "mcp".
-   (kind (slice u8))
-   (description (slice u8))
+   (kind String)
+   (description String)
    ;;; The JSON Schema of the arguments, as text; "" for an mcp server.
-   (schema (slice u8))
+   (schema String)
    ;;; Arguments whose values must appear word for word in the input.
-   (verbatim (ArrayList (slice u8)))
+   (verbatim (ArrayList String))
    ;;; The program a run tool runs, or that serves an mcp server's tools.
-   (command (slice u8))
+   (command String)
    ;;; The mcp server's tools to offer; empty for all of them.
-   (only (ArrayList (slice u8)))
+   (only (ArrayList String))
    (line i64)])
 
 (defstruct AgentSpec
-  [(name (slice u8))
-   (description (slice u8))
-   (input (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
+  [(name String)
+   (description String)
+   (input String)
+   (model String)
+   (harness String)
    ;;; Standard tool groups (`files`, `read`, `shell`), comma-separated; ""
    ;;; for none.
-   (tools (slice u8))
+   (tools String)
    ;;; Runs when the agent calls `done`; "" for none.
-   (gate (slice u8))
+   (gate String)
    ;;; How many times a failing gate goes back to the agent; 0 for the default.
    (attempts i64)
-   (instructions (slice u8))
+   (instructions String)
    (agent-tools (ArrayList AgentToolSpec))
    ;;; The file it was read from, for a process that reads it again.
-   (source (slice u8))])
+   (source String)])
 
 (defsum AgentSpecResult
   (AgentSpecOk [(spec AgentSpec)])
@@ -96,7 +96,7 @@
 ;;; The tool every agent has, which ends it.
 (const DONE-TOOL "done")
 
-(defn known-agent-key? [(key (slice u8))] (-> bool)
+(defn known-agent-key? [(key String)] (-> bool)
   (or (= key "name")
       (= key "description")
       (= key "input")
@@ -106,13 +106,13 @@
       (= key "gate")
       (= key "attempts")))
 
-(defn known-tool-key? [(key (slice u8))] (-> bool)
+(defn known-tool-key? [(key String)] (-> bool)
   (or (= key "run") (= key "mcp") (= key "verbatim") (= key "only")))
 
 (defn agent-attempts [(spec (ptr AgentSpec))] (-> i64)
   (if (> (.attempts spec) 0) (.attempts spec) 3))
 
-(defn find-agent-tool [(spec (ptr AgentSpec)) (name (slice u8))] (-> i64)
+(defn find-agent-tool [(spec (ptr AgentSpec)) (name String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for tool (iter (.agent-tools spec))
@@ -123,7 +123,7 @@
     (load found)))
 
 ;;; The title after `prefix` (any case) when `title` starts with it, else None.
-(defn prefixed-title [(title (slice u8)) (prefix (slice u8))]
+(defn prefixed-title [(title String) (prefix String)]
   (-> (Option (slice u8)))
   (let [n (len prefix)]
     (if (< (len title) n)
@@ -139,7 +139,7 @@
                         0)
                       (set! i (+ (load i) 1)))))
           (if (load same)
-              (Some (trim (subslice [u8] title n (len title))))
+              (Some (cast (slice u8) (trim (cast String (subslice [u8] (cast (slice u8) title) n (len title))))))
               (None))))))
 
 ;;; Tool names are what models call: lowercase letters, digits, and
@@ -160,9 +160,9 @@
     (load ok)))
 
 ;;; A comma-separated list, trimmed, without empty entries.
-(defn word-list [(a (dyn Allocator)) (text (slice u8))]
-  (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn word-list [(a (dyn Allocator)) (text String)]
+  (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for raw (iter (split a text ","))
       (let [word (trim raw)]
         (when (> (len word) 0) (push! (mut out) word) 0)))
@@ -170,13 +170,13 @@
 
 ;;; The tool groups of `tools:` as canonical text, or a problem. `none` is no
 ;;; groups.
-(defn agent-groups [(a (dyn Allocator)) (text (slice u8))]
+(defn agent-groups [(a (dyn Allocator)) (text String)]
   (-> (Result (slice u8) (slice u8)))
   (let [words (word-list a text)
         (mut out) (StrBuf::new a)
         (mut problem) ""]
     (if (and (= (len words) 1) (= (get words 0) "none"))
-        (Ok "")
+        (Ok (cast (slice u8) ""))
         (do
           (for word (iter words)
             (when (= (len (load problem)) 0)
@@ -195,10 +195,10 @@
                         0))
               0))
           (if (> (len (load problem)) 0)
-              (Err (load problem))
-              (Ok (finish! (mut out))))))))
+              (Err (cast (slice u8) (load problem)))
+              (Ok (cast (slice u8) (finish! (mut out)))))))))
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
@@ -210,17 +210,17 @@
 ;;; `count` is how many json blocks there were; `line` is where the first one
 ;;; opens; `unclosed` is set when one never closes.
 (defstruct Fenced
-  [(prose (slice u8))
-   (json (slice u8))
+  [(prose String)
+   (json String)
    (count i64)
    (line i64)
    (unclosed bool)])
 
 ;;; The fence marker a line opens with (three or more backticks or tildes)
 ;;; and its info string, or None.
-(defstruct FenceOpen [(marker u8) (width i64) (info (slice u8))])
+(defstruct FenceOpen [(marker u8) (width i64) (info String)])
 
-(defn fence-at [(line (slice u8))] (-> (Option FenceOpen))
+(defn fence-at [(line String)] (-> (Option FenceOpen))
   (let [s (trim line)]
     (if (< (len s) 3)
         (None)
@@ -236,9 +236,9 @@
                     (Some (FenceOpen
                             :marker c
                             :width (load n)
-                            :info (trim (subslice [u8] s (load n) (len s))))))))))))
+                            :info (trim (cast String (subslice [u8] (cast (slice u8) s) (load n) (len s)))))))))))))
 
-(defn fence-closes? [(line (slice u8)) (open FenceOpen)] (-> bool)
+(defn fence-closes? [(line String) (open FenceOpen)] (-> bool)
   (match (fence-at line)
     (Some [found]
           (and (= (.marker found) (.marker open))
@@ -246,7 +246,7 @@
                (= (len (.info found)) 0)))
     (None [] false)))
 
-(defn split-fenced [(a (dyn Allocator)) (text (slice u8)) (first-line i64)]
+(defn split-fenced [(a (dyn Allocator)) (text String) (first-line i64)]
   (-> Fenced)
   (let [lines (split a text "\n")
         (mut prose) (StrBuf::new a)
@@ -311,11 +311,11 @@
 
 ;;; Problems with a tool's schema text: it must be JSON, an object schema,
 ;;; and use only what argument checking supports. "" when it is fine.
-(defn schema-problem [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn schema-problem [(a (dyn Allocator)) (text String)] (-> String)
   (match (json/parse a text)
     (Err [failure] "the schema is not valid JSON")
     (Ok [doc]
-        (let [checked (schema/check-schema-at a doc 0 "$" 0)]
+        (let [checked (schema/check-schema a doc)]
           (if (not (.ok checked))
               (cat a
                    ["the schema cannot be used to check arguments: at "
@@ -331,8 +331,8 @@
 
 ;;; `field` is a string property of the schema, as `verbatim:` requires.
 (defn string-property? [(a (dyn Allocator))
-                        (schema-text (slice u8))
-                        (field (slice u8))] (-> bool)
+                        (schema-text String)
+                        (field String)] (-> bool)
   (match (jv-parse a schema-text)
     (None [] false)
     (Some [value]
@@ -346,7 +346,7 @@
 
 (defn parse-tool [(a (dyn Allocator))
                   (problems (mut (ArrayList SpecProblem)))
-                  (name (slice u8))
+                  (name String)
                   (section md/Section)] (-> (Option AgentToolSpec))
   (match (md/section-attributes a (.body section) (.body-line section))
     (Err [failure]
@@ -362,8 +362,8 @@
               (mut only-line) 0]
           (set! (.name tool) name)
           (set! (.line tool) (.line section))
-          (set! (.verbatim tool) (ArrayList::new [(slice u8)] a))
-          (set! (.only tool) (ArrayList::new [(slice u8)] a))
+          (set! (.verbatim tool) (ArrayList::new [String] a))
+          (set! (.only tool) (ArrayList::new [String] a))
           (set! (.command tool) "")
           (set! (.schema tool) "")
           (for attribute (iter (.attrs settings))
@@ -485,7 +485,7 @@
                       0)))
           (Some (load tool))))))
 
-(defn parse-agent [(a (dyn Allocator)) (text (slice u8))] (-> AgentSpecResult)
+(defn parse-agent [(a (dyn Allocator)) (text String)] (-> AgentSpecResult)
   (let [(mut problems) (ArrayList::new [SpecProblem] a)
         (mut spec) (zeroed AgentSpec)]
     (set! (.agent-tools spec) (ArrayList::new [AgentToolSpec] a))
@@ -536,12 +536,12 @@
                           0)
                       (= key "tools")
                         (match (agent-groups a (front-tools a entry))
-                          (Ok [groups] (do (set! (.tools spec) groups) 0))
+                          (Ok [groups] (do (set! (.tools spec) (cast String groups)) 0))
                           (Err [trouble]
                                (problem! a
                                          (mut problems)
                                          (.line entry)
-                                         [trouble])))
+                                         [(cast String trouble)])))
                       (= key "gate") (do (set! (.gate spec) (.scalar entry)) 0)
                       (= key "attempts")
                         (do
@@ -578,13 +578,13 @@
                                         (mut problems)
                                         (.line s)
                                         ["a tool heading must be level 2: `## Tool: "
-                                         name
+                                         (cast String name)
                                          "`"])
                               (do
                                 (when (< (load first-tool-line) 0)
                                   (set! first-tool-line (.line s))
                                   0)
-                                (match (parse-tool a (mut problems) name s)
+                                (match (parse-tool a (mut problems) (cast String name) s)
                                   (None [] 0)
                                   (Some [tool]
                                         (do
@@ -594,37 +594,37 @@
                                                             (mut problems)
                                                             (.line s)
                                                             ["tool name \""
-                                                             name
+                                                             (cast String name)
                                                              "\" must be lowercase letters, digits, and underscores, starting with a letter"])
                                                 (and (= (.kind tool) "mcp")
-                                                     (not (kebab-name? name)))
+                                                     (not (kebab-name? (cast String name))))
                                                   (problem! a
                                                             (mut problems)
                                                             (.line s)
                                                             ["mcp server name \""
-                                                             name
+                                                             (cast String name)
                                                              "\" must be lowercase letters, digits, and dashes"])
-                                                (or (= name DONE-TOOL)
-                                                    (= name "finish"))
+                                                (or (= (cast String name) DONE-TOOL)
+                                                    (= (cast String name) "finish"))
                                                   (problem! a
                                                             (mut problems)
                                                             (.line s)
                                                             ["\""
-                                                             name
+                                                             (cast String name)
                                                              "\" is the tool every agent already has for ending; name this tool something else"])
-                                                (= name "retract")
+                                                (= (cast String name) "retract")
                                                   (problem! a
                                                             (mut problems)
                                                             (.line s)
                                                             ["\"retract\" is the tool every agent with collect tools already has for taking a report back; name this tool something else"])
                                                 (>= (find-agent-tool (mut spec)
-                                                                     name)
+                                                                     (cast String name))
                                                     0)
                                                   (problem! a
                                                             (mut problems)
                                                             (.line s)
                                                             ["there is already a tool named \""
-                                                             name
+                                                             (cast String name)
                                                              "\""])
                                                 :else 0)
                                           (push! (mut (.agent-tools spec)) tool)

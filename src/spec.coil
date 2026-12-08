@@ -9,46 +9,46 @@
 ;;; `## Station: name` section per station. See DESIGN.md "Factories".
 
 (defstruct StationSpec
-  [(name (slice u8))
-   (instructions (slice u8))
-   (gate (slice u8))
+  [(name String)
+   (instructions String)
+   (gate String)
    (attempts i64)
-   (model (slice u8))
+   (model String)
    ;;; Which program runs this station's agent; "" inherits (see `station-harness`).
-   (harness (slice u8))
-   (tools (slice u8))
+   (harness String)
+   (tools String)
    ;;; Reviewers whose approval this station's work needs before it passes,
    ;;; comma-separated names or paths; "" inherits the factory's `review`,
    ;;; "none" turns review off for this station.
-   (review (slice u8))
+   (review String)
    ;;; "yes" when a person must approve this station's work (and answer it
    ;;; when it stops to ask) before it goes on; "no"; "" inherits the factory's.
-   (approve (slice u8))
+   (approve String)
    (line i64)])
 
 (defstruct FactorySpec
-  [(name (slice u8))
-   (description (slice u8))
-   (input (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
+  [(name String)
+   (description String)
+   (input String)
+   (model String)
+   (harness String)
    ;;; The reviewers that watch runs of this factory, comma-separated; "" leaves
    ;;; it to the run and the site, "none" turns reviewing off.
-   (reviewers (slice u8))
+   (reviewers String)
    ;;; The reviewers every station's work must satisfy unless the station says
    ;;; otherwise (see `station-review`); "" for none.
-   (review (slice u8))
+   (review String)
    ;;; "yes" or "no" (the default): whether stations need a person's approval.
-   (approve (slice u8))
+   (approve String)
    ;;; Who summarizes a station's work into proposals for that approval: a
    ;;; summarizer name or path; "" is the bundled `summarizer`.
-   (summarizer (slice u8))
-   (tools (slice u8))
+   (summarizer String)
+   (tools String)
    (attempts i64)
-   (context (slice u8))
+   (context String)
    (stations (ArrayList StationSpec))])
 
-(defstruct SpecProblem [(line i64) (message (slice u8))])
+(defstruct SpecProblem [(line i64) (message String)])
 
 (defn station-count [(spec (ptr FactorySpec))] (-> i64)
   (len (.stations spec)))
@@ -56,7 +56,7 @@
 (defn station-spec [(spec (ptr FactorySpec)) (index i64)] (-> (ptr StationSpec))
   (elem (field spec stations) index))
 
-(defn find-station [(spec (ptr FactorySpec)) (name (slice u8))] (-> i64)
+(defn find-station [(spec (ptr FactorySpec)) (name String)] (-> i64)
   (let [(mut i) 0
         n (len (.stations spec))
         (mut found) -1]
@@ -69,7 +69,7 @@
 
 ;;; The station's tools, falling back to the factory's, then to both groups.
 (defn station-tools [(spec (ptr FactorySpec)) (station (ptr StationSpec))]
-  (-> (slice u8))
+  (-> String)
   (cond (> (len (.tools station)) 0) (.tools station)
         (> (len (.tools spec)) 0) (.tools spec)
         :else "files, shell"))
@@ -78,12 +78,12 @@
 ;;; names or paths: the station's own `review`, else the factory's. "" (or
 ;;; "none") means the station passes on its gate alone.
 (defn station-review [(spec (ptr FactorySpec)) (station (ptr StationSpec))]
-  (-> (slice u8))
+  (-> String)
   (review-choice (.review spec) (.review station)))
 
 ;;; The station's own review choice, else the factory's; "none" is "".
-(defn review-choice [(factory-review (slice u8)) (station-review (slice u8))]
-  (-> (slice u8))
+(defn review-choice [(factory-review String) (station-review String)]
+  (-> String)
   (let [chosen
           (if (> (len (trim station-review)) 0) station-review factory-review)]
     (if (= (trim chosen) "none") "" chosen)))
@@ -94,7 +94,7 @@
   (-> bool)
   (approve-choice (.approve spec) (.approve station)))
 
-(defn approve-choice [(factory-approve (slice u8)) (station-approve (slice u8))]
+(defn approve-choice [(factory-approve String) (station-approve String)]
   (-> bool)
   (= (if (> (len station-approve) 0) station-approve factory-approve) "yes"))
 
@@ -112,13 +112,13 @@
 ;;; login).
 (const HARNESSES ["builtin" "opencode" "codex" "claude"])
 
-(defn harness-known? [(name (slice u8))] (-> bool)
+(defn harness-known? [(name String)] (-> bool)
   (let [(mut found) false]
     (for known (iter HARNESSES)
       (when (= known name) (set! found true) 0))
     (load found)))
 
-(defn harness-problem [(a (dyn Allocator)) (name (slice u8))] (-> (slice u8))
+(defn harness-problem [(a (dyn Allocator)) (name String)] (-> String)
   (if (harness-known? name)
       ""
       (let [(mut out) (StrBuf::new a)]
@@ -131,7 +131,7 @@
 ;;; The harness a station uses: its own, the factory's, then `fallback`.
 (defn station-harness [(spec (ptr FactorySpec))
                        (station (ptr StationSpec))
-                       (fallback (slice u8))] (-> (slice u8))
+                       (fallback String)] (-> String)
   (cond (> (len (.harness station)) 0) (.harness station)
         (> (len (.harness spec)) 0) (.harness spec)
         :else fallback))
@@ -139,12 +139,12 @@
 ;;; The model a station uses: its own, the factory's, then `fallback`.
 (defn station-model [(spec (ptr FactorySpec))
                      (station (ptr StationSpec))
-                     (fallback (slice u8))] (-> (slice u8))
+                     (fallback String)] (-> String)
   (cond (> (len (.model station)) 0) (.model station)
         (> (len (.model spec)) 0) (.model spec)
         :else fallback))
 
-(defn kebab-name? [(name (slice u8))] (-> bool)
+(defn kebab-name? [(name String)] (-> bool)
   (let [n (len name)
         (mut ok) (and (> n 0) (<= n 48))
         (mut i) 0]
@@ -162,7 +162,7 @@
     (load ok)))
 
 ;;; Every name in a comma-separated tool list is `files` or `shell`.
-(defn tool-list-problem [(a (dyn Allocator)) (tools (slice u8))] (-> (slice u8))
+(defn tool-list-problem [(a (dyn Allocator)) (tools String)] (-> String)
   (let [(mut problem) ""]
     (for raw (iter (split a tools ","))
       (let [name (trim raw)]

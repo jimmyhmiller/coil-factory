@@ -29,16 +29,16 @@
 
 (defstruct ResolvedModel
   [(provider (dyn chat/ChatProvider))
-   (model (slice u8))
-   (label (slice u8))])
+   (model String)
+   (label String)])
 
 (defsum ModelResult
   (ModelOk [(resolved ResolvedModel)])
-  (ModelBad [(message (slice u8))]))
+  (ModelBad [(message String)]))
 
-(defstruct Endpoint [(url (slice u8)) (key-env (slice u8)) (found bool)])
+(defstruct Endpoint [(url String) (key-env String) (found bool)])
 
-(defn builtin-endpoint [(provider (slice u8))] (-> Endpoint)
+(defn builtin-endpoint [(provider String)] (-> Endpoint)
   (cond (= provider "deepseek")
           (Endpoint
             :url "https://api.deepseek.com/chat/completions"
@@ -88,14 +88,14 @@
           0)))
     (load result)))
 
-(defn message [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn message [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
 (defn resolve-model [(a (dyn Allocator))
                      (config (ptr SiteConfig))
-                     (name (slice u8))] (-> ModelResult)
+                     (name String)] (-> ModelResult)
   (match (find name "/")
     (None []
           (ModelBad (message a
@@ -103,12 +103,12 @@
                               name
                               "\" must be written provider/model, for example deepseek/deepseek-v4-flash"])))
     (Some [slash]
-          (let [provider (subslice [u8] name 0 slash)
-                model (subslice [u8] name (+ slash 1) (len name))
+          (let [provider (subslice [u8] (cast (slice u8) name) 0 slash)
+                model (subslice [u8] (cast (slice u8) name) (+ slash 1) (len name))
                 declared (declared-endpoint config provider)
-                builtin (builtin-endpoint provider)
+                builtin (builtin-endpoint (cast String provider))
                 endpoint (if (.found declared) (load declared) (load builtin))]
-            (cond (and (= provider "chatgpt") (not (.found declared)))
+            (cond (and (= (cast String provider) "chatgpt") (not (.found declared)))
                     (if (= (len model) 0)
                         (ModelBad (message a
                                            ["model \""
@@ -131,12 +131,12 @@
                                         :transport transport))]
                           (ModelOk (ResolvedModel
                                      :provider chat-provider
-                                     :model (copy-bytes a model)
+                                     :model (copy-bytes a (cast String model))
                                      :label (copy-bytes a name)))))
                   (not (.found endpoint))
                     (ModelBad (message a
                                        ["unknown model provider \""
-                                        provider
+                                        (cast String provider)
                                         "\"; built in: deepseek, openrouter, openai, vercel, zen, chatgpt; or declare it in site.json providers"]))
                   (= (len model) 0)
                     (ModelBad (message a
@@ -168,13 +168,13 @@
                             (set! (.transport chat-provider) transport)
                             (ModelOk (ResolvedModel
                                        :provider chat-provider
-                                       :model (copy-bytes a model)
+                                       :model (copy-bytes a (cast String model))
                                        :label (copy-bytes a name)))))))))))
 
 ;;; The first of several comma-separated secret names that is set, so a
 ;;; provider can accept the conventional name and common alternatives.
-(defn first-secret [(a (dyn Allocator)) (home (slice u8)) (names (slice u8))]
-  (-> (slice u8))
+(defn first-secret [(a (dyn Allocator)) (home String) (names String)]
+  (-> String)
   (let [(mut found) ""]
     (for name (iter (split a names ","))
       (when (= (len (load found)) 0)

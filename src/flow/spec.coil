@@ -39,7 +39,7 @@
 ;;; ```
 
 ;;; The native factory site agent steps run on.
-(defstruct Site [(home (slice u8)) (port i64)])
+(defstruct Site [(home String) (port i64)])
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase)))
@@ -49,11 +49,11 @@
 ;;; starts once each local day at or after `at` (HH:MM), and is named for that
 ;;; date; a request is named for the local date it was made, `DATE-2`, `DATE-3`…
 (defsum Trigger
-  (Daily [(at (slice u8)) (zone (slice u8))])
+  (Daily [(at String) (zone String)])
   ;;; Every `<32 hex digits>.json` file in `dir` is one requested run: a JSON
   ;;; object with that `id` and `requested`, its time in milliseconds. The
   ;;; file is never changed; the engine remembers which it has queued.
-  (Requests [(dir (slice u8)) (zone (slice u8))]))
+  (Requests [(dir String) (zone String)]))
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase)))
@@ -61,12 +61,12 @@
 
 ;;; How a model source chooses its model for an attempt.
 (defsum Pick
-  (Fixed [(model (slice u8))])
+  (Fixed [(model String)])
   ;;; The first entry of `ranking` in a model registry's JSON file, when that
   ;;; ranking was made (`ranked`, seconds) within `max-age-minutes` and the
   ;;; registry has no `free_pause` in effect. Otherwise the source has no
   ;;; model for now and the attempt goes to the next source in the chain.
-  (Ranked [(registry (slice u8)) (max-age-minutes i64)]))
+  (Ranked [(registry String) (max-age-minutes i64)]))
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase)))
@@ -74,13 +74,13 @@
 
 ;;; A named place an agent step gets its model from, and the harness that
 ;;; runs that model.
-(defstruct Source [(name (slice u8)) (harness (slice u8)) (pick Pick)])
+(defstruct Source [(name String) (harness String) (pick Pick)])
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase)))
         Source)
 
-(defstruct EnvVar [(name (slice u8)) (value (slice u8))])
+(defstruct EnvVar [(name String) (value String)])
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase)))
@@ -93,14 +93,14 @@
   ;;; tried again, and again: the step never gives up. An attempt ends when it
   ;;; finishes with its outputs accepted, or when the agent blocks, the run
   ;;; fails, the provider refuses, or nothing happens for `idle-minutes`.
-  (Agent [(prompt (slice u8))
-          (models (ArrayList (slice u8)))
-          (tools (slice u8))
+  (Agent [(prompt String)
+          (models (ArrayList String))
+          (tools String)
           (idle-minutes i64)])
   ;;; A program run in the run's repository, with the flow's `env` and the
   ;;; run's `FLOW_*` variables. Exit 0 is success; whatever it changed is
   ;;; committed. A failure is tried again later, with a growing delay.
-  (Command [(run (ArrayList (slice u8))) (timeout-seconds i64)]))
+  (Command [(run (ArrayList String)) (timeout-seconds i64)]))
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase))
@@ -111,51 +111,51 @@
 
 ;;; A file the step must leave in the repository: present and not empty, and
 ;;; when `schema` names a JSON Schema, a JSON document that satisfies it.
-(defstruct Output [(file (slice u8)) (schema (slice u8))])
+(defstruct Output [(file String) (schema String)])
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase)) (field schema (default "")))
         Output)
 
 (defstruct Step
-  [(name (slice u8))
+  [(name String)
    (action Action)
    (outputs (ArrayList Output))
    ;;; Programs run in the repository after the outputs are found; each must
    ;;; exit 0. They hold the rules a schema cannot (one file agreeing with
    ;;; another), and their output is what the agent is shown when one fails.
-   (checks (ArrayList (ArrayList (slice u8))))
+   (checks (ArrayList (ArrayList String)))
    ;;; The only paths an agent step may add, change or delete (`*` within one
    ;;; path segment, `**` across segments); empty allows anything.
-   (may-change (ArrayList (slice u8)))
+   (may-change (ArrayList String))
    ;;; A command step whose failure is recorded and passed over, not retried.
    (best-effort bool)])
 
 (derive (Serialize (rename-all (KebabCase)))
         (Deserialize (rename-all (KebabCase))
                      (field outputs (default (ArrayList::new [Output] (malloc-allocator))))
-                     (field checks (default (ArrayList::new [(ArrayList (slice u8))] (malloc-allocator))))
-                     (field may-change (default (ArrayList::new [(slice u8)] (malloc-allocator))))
+                     (field checks (default (ArrayList::new [(ArrayList String)] (malloc-allocator))))
+                     (field may-change (default (ArrayList::new [String] (malloc-allocator))))
                      (field best-effort (default false)))
         Step)
 
 (defstruct Flow
-  [(name (slice u8))
+  [(name String)
    ;;; The engine's own directory: state.json, the runs' repositories.
-   (state (slice u8))
+   (state String)
    (site Site)
    (triggers (ArrayList Trigger))
    (sources (ArrayList Source))
    ;;; Instructions every agent step gets before its own prompt; "" for none.
-   (context (slice u8))
+   (context String)
    (env (ArrayList EnvVar))
    ;;; How long an agent step may go without progress, unless it says.
    (idle-minutes i64)
    ;;; A program run after any heartbeat that changed the state; empty for none.
-   (on-change (ArrayList (slice u8)))
+   (on-change (ArrayList String))
    ;;; `.gitignore` patterns for every run's repository (dependency caches):
    ;;; what they match is never committed, never counted as a change.
-   (ignore (ArrayList (slice u8)))
+   (ignore (ArrayList String))
    (steps (ArrayList Step))])
 
 (derive (Serialize (rename-all (KebabCase)))
@@ -163,30 +163,30 @@
                      (field context (default ""))
                      (field env (default (ArrayList::new [EnvVar] (malloc-allocator))))
                      (field idle-minutes (default 15))
-                     (field on-change (default (ArrayList::new [(slice u8)] (malloc-allocator))))
-                     (field ignore (default (ArrayList::new [(slice u8)] (malloc-allocator)))))
+                     (field on-change (default (ArrayList::new [String] (malloc-allocator))))
+                     (field ignore (default (ArrayList::new [String] (malloc-allocator)))))
         Flow)
 
 ;; ---------------------------------------------------------------------------
 ;; Loading
 
-(defn absolute? [(path (slice u8))] (-> bool)
+(defn absolute? [(path String)] (-> bool)
   (starts-with path "/"))
 
 ;;; `path` relative to the flow's directory, unless it is already absolute.
-(defn beside [(a (dyn Allocator)) (dir (slice u8)) (path (slice u8))] (-> (slice u8))
+(defn beside [(a (dyn Allocator)) (dir String) (path String)] (-> String)
   (if (or (= (len path) 0) (absolute? path)) path (path-join a dir path)))
 
 ;;; A command's program: a name with no `/` is looked up on PATH when it runs;
 ;;; any other path is the flow's to resolve.
-(defn resolve-argv! [(a (dyn Allocator)) (dir (slice u8)) (argv (ptr (ArrayList (slice u8))))]
+(defn resolve-argv! [(a (dyn Allocator)) (dir String) (argv (ptr (ArrayList String)))]
   (-> i64)
   (when (and (> (len (load argv)) 0) (contains? (get (load argv) 0) "/"))
     (set! argv 0 (beside a dir (get (load argv) 0)))
     0)
   0)
 
-(defn resolve-paths! [(a (dyn Allocator)) (flow (ptr Flow)) (dir (slice u8))] (-> i64)
+(defn resolve-paths! [(a (dyn Allocator)) (flow (ptr Flow)) (dir String)] (-> i64)
   (set! (.context flow) (beside a dir (.context flow)))
   (resolve-argv! a dir (field flow on-change))
   (let [(mut i) 0]
@@ -217,13 +217,13 @@
 
 ;;; The flow in `path`, with its relative paths made absolute and every
 ;;; problem `flow-problems` finds reported: a flow that loads can be run.
-(defn load-flow [(a (dyn Allocator)) (path (slice u8))] (-> (Result Flow (slice u8)))
+(defn load-flow [(a (dyn Allocator)) (path String)] (-> (Result Flow (slice u8)))
   (match (read-required a path)
     (Err [why] (Err why))
     (Ok [text]
         (match (from-sexp [Flow] a text)
           (Err [e]
-               (Err (join a [path ": not a flow: " (.ctx e) " at byte " (int-text a (.offset e))])))
+               (Err (cast (slice u8) (join a [path ": not a flow: " (.ctx e) " at byte " (int-text a (.offset e))]))))
           (Ok [decoded]
               (let [(mut flow) decoded]
                 (resolve-paths! a (mut flow) (dir-name path))
@@ -236,16 +236,16 @@
                         (for problem (iter problems)
                           (push-str! (mut out) "\n  ")
                           (push-str! (mut out) problem))
-                        (Err (finish! (mut out))))))))))))
+                        (Err (cast (slice u8) (finish! (mut out)))))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Checking
 
 ;;; Names that appear in run ids, branches and tags: lowercase letters,
 ;;; digits and dashes.
-(defn slug? [(name (slice u8))] (-> bool)
+(defn slug? [(name String)] (-> bool)
   (let [(mut ok) (> (len name) 0)]
-    (for byte (iter name)
+    (for byte (iter (cast (slice u8) name))
       (let [c (cast i64 byte)]
         (when (not (or (and (>= c 97) (<= c 122)) (and (>= c 48) (<= c 57)) (= c 45)))
           (set! ok false)
@@ -256,7 +256,7 @@
   (and (>= (cast i64 byte) 48) (<= (cast i64 byte) 57)))
 
 ;;; `HH:MM`, a time of day.
-(defn clock? [(text (slice u8))] (-> bool)
+(defn clock? [(text String)] (-> bool)
   (and (= (len text) 5)
        (digit? (get text 0)) (digit? (get text 1)) (= (get text 2) #\:)
        (digit? (get text 3)) (digit? (get text 4))
@@ -264,16 +264,16 @@
        (< (- (cast i64 (get text 3)) 48) 6)))
 
 ;;; A path inside the repository: relative, with no `..`.
-(defn inside? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn inside? [(a (dyn Allocator)) (path String)] (-> bool)
   (let [(mut ok) (and (> (len path) 0) (not (absolute? path)))]
     (for part (iter (split a path "/"))
       (when (or (= part "..") (= part "")) (set! ok false) 0))
     (load ok)))
 
-(defn zone-known? [(a (dyn Allocator)) (zone (slice u8))] (-> bool)
+(defn zone-known? [(a (dyn Allocator)) (zone String)] (-> bool)
   (and (inside? a zone) (file-exists? a (path-join a "/usr/share/zoneinfo" zone))))
 
-(defn source-index [(flow (ptr Flow)) (name (slice u8))] (-> i64)
+(defn source-index [(flow (ptr Flow)) (name String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for source (iter (.sources flow))
@@ -281,29 +281,29 @@
       (set! i (+ (load i) 1)))
     (load found)))
 
-(defn program-problem [(a (dyn Allocator)) (what (slice u8)) (argv (ArrayList (slice u8)))]
-  (-> (slice u8))
+(defn program-problem [(a (dyn Allocator)) (what String) (argv (ArrayList String))]
+  (-> String)
   (cond (= (len argv) 0) (join a [what " runs no program"])
         (and (absolute? (get argv 0)) (not (file-exists? a (get argv 0))))
           (join a [what " runs " (get argv 0) ", which does not exist"])
         :else ""))
 
-(defn push-problem! [(out (ptr (ArrayList (slice u8)))) (problem (slice u8))] (-> i64)
+(defn push-problem! [(out (ptr (ArrayList String))) (problem String)] (-> i64)
   (when (> (len problem) 0) (push! out problem) 0)
   0)
 
 ;;; Why `path` is not a JSON Schema the engine can check outputs with, or "".
-(defn schema-problem [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+(defn schema-problem [(a (dyn Allocator)) (path String)] (-> String)
   (match (read-text a path)
-    (Err [why] why)
+    (Err [why] (cast String why))
     (Ok [found]
         (match found
           (None [] (join a ["schema " path " does not exist"]))
           (Some [text]
-                (match (json/parse a text)
+                (match (json/parse a (cast String text))
                   (Err [e] (join a ["schema " path " is not JSON"]))
                   (Ok [doc]
-                      (let [checked (schema/check-schema-at a doc 0 "$" 0)]
+                      (let [checked (schema/check-schema a doc)]
                         (if (.ok checked)
                             ""
                             (join a ["schema " path " at " (.path checked) ": " (.message checked)]))))))))))
@@ -311,7 +311,7 @@
 (defn step-problems! [(a (dyn Allocator))
                       (flow (ptr Flow))
                       (step Step)
-                      (out (ptr (ArrayList (slice u8))))] (-> i64)
+                      (out (ptr (ArrayList String)))] (-> i64)
   (let [what (join a ["step " (.name step)])]
     (when (not (slug? (.name step)))
       (push! out (join a [what ": a step name is lowercase letters, digits and dashes"]))
@@ -363,8 +363,8 @@
     0))
 
 ;;; Everything wrong with `flow`, each a sentence; empty when it can run.
-(defn flow-problems [(a (dyn Allocator)) (flow (ptr Flow))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
+(defn flow-problems [(a (dyn Allocator)) (flow (ptr Flow))] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)
         (mut dailies) 0]
     (when (not (slug? (.name flow)))
       (push! (mut out) "the flow's name is lowercase letters, digits and dashes")

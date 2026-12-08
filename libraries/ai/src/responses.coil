@@ -39,11 +39,11 @@
 ;;; account it belongs to. When the server refuses one (401), the login is
 ;;; asked to renew it, and the request is made once more.
 
-(defstruct ResponsesCredentials [(token (slice u8)) (account (slice u8))])
+(defstruct ResponsesCredentials [(token String) (account String)])
 
 (defsum CredentialResult
   (CredentialsOk [(credentials ResponsesCredentials)])
-  (CredentialsBad [(message (slice u8))]))
+  (CredentialsBad [(message String)]))
 
 (deftrait ResponsesLogin [Self]
   ;;; The credentials to send now.
@@ -56,16 +56,16 @@
 
 ;;; Where a streamed response's body goes, chunk by chunk.
 (deftrait ResponseBytes [Self]
-  (on-response-bytes [(self (ptr Self)) (bytes (slice u8))] (-> bool)))
+  (on-response-bytes [(self (ptr Self)) (bytes String)] (-> bool)))
 
 (deftrait ResponsesTransport [Self]
   ;;; POST `body` to `url` with `headers`, handing the response body to
   ;;; `bytes` as it arrives. The reply's `body` is unused.
   (post-stream [(self (ptr Self))
                 (a (dyn Allocator))
-                (url (slice u8))
+                (url String)
                 (headers (slice http/Header))
-                (body (slice u8))
+                (body String)
                 (timeout-ms i64)
                 (bytes (dyn ResponseBytes))]
     (-> openai/HttpReply)))
@@ -76,16 +76,16 @@
 
 (defn response-chunk [(data (ptr u8)) (length i64) (context (ptr i8))] (-> i64)
   (if (on-response-bytes (.sink (cast (ptr BytesContext) context))
-                         (slice::new [u8] data length))
+                         (cast String (slice::new [u8] data length)))
       http/BODY-CONTINUE
       http/BODY-STOP))
 
 (impl ResponsesTransport NativeResponsesHttp
   (post-stream [(self (ptr NativeResponsesHttp))
                 (a (dyn Allocator))
-                (url (slice u8))
+                (url String)
                 (headers (slice http/Header))
-                (body (slice u8))
+                (body String)
                 (timeout-ms i64)
                 (bytes (dyn ResponseBytes))]
     (-> openai/HttpReply)
@@ -96,7 +96,7 @@
       (set! (.method request) "POST")
       (set! (.url request) url)
       (set! (.headers request) headers)
-      (set! (.body request) body)
+      (set! (.body request) (cast (slice u8) body))
       (set! (.connect-timeout-ms request) timeout-ms)
       (set! (.timeout-ms request) timeout-ms)
       (set! (.follow-redirects request) false)
@@ -116,28 +116,28 @@
       (load reply))))
 
 (defstruct ResponsesChat
-  [(url (slice u8))
+  [(url String)
    (login (dyn ResponsesLogin))
    (transport (dyn ResponsesTransport))])
 
 ;; ---------------------------------------------------------------------------
 ;; JSON helpers (the ai library has no others)
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn put! [(object (ptr JVal)) (key (slice u8)) (value JVal)] (-> i64)
+(defn put! [(object (ptr JVal)) (key String) (value JVal)] (-> i64)
   (do (object-put! object key value) 0))
 
 (defn push-to! [(array (ptr JVal)) (value JVal)] (-> i64)
   (do (array-push! array value) 0))
 
-(defn text-or [(value JVal) (fallback (slice u8))] (-> (slice u8))
+(defn text-or [(value JVal) (fallback String)] (-> String)
   (match value (JStr [s] s) (_ fallback)))
 
-(defn encoded [(a (dyn Allocator)) (value JVal)] (-> (slice u8))
+(defn encoded [(a (dyn Allocator)) (value JVal)] (-> String)
   (try (let [text (try-or! (to-json-str a value) "")] text)))
 
 ;; ---------------------------------------------------------------------------
@@ -145,10 +145,10 @@
 
 ;;; FNV-1a, 32 bits, from `basis`, over `parts` (each followed by a 0 byte).
 ;;; Kept below 2^32 after every step, so nothing overflows an i64.
-(defn fnv32 [(basis i64) (parts (slice (slice u8)))] (-> i64)
+(defn fnv32 [(basis i64) (parts (slice String))] (-> i64)
   (let [(mut hash) basis]
     (for part (iter parts)
-      (for byte (iter part)
+      (for byte (iter (cast (slice u8) part))
         (set! hash (& (* (^ (load hash) (cast i64 byte)) 16777619) 4294967295)))
       (set! hash (& (* (load hash) 16777619) 4294967295)))
     (load hash)))
@@ -164,7 +164,7 @@
     0))
 
 ;;; Two FNV-1a hashes of `parts` (different bases), as 16 hex digits.
-(defn fnv-hex [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn fnv-hex [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-hex32! (mut out) (fnv32 2166136261 parts))
     (push-hex32! (mut out) (fnv32 3735928559 parts))
@@ -172,19 +172,19 @@
 
 ;;; The conversation's `prompt_cache_key`: the same for every request of it.
 (defn cache-key [(a (dyn Allocator))
-                 (model (slice u8))
-                 (instructions (slice u8))
-                 (input JVal)] (-> (slice u8))
+                 (model String)
+                 (instructions String)
+                 (input JVal)] (-> String)
   (cat a
        ["factory-"
         (fnv-hex a [model instructions (encoded a (jv-nth input 0))])]))
 
 (defsum Built
   ;;; `session` names the conversation (see prompt caching above).
-  (BuiltOk [(body (slice u8)) (session (slice u8))])
-  (BuiltBad [(message (slice u8))]))
+  (BuiltOk [(body String) (session String)])
+  (BuiltBad [(message String)]))
 
-(defn input-text [(a (dyn Allocator)) (kind (slice u8)) (text (slice u8))]
+(defn input-text [(a (dyn Allocator)) (kind String) (text String)]
   (-> JVal)
   (let [(mut part) (object-new a)
         (mut parts) (array-new a)]
@@ -194,9 +194,9 @@
     (load parts)))
 
 (defn role-item [(a (dyn Allocator))
-                 (role (slice u8))
-                 (kind (slice u8))
-                 (text (slice u8))] (-> JVal)
+                 (role String)
+                 (kind String)
+                 (text String)] (-> JVal)
   (let [(mut item) (object-new a)]
     (put! (mut item) "role" (JStr role))
     (put! (mut item) "content" (input-text a kind text))
@@ -213,19 +213,19 @@
                 (put! (mut item) "type" (JStr "input_text"))
                 (put! (mut item) "text" (JStr text))
                 (Ok (load item)))
-              (_ (Err "Invalid text in Responses user content")))
+              (_ (Err (cast (slice u8) "Invalid text in Responses user content"))))
           (= kind "image_url")
             (let [image (jv-get part "image_url")
                   url (jv-str (jv-get image "url"))
                   detail (text-or (jv-get image "detail") "auto")]
               (if (= url "")
-                  (Err "Image URL is required in Responses user content")
+                  (Err (cast (slice u8) "Image URL is required in Responses user content"))
                   (do
                     (put! (mut item) "type" (JStr "input_image"))
                     (put! (mut item) "image_url" (JStr url))
                     (put! (mut item) "detail" (JStr detail))
                     (Ok (load item)))))
-          :else (Err "Unsupported Responses user content part"))))
+          :else (Err (cast (slice u8) "Unsupported Responses user content part")))))
 
 (defn user-item [(a (dyn Allocator)) (content JVal)] (-> (Result JVal (slice u8)))
   (try (match content
@@ -238,7 +238,7 @@
              (put! (mut item) "role" (JStr "user"))
              (put! (mut item) "content" (load parts))
              (Ok (load item))))
-         (_ (Err "Responses user content must be text or an array of parts")))))
+         (_ (Err (cast (slice u8) "Responses user content must be text or an array of parts"))))))
 
 ;;; A Chat Completions tool definition as a Responses one.
 (defn response-tool [(a (dyn Allocator)) (tool JVal)] (-> JVal)
@@ -294,7 +294,7 @@
                           (= role "user")
                             (match (user-item a content)
                               (Ok [item] (push-to! (mut input) item))
-                              (Err [detail] (return-from :build (BuiltBad detail))))
+                              (Err [detail] (return-from :build (BuiltBad (cast String detail)))))
                           (= role "assistant")
                             (let [kept (jv-get message "response_items")]
                               (if (not (jv-null? kept))
@@ -413,8 +413,8 @@
    (output-tokens i64)
    ;;; `response.completed` or `response.incomplete` arrived.
    (finished bool)
-   (finish-reason (slice u8))
-   (failure (slice u8))
+   (finish-reason String)
+   (failure String)
    (invalid bool)])
 
 (defn collected-new [(a (dyn Allocator))] (-> Collected)
@@ -435,8 +435,8 @@
 ;;; The texts of `content` parts of kind `kind`, appended to `out`.
 (defn append-parts! [(out (ptr StrBuf))
                      (parts JVal)
-                     (kind (slice u8))
-                     (field-name (slice u8))] (-> i64)
+                     (kind String)
+                     (field-name String)] (-> i64)
   (let [(mut i) 0]
     (loop (if (>= (load i) (jv-len parts))
               (break)
@@ -482,8 +482,8 @@
     (set! (.output-tokens c) (jv-int (jv-get usage "output_tokens")))
     0))
 
-(defn failure-text [(a (dyn Allocator)) (error JVal) (fallback (slice u8))]
-  (-> (slice u8))
+(defn failure-text [(a (dyn Allocator)) (error JVal) (fallback String)]
+  (-> String)
   (let [message (text-or (jv-get error "message") "")]
     (if (> (len message) 0)
         (let [code (text-or (jv-get error "code") "")]
@@ -546,13 +546,13 @@
 (const HEAD-BYTES 4096)
 
 (impl ResponseBytes BodyBytes
-  (on-response-bytes [(self (ptr BodyBytes)) (bytes (slice u8))] (-> bool)
+  (on-response-bytes [(self (ptr BodyBytes)) (bytes String)] (-> bool)
     (do
       (let [room (- HEAD-BYTES (len (str (load (.head self)))))]
         (when (> room 0)
           (push-str! (.head self)
                      (if (> (len bytes) room)
-                         (subslice [u8] bytes 0 room)
+                         (cast String (subslice [u8] (cast (slice u8) bytes) 0 room))
                          bytes))
           0))
       (sse/sse-decoder-feed! (.decoder self) bytes))))
@@ -580,15 +580,15 @@
 (defsum Attempt
   (AttemptDone [(result ChatResult)])
   ;;; The server refused the credentials.
-  (AttemptRefused [(message (slice u8))]))
+  (AttemptRefused [(message String)]))
 
-(defn header [(name (slice u8)) (value (slice u8))] (-> http/Header)
+(defn header [(name String) (value String)] (-> http/Header)
   (http/Header :name name :value value))
 
 (defn attempt [(self (ptr ResponsesChat))
                (a (dyn Allocator))
-               (body (slice u8))
-               (session (slice u8))
+               (body String)
+               (session String)
                (credentials ResponsesCredentials)
                (timeout-ms i64)] (-> Attempt)
   (let [c (box! a Collected (collected-new a))
@@ -653,7 +653,7 @@
                 (set! (.raw response) (assistant-raw a c))
                 (AttemptDone (ChatOk (load response))))))))
 
-(defn login-failure [(message (slice u8))] (-> ChatResult)
+(defn login-failure [(message String)] (-> ChatResult)
   (ChatFailed (chat-error "authentication" 401 message)))
 
 (impl ChatProvider ResponsesChat

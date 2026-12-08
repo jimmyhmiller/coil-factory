@@ -14,7 +14,7 @@
 ;;; read from its state.json, become history.json and library.json. Done
 ;;; once; it refuses to overwrite either file.
 
-(defn paper-of [(a (dyn Allocator)) (value JVal) (run (slice u8)) (date (slice u8)) (status (slice u8)) (output (slice u8))]
+(defn paper-of [(a (dyn Allocator)) (value JVal) (run String) (date String) (status String) (output String)]
   (-> Paper)
   (Paper :run run :date date :title (text-of a value "title") :url (text-of a value "url")
          :year (int-of value "year") :mode (text-of a value "mode") :status status :output output))
@@ -30,17 +30,17 @@
 ;;; Migrate `old-state`. Returns what the flow engine must be told: `run ID`
 ;;; for each old job, whose id no new run may reuse, and `request ID` for each
 ;;; request an old job already answered, which must not be queued again.
-(defn migrate [(a (dyn Allocator)) (env Env) (old-state (slice u8))] (-> (Result (ArrayList (slice u8)) (slice u8)))
+(defn migrate [(a (dyn Allocator)) (env Env) (old-state String)] (-> (Result (ArrayList String) (slice u8)))
   (try (let [lacking (missing a ["PAPERS_DATA" (.data env)])]
-         (when (> (len lacking) 0) (try! (Err [(ArrayList (slice u8)) (slice u8)] (join a ["migrate: " lacking]))))
+         (when (> (len lacking) 0) (try! (Err [(ArrayList String) (slice u8)] (cast (slice u8) (join a ["migrate: " lacking])))))
          (when (or (file-exists? a (history-path a env)) (file-exists? a (library-path a env)))
-           (try! (Err [(ArrayList (slice u8)) (slice u8)] "migrate: history.json or library.json already exists")))
+           (try! (Err [(ArrayList String) (slice u8)] (cast (slice u8) "migrate: history.json or library.json already exists"))))
          (let [state (match (jv-parse a (try! (read-required a old-state)))
                        (Some [v] v)
-                       (None [] (try! (Err [JVal (slice u8)] (join a [old-state " is not JSON"])))))
+                       (None [] (try! (Err [JVal (slice u8)] (cast (slice u8) (join a [old-state " is not JSON"]))))))
                (mut papers) (ArrayList::new [Paper] a)
                (mut entries) (ArrayList::new [Entry] a)
-               (mut ids) (ArrayList::new [(slice u8)] a)
+               (mut ids) (ArrayList::new [String] a)
                seeds (jv-get state "seeds")
                jobs (jv-get state "jobs")]
            (for i (range 0 (jv-len seeds))
@@ -50,7 +50,7 @@
                  0)))
            (for key (iter (match jobs
                             (JObj [o] (load o))
-                            (_ (try! (Err [(HashMap (slice u8) JVal) (slice u8)] (join a [old-state " has no jobs object"]))))))
+                            (_ (try! (Err [(HashMap String JVal) (slice u8)] (cast (slice u8) (join a [old-state " has no jobs object"])))))))
              (let [job (jv-get jobs key)
                    id (let [own (text-of a job "id")] (if (> (len own) 0) own (copy-bytes a key)))
                    date (text-of a job "date")

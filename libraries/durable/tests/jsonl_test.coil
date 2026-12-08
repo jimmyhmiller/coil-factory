@@ -15,7 +15,7 @@
 (defn record-at [(batch JournalBatch) (i i64)] (-> JournalRecord)
   (get (batch-records batch) i))
 
-(defn line-at [(batch JournalBatch) (i i64)] (-> (slice u8))
+(defn line-at [(batch JournalBatch) (i i64)] (-> String)
   (let [r (record-at batch i)]
     (.line r)))
 
@@ -28,13 +28,13 @@
     (.next-offset r)))
 
 (defn read-ok [(a (dyn Allocator))
-               (path (slice u8))
+               (path String)
                (from i64)
                (max-records i64)
                (max-bytes i64)] (-> JournalBatch)
   (expect-ok a "journal-read" (journal-read a path from max-records max-bytes)))
 
-(defn append-ok [(a (dyn Allocator)) (path (slice u8)) (line (slice u8))]
+(defn append-ok [(a (dyn Allocator)) (path String) (line String)]
   (-> i64)
   (expect-ok a "journal-append!" (journal-append! a path line false)))
 
@@ -59,7 +59,7 @@
     (Ok [v] false)))
 
 ;; Append raw bytes with no locking or validation, to fabricate torn records.
-(defn raw-append [(a (dyn Allocator)) (path (slice u8)) (bytes (slice u8))]
+(defn raw-append [(a (dyn Allocator)) (path String) (bytes String)]
   (-> i64)
   (let [fd
           (expect-ok a
@@ -150,19 +150,19 @@
                         (cast u8 (+ 97 (% (load i) 26))))
                   (set! i (+ (load i) 1))))))
     (append-ok a path "{\"small\":1}")
-    (assert-eq (append-ok a path big) 12)
+    (assert-eq (append-ok a path (cast String big)) 12)
     (append-ok a path "{\"small\":2}")
     (let [(mut b) (read-ok a path 0 100 1000)]
       (assert-eq (batch-count b) 1)
       (journal-batch-free! (mut b)))
     (let [(mut b) (read-ok a path 12 100 1000)]
       (assert-eq (batch-count b) 1)
-      (assert (= (line-at b 0) big))
+      (assert (= (line-at b 0) (cast String big)))
       (assert-eq (batch-next-offset b) 200013)
       (journal-batch-free! (mut b)))
     (let [(mut b) (read-ok a path 0 100 10000000)]
       (assert-eq (batch-count b) 3)
-      (assert (= (line-at b 1) big))
+      (assert (= (line-at b 1) (cast String big)))
       (assert (= (line-at b 2) "{\"small\":2}"))
       (journal-batch-free! (mut b)))
     (free-bytes a big 1)
@@ -315,7 +315,7 @@
   (+ (% (+ (* i 37) (+ (* t 11) (* p 5))) 5000) 1))
 
 ;;; `{"p":P,"t":T,"i":I,"pad":"ccc…"}` with a size that varies per record.
-(defn make-line [(a (dyn Allocator)) (p i64) (t i64) (i i64)] (-> (slice u8))
+(defn make-line [(a (dyn Allocator)) (p i64) (t i64) (i i64)] (-> String)
   (let [(mut sb) (StrBuf::new a)
         n (pad-length p t i)
         c (cast u8 (+ 97 (% (+ (* p THREADS) t) 26)))
@@ -336,7 +336,7 @@
     (finish! (mut sb))))
 
 (defstruct Worker
-  [(path (slice u8))
+  [(path String)
    (p i64)
    (t i64)
    (ok i64)])
@@ -358,7 +358,7 @@
                         (when (<= offset (load last)) (set! good false) 0)
                         (set! last offset)
                         (push! [i64] (mut offsets) offset))))
-                (free-bytes a line 1)
+                (free-bytes a (cast (slice u8) line) 1)
                 (set! i (+ (load i) 1)))))
     ;; every returned offset must be where that exact record starts
     (set! i 0)
@@ -376,14 +376,14 @@
                           (set! good false)
                           0)
                         (journal-batch-free! (mut b)))))
-                (free-bytes a line 1)
+                (free-bytes a (cast (slice u8) line) 1)
                 (set! i (+ (load i) 1)))))
     (free! (mut offsets))
     (set! (.ok w) (if (load good) 1 0))
     (cast (ptr i8) 0)))
 
 ;; Body of one forked writer process; returns its exit code.
-(defn writer-process [(path (slice u8)) (p i64)] (-> i64)
+(defn writer-process [(path String) (p i64)] (-> i64)
   (let [(mut workers) (zeroed (array Worker 4))
         (mut threads) (zeroed (array Thread 4))
         (mut t) 0
@@ -418,7 +418,7 @@
     (if (= (load failures) 0) 0 1)))
 
 ;; Parse the leading `{"p":P,"t":T,"i":I` of a record: returns P*1000000+T*10000+I or -1.
-(defn parse-number [(line (slice u8)) (at (mut i64))] (-> i64)
+(defn parse-number [(line String) (at (mut i64))] (-> i64)
   (let [(mut v) 0
         (mut digits) 0]
     (loop (if (>= (load at) (len line))
@@ -432,11 +432,11 @@
                     (break)))))
     (if (= (load digits) 0) -1 (load v))))
 
-(defn expect-literal [(line (slice u8)) (at (mut i64)) (lit (slice u8))]
+(defn expect-literal [(line String) (at (mut i64)) (lit String)]
   (-> bool)
   (if (> (+ (load at) (len lit)) (len line))
       false
-      (if (= (subslice [u8] line (load at) (+ (load at) (len lit))) lit)
+      (if (= (subslice [u8] (cast (slice u8) line) (load at) (+ (load at) (len lit))) (cast (slice u8) lit))
           (do
             (set! at (+ (load at) (len lit)))
             true)
@@ -454,7 +454,7 @@
                   :else (break))))
     (load result)))
 
-(defn parse-key [(line (slice u8))] (-> (Option Key))
+(defn parse-key [(line String)] (-> (Option Key))
   (let [(mut at) 0]
     (if (not (expect-literal line (mut at) "{\"p\":"))
         (None)
@@ -551,7 +551,7 @@
                                     (set! seen slot (cast u8 1))
                                     (assert-eq (load stream) (.i kk))
                                     (set! stream (+ (load stream) 1))
-                                    (free-bytes a expected 1)
+                                    (free-bytes a (cast (slice u8) expected) 1)
                                     0)))
                           (set! count (+ (load count) 1))
                           (set! j (+ (load j) 1)))))

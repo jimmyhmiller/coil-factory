@@ -23,7 +23,7 @@
       (set! (.polls self) (+ (.polls self) 1))
       (>= (sys/monotonic-ms) (.at-ms self)))))
 
-(defn open-ws [(a (dyn Allocator)) (root (slice u8))] (-> Workspace)
+(defn open-ws [(a (dyn Allocator)) (root String)] (-> Workspace)
   (match (workspace-open a root)
     (Ok [ws] ws)
     (Err [message]
@@ -35,7 +35,7 @@
 (defn run! [(a (dyn Allocator))
             (ws Workspace)
             (policy SandboxPolicy)
-            (command (slice u8))
+            (command String)
             (timeout-ms i64)] (-> CommandResult)
   (match (run-command a ws policy command timeout-ms (never a))
     (Ok [r] r)
@@ -45,22 +45,22 @@
            (assert false)
            (zeroed CommandResult)))))
 
-(defn args [(a (dyn Allocator)) (json (slice u8))] (-> JVal)
+(defn args [(a (dyn Allocator)) (json String)] (-> JVal)
   (try (let [v (try-or! (from-json [JVal] a json) (do (assert false) (JNull)))]
          v)))
 
 (defn run-tool [(a (dyn Allocator))
                 (tool (ptr ShellTool))
-                (json (slice u8))
+                (json String)
                 (context (dyn ToolContext))] (-> ToolOutcome)
   (tool-run tool a (tool-call "c1" "shell" (args a json) json) context))
 
-(defn ok-text [(outcome ToolOutcome)] (-> (slice u8))
+(defn ok-text [(outcome ToolOutcome)] (-> String)
   (match outcome
     (ToolOk [text] text)
     (ToolFailed [m] (do (println "tool failed: {}" m) (assert false) ""))))
 
-(defn failed-text [(outcome ToolOutcome)] (-> (slice u8))
+(defn failed-text [(outcome ToolOutcome)] (-> String)
   (match outcome
     (ToolOk [text]
             (do
@@ -88,7 +88,7 @@
                 (set! tries (+ (load tries) 1)))))
     (load alive)))
 
-(defn pid-in [(a (dyn Allocator)) (path (slice u8))] (-> i64)
+(defn pid-in [(a (dyn Allocator)) (path String)] (-> i64)
   (match (parse-int (trim (read-text a path)))
     (Some [n] n)
     (None [] (do (assert false) 0))))
@@ -246,7 +246,7 @@
       (assert (contains? message "No such file or directory")))
     (match (run-command a ws (NoSandbox) "ls" 0 (never a))
       (Ok [_] (assert false))
-      (Err [m] (assert (contains? m "timeout must be positive"))))))
+      (Err [m] (assert (contains? (cast String m) "timeout must be positive"))))))
 
 (deftest summary-is-the-first-command-line
   (let [a (malloc-allocator)
@@ -255,7 +255,8 @@
                              a
                              (tool-call "c"
                                         "shell"
-                                        (args a "{\"command\":\"coil test\"}")
+                                        (args a
+                                              "{\"command\":\"coil test\"}")
                                         ""))
                "$ coil test"))
     (assert (= (tool-summary tool

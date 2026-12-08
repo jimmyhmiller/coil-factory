@@ -63,9 +63,9 @@
 ;;; One request to the hub, recording whether the hub answered at all.
 (defn request! [(d (ptr Dash))
                 (a (dyn Allocator))
-                (method (slice u8))
-                (path (slice u8))
-                (body (slice u8))] (-> Reply)
+                (method String)
+                (path String)
+                (body String)] (-> Reply)
   (let [reply (hub-call a (.hub d) method path body 5000)]
     (match reply
       (ReplyFailed [message]
@@ -88,8 +88,8 @@
     (ReplyOk [status value text] (toast! d (reply-error a reply) (ToneError)))
     (ReplyFailed [message] 0)))
 
-(defn run-path [(a (dyn Allocator)) (run (slice u8)) (suffix (slice u8))]
-  (-> (slice u8))
+(defn run-path [(a (dyn Allocator)) (run String) (suffix String)]
+  (-> String)
   (concat a ["/v1/runs/" run suffix]))
 
 (defn fetch-overview! [(d (ptr Dash))] (-> i64)
@@ -118,7 +118,7 @@
             (when (and (> (len (.run chat)) 0) (not (= (.run chat) id)))
               (let [old (.run chat)]
                 (set! (.run chat) (copy-bytes (.allocator d) id))
-                (free [u8] (.allocator d) old)))
+                (free [u8] (.allocator d) (cast (slice u8) old))))
             (chat-sync-pending! chat doc))
           0)
         (match reply
@@ -246,7 +246,7 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Navigation
-(defn open-run! [(d (ptr Dash)) (id (slice u8))] (-> i64)
+(defn open-run! [(d (ptr Dash)) (id String)] (-> i64)
   (when (not (= id (.run-id d)))
     (own! d (field d run-id) id)
     (snap-reset! (field d run))
@@ -259,8 +259,8 @@
   (fetch-feed! d))
 
 (defn open-chat! [(d (ptr Dash))
-                  (run (slice u8))
-                  (agent (slice u8))
+                  (run String)
+                  (agent String)
                   (from-run bool)] (-> i64)
   (if (= (len agent) 0)
       (toast! d "this run has no agent yet" (ToneWarning))
@@ -310,9 +310,9 @@
   (poll! d))
 
 (defn post-run! [(d (ptr Dash))
-                 (id (slice u8))
-                 (action (slice u8))
-                 (done (slice u8))] (-> i64)
+                 (id String)
+                 (action String)
+                 (done String)] (-> i64)
   (let [a (io-allocator d)
         reply (request! d a "POST" (run-path a id (concat a ["/" action])) "{}")]
     (if (reply-ok? reply)
@@ -423,7 +423,7 @@
 (defn sync-selection-id! [(d (ptr Dash))] (-> i64)
   (own! d (field d selected-id) (js (selected-run d) "id")))
 
-(defn selected-agent [(d (ptr Dash))] (-> (slice u8))
+(defn selected-agent [(d (ptr Dash))] (-> String)
   (let [run (.value (field d run))
         agents (jv-get run "agents")]
     (if (> (jv-len agents) 0)
@@ -507,14 +507,14 @@
 
 ;;; Build commands from current state at use time, so actions cannot retain a
 ;;; stale run or agent across refreshes. IDs are stable, independent of filtering.
-(defn focused-agent [(d (ptr Dash))] (-> (slice u8))
+(defn focused-agent [(d (ptr Dash))] (-> String)
   (match (.view d)
     (ViewPersonal [] "")
     (ViewChat [] (.agent (.chat d)))
     (ViewRun [] (selected-agent d))
     (ViewOverview [] (default-agent (selected-run d)))))
 
-(defn command-name [(id i64)] (-> (slice u8))
+(defn command-name [(id i64)] (-> String)
   (if (and (> id 0) (<= id 27))
       (get ["factory"
             "open"
@@ -546,7 +546,7 @@
            (- id 1))
       ""))
 
-(defn command-shortcut [(id i64)] (-> (slice u8))
+(defn command-shortcut [(id i64)] (-> String)
   (if (and (> id 0) (<= id 27))
       (get ["Ctrl-F"
             "Enter"
@@ -578,7 +578,7 @@
            (- id 1))
       ""))
 
-(defn command-label [(a (dyn Allocator)) (id i64)] (-> (slice u8))
+(defn command-label [(a (dyn Allocator)) (id i64)] (-> String)
   (let [shortcut (command-shortcut id)]
     (concat a
             ["/"
@@ -895,7 +895,7 @@
              (ViewChat [] (= (len (input-text (field (field d chat) input))) 0))
              (_ true)))))
 
-(defn open-slash! [(d (ptr Dash)) (query (slice u8))] (-> AppFlow)
+(defn open-slash! [(d (ptr Dash)) (query String)] (-> AppFlow)
   (palette-reset! (field d commands))
   (input-set-text! (field (field d commands) input) (trim query))
   (set! (.commands-open d) true)
@@ -917,7 +917,7 @@
               (break))
         (set! end (+ (load end) 1)))
       (let [value (.value item)
-            tail (trim (subslice query (load end) (len query)))]
+            tail (trim (String::sub query (load end) (len query)))]
         (input-set-text! input (concat a [value tail]))
         (set! (.cursor input) (len value)))
       (list-select! (field p list) 0)
@@ -931,7 +931,7 @@
         query (input-text input)
         items
           (sidebar-command/suggestions a
-                                       (subslice query 0 (.cursor input))
+                                       (String::sub query 0 (.cursor input))
                                        (.workspace-visible w)
                                        (.sidebar-visible w))]
     (list-set-count! (field p list) (len items))
@@ -1002,7 +1002,7 @@
         input (field p input)
         a (io-allocator d)
         query (input-text input)
-        items (goal-command/suggestions a (subslice query 0 (.cursor input)))]
+        items (goal-command/suggestions a (String::sub query 0 (.cursor input)))]
     (list-set-count! (field p list) (len items))
     (match key
       (Escape [] (set! (.commands-open d) false))
@@ -1293,7 +1293,7 @@
         (and (slash-available? d)
              (match key (Paste [text] (starts-with text "/")) (_ false)))
           (match key
-            (Paste [text] (open-slash! d (subslice text 1 (len text))))
+            (Paste [text] (open-slash! d (String::sub text 1 (len text))))
             (_ (Continue)))
         (.action-editor (.workbench d))
           (do (project-actions/editor-key! d key) (Continue))
@@ -1500,8 +1500,8 @@
 ;;; process exit code.
 (defn run-dashboard [(a (dyn Allocator))
                      (hub Hub)
-                     (initial-run (slice u8))
-                     (initial-agent (slice u8))] (-> i64)
+                     (initial-run String)
+                     (initial-agent String)] (-> i64)
   (let [d (box! a Dash (zeroed Dash))]
     (dash-init! d a hub)
     (workbench/init! (field d workbench) a (config/factory-home a))
@@ -1556,7 +1556,7 @@
     (set! (.view d) (ViewPersonal))
     0))
 
-(defn open-personal! [(d (ptr Dash)) (id (slice u8))] (-> i64)
+(defn open-personal! [(d (ptr Dash)) (id String)] (-> i64)
   (let [w (field d workbench)]
     (tree-free! (field d inspection))
     (set! (.inspection d) (tree-new (.allocator d)))
@@ -1608,8 +1608,8 @@
       (let [a (io-allocator d)]
         (when (= (len (.session-id w)) 0)
           (match (workbench/create-session w a (first-line text))
-            (Ok [id] (own! d (field w session-id) id))
-            (Err [why] (do (toast! d why (ToneError)) (return-from :send 0)))))
+            (Ok [id] (own! d (field w session-id) (cast String id)))
+            (Err [why] (do (toast! d (cast String why) (ToneError)) (return-from :send 0)))))
         (match (session/send! a (.home w) (.session-id w) text)
           (Ok [ref]
               (do
@@ -1618,7 +1618,7 @@
                 (scroll-to-bottom! (field chat sv))
                 (set! (.polled w) 0)
                 (poll-personal! d)))
-          (Err [why] (toast! d why (ToneError))))))))
+          (Err [why] (toast! d (cast String why) (ToneError))))))))
 
 (defn interrupt-personal! [(d (ptr Dash))] (-> i64)
   (let [w (field d workbench)
@@ -1932,7 +1932,7 @@
                                                                (js option
                                                                    "service_tier")))]
                          (match result
-                           (Err [why] (toast! d why (ToneError)))
+                           (Err [why] (toast! d (cast String why) (ToneError)))
                            (Ok [_]
                                (do
                                  (input-set-text! (index (field w settings) 1)
@@ -2043,7 +2043,7 @@
           (_ 0))
         (Continue))))
 
-(defn sidebar-scope [(d (ptr Dash)) (a (dyn Allocator))] (-> (slice u8))
+(defn sidebar-scope [(d (ptr Dash)) (a (dyn Allocator))] (-> String)
   (concat a [(.run (.chat d)) "/" (.agent (.chat d))]))
 
 (defn poll-sidebar! [(d (ptr Dash))] (-> i64)

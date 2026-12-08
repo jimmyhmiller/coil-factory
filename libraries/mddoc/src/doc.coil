@@ -17,7 +17,7 @@
 ;;; A parse failure: the 1-based line it was found on and a static message.
 (defstruct DocError
   [(line i64)
-   (message (slice u8))])
+   (message String)])
 
 ;;; One `key: value` entry of the front matter.
 ;;;
@@ -30,16 +30,16 @@
 ;;;
 ;;; `line` is the 1-based line of the key.
 (defstruct FrontEntry
-  [(key (slice u8))
+  [(key String)
    (is-list bool)
-   (scalar (slice u8))
-   (items (ArrayList (slice u8)))
+   (scalar String)
+   (items (ArrayList String))
    (line i64)])
 
 ;;; An ATX heading: `level` 1-6, `title` trimmed with any closing `#`s removed.
 (defstruct Heading
   [(level i64)
-   (title (slice u8))
+   (title String)
    (line i64)])
 
 ;;; A heading with the text it governs.
@@ -54,25 +54,25 @@
 ;;;   lower level, or -1 for a top-level section.
 (defstruct Section
   [(level i64)
-   (title (slice u8))
+   (title String)
    (line i64)
-   (body (slice u8))
-   (own-body (slice u8))
+   (body String)
+   (own-body String)
    (body-line i64)
    (parent i64)])
 
 ;;; A parsed document. See `parse-document`.
 (defstruct Document
   [(allocator (dyn Allocator))
-   (text (slice u8))
+   (text String)
    (has-front-matter bool)
    (front (ArrayList FrontEntry))
-   (body (slice u8))
+   (body String)
    (body-line i64)
-   (preamble (slice u8))
+   (preamble String)
    (sections (ArrayList Section))
    (headings (ArrayList Heading))
-   (owned (ArrayList (slice u8)))])
+   (owned (ArrayList String))])
 
 ;; ---------------------------------------------------------------------------
 ;; Lines and characters
@@ -84,7 +84,7 @@
    (end i64)
    (next i64)])
 
-(defn line-at [(text (slice u8)) (start i64)] (-> Line)
+(defn line-at [(text String) (start i64)] (-> Line)
   (let [n (len text)
         (mut i) start]
     (loop (if (or (>= (load i) n) (= (cast i64 (get text (load i))) 10))
@@ -101,13 +101,13 @@
         :end end
         :next next))))
 
-(defn line-text [(text (slice u8)) (line Line)] (-> (slice u8))
-  (subslice [u8] text (.start line) (.end line)))
+(defn line-text [(text String) (line Line)] (-> String)
+  (cast String (subslice [u8] (cast (slice u8) text) (.start line) (.end line))))
 
 (defn blank-char? [(c i64)] (-> bool)
   (or (= c 32) (= c 9)))
 
-(defn trim-blank [(s (slice u8))] (-> (slice u8))
+(defn trim-blank [(s String)] (-> String)
   (let [(mut lo) 0
         (mut hi) (len s)]
     (loop (if (and (< (load lo) (load hi))
@@ -118,9 +118,9 @@
                    (blank-char? (cast i64 (get s (- (load hi) 1)))))
               (set! hi (- (load hi) 1))
               (break)))
-    (subslice [u8] s (load lo) (load hi))))
+    (cast String (subslice [u8] (cast (slice u8) s) (load lo) (load hi)))))
 
-(defn blank-line? [(s (slice u8))] (-> bool)
+(defn blank-line? [(s String)] (-> bool)
   (= (len (trim-blank s)) 0))
 
 (defn alpha? [(c i64)] (-> bool)
@@ -130,20 +130,20 @@
   (and (>= c 48) (<= c 57)))
 
 ;; Number of leading spaces (tabs are not counted as indentation here).
-(defn leading-spaces [(s (slice u8))] (-> i64)
+(defn leading-spaces [(s String)] (-> i64)
   (let [(mut i) 0]
     (loop (if (and (< (load i) (len s)) (= (cast i64 (get s (load i))) 32))
               (set! i (+ (load i) 1))
               (break)))
     (load i)))
 
-(defn doc-error [(line i64) (message (slice u8))] (-> DocError)
+(defn doc-error [(line i64) (message String)] (-> DocError)
   (DocError :line line :message message))
 
 ;; ---------------------------------------------------------------------------
 ;; Front-matter values
-(defn keep-owned! [(doc (mut Document)) (bytes (slice u8))] (-> (slice u8))
-  (push! [(slice u8)] (mut (.owned doc)) bytes)
+(defn keep-owned! [(doc (mut Document)) (bytes String)] (-> String)
+  (push! (mut (.owned doc)) bytes)
   bytes)
 
 (defn hex-value [(c i64)] (-> i64)
@@ -168,14 +168,14 @@
 ;; The result of reading one quoted string: its value and the index just past the
 ;; closing quote.
 (defstruct Quoted
-  [(value (slice u8))
+  [(value String)
    (after i64)])
 
 ;; Read a double-quoted string starting at `s[start]` (which is `"`). Supports the
 ;; escapes \" \\ \/ \n \t \r \b \f and \uXXXX (a non-surrogate code point below
 ;; U+10000). Borrows `s` when there is no escape.
 (defn read-double-quoted [(doc (mut Document))
-                          (s (slice u8))
+                          (s String)
                           (start i64)
                           (line i64)] (-> (Result Quoted DocError))
   (try (let [n (len s)
@@ -199,7 +199,7 @@
                   (Err (doc-error line "unterminated double-quoted string")))
          (if (not (load escaped))
              (Ok (Quoted
-                   :value (subslice [u8] s (+ start 1) (load close))
+                   :value (cast String (subslice [u8] (cast (slice u8) s) (+ start 1) (load close)))
                    :after (+ (load close) 1)))
              (let [(mut sb) (StrBuf::new (.allocator doc))
                    (mut j) (+ start 1)
@@ -279,7 +279,7 @@
 ;; Read a single-quoted string starting at `s[start]` (which is `'`); `''` stands
 ;; for one quote. Borrows `s` when there is no doubled quote.
 (defn read-single-quoted [(doc (mut Document))
-                          (s (slice u8))
+                          (s String)
                           (start i64)
                           (line i64)] (-> (Result Quoted DocError))
   (try (let [n (len s)
@@ -302,7 +302,7 @@
                   (Err (doc-error line "unterminated single-quoted string")))
          (if (not (load doubled))
              (Ok (Quoted
-                   :value (subslice [u8] s (+ start 1) (load close))
+                   :value (cast String (subslice [u8] (cast (slice u8) s) (+ start 1) (load close)))
                    :after (+ (load close) 1)))
              (let [(mut sb) (StrBuf::new (.allocator doc))
                    (mut j) (+ start 1)]
@@ -319,23 +319,23 @@
 ;; A complete scalar value (already trimmed): quoted, or plain. A quoted value must
 ;; be followed by nothing but blanks. Plain values starting with a YAML indicator
 ;; this subset does not implement are rejected rather than misread.
-(defn read-scalar [(doc (mut Document)) (s (slice u8)) (line i64)]
+(defn read-scalar [(doc (mut Document)) (s String) (line i64)]
   (-> (Result (slice u8) DocError))
   (try (if (= (len s) 0)
-           (Ok s)
+           (Ok (cast (slice u8) s))
            (let [c (cast i64 (get s 0))]
              (cond (or (= c 34) (= c 39))
                      (let [q
                              (try! (if (= c 34)
                                        (read-double-quoted (mut doc) s 0 line)
                                        (read-single-quoted (mut doc) s 0 line)))]
-                       (ensure! (blank-line? (subslice [u8]
-                                                       s
+                       (ensure! (blank-line? (cast String (subslice [u8]
+                                                       (cast (slice u8) s)
                                                        (.after q)
-                                                       (len s)))
+                                                       (len s))))
                                 (Err (doc-error line
                                                 "unexpected text after a closing quote")))
-                       (Ok (.value q)))
+                       (Ok (cast (slice u8) (.value q))))
                    (or (= c 124) (= c 62))
                      (Err (doc-error line
                                      "block scalars (| and >) are not supported"))
@@ -345,12 +345,12 @@
                    (or (= c 38) (= c 42) (= c 33))
                      (Err (doc-error line
                                      "YAML anchors, aliases, and tags are not supported"))
-                   :else (Ok s))))))
+                   :else (Ok (cast (slice u8) s)))))))
 
 ;; Parse the inside of an inline list `[ ... ]` (without the brackets) into `items`.
 (defn read-inline-list [(doc (mut Document))
-                        (inner (slice u8))
-                        (items (mut (ArrayList (slice u8))))
+                        (inner String)
+                        (items (mut (ArrayList String)))
                         (line i64)] (-> (Result i64 DocError))
   (try (let [s (trim-blank inner)
              n (len s)
@@ -376,7 +376,7 @@
                                                                s
                                                                (load i)
                                                                line)))]
-                           (push! [(slice u8)] (mut items) (.value q))
+                           (push! (mut items) (.value q))
                            (set! i (.after q))
                            (loop (if (and (< (load i) n)
                                           (blank-char? (cast i64
@@ -396,11 +396,11 @@
                                                                 "nested lists and mappings are not supported")))
                                        (set! i (+ (load i) 1)))))
                            (let [item
-                                   (trim-blank (subslice [u8] s start (load i)))]
+                                   (trim-blank (cast String (subslice [u8] (cast (slice u8) s) start (load i))))]
                              (ensure! (> (len item) 0)
                                       (Err (doc-error line
                                                       "empty item in inline list")))
-                             (push! [(slice u8)] (mut items) item)))))
+                             (push! (mut items) item)))))
                    (if (>= (load i) n)
                        (break)
                        (do
@@ -413,12 +413,12 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Front matter
-(defn front-delimiter? [(s (slice u8))] (-> bool)
+(defn front-delimiter? [(s String)] (-> bool)
   (and (>= (len s) 3)
-       (= (subslice [u8] s 0 3) "---")
-       (blank-line? (subslice [u8] s 3 (len s)))))
+       (= (cast String (subslice [u8] (cast (slice u8) s) 0 3)) "---")
+       (blank-line? (cast String (subslice [u8] (cast (slice u8) s) 3 (len s))))))
 
-(defn find-entry [(doc (ptr Document)) (key (slice u8))] (-> i64)
+(defn find-entry [(doc (ptr Document)) (key String)] (-> i64)
   (let [n (len (.front doc))
         (mut i) 0
         (mut found) -1]
@@ -433,7 +433,7 @@
     (load found)))
 
 ;; The length of a front-matter key at the start of `s`: [A-Za-z_][A-Za-z0-9_.-]*.
-(defn front-key-length [(s (slice u8))] (-> i64)
+(defn front-key-length [(s String)] (-> i64)
   (if (or (= (len s) 0)
           (not (or (alpha? (cast i64 (get s 0))) (= (cast i64 (get s 0)) 95))))
       0
@@ -448,19 +448,19 @@
 
 ;; A block-list item line (`- value` or a lone `-`) after optional indentation:
 ;; the item text, or None when the line is not one.
-(defn block-item [(s (slice u8))] (-> (Option (slice u8)))
+(defn block-item [(s String)] (-> (Option (slice u8)))
   (let [t (trim-blank s)]
-    (cond (= t "-") (Some "")
+    (cond (= t "-") (Some (cast (slice u8) ""))
           (and (>= (len t) 2)
                (= (cast i64 (get t 0)) 45)
                (blank-char? (cast i64 (get t 1))))
-            (Some (trim-blank (subslice [u8] t 2 (len t))))
+            (Some (cast (slice u8) (trim-blank (cast String (subslice [u8] (cast (slice u8) t) 2 (len t))))))
           :else (None))))
 
 ;; Parse one front-matter line. `open-list` is the index of the entry that may
 ;; still receive `- item` lines, or -1; returns the new value of it.
 (defn front-line [(doc (mut Document))
-                  (s (slice u8))
+                  (s String)
                   (line i64)
                   (open-list i64)] (-> (Result i64 DocError))
   (try (let [t (trim-blank s)]
@@ -475,12 +475,12 @@
                                                     "list item without an open `key:` line above it")))
                            (ensure! (> (len text) 0)
                                     (Err (doc-error line "empty list item")))
-                           (let [value (try! (read-scalar (mut doc) text line))
+                           (let [value (try! (read-scalar (mut doc) (cast String text) line))
                                  e
                                    (elem (mut (.front doc))
                                          open-list)]
                              (set! (.is-list e) true)
-                             (push! [(slice u8)] (mut (.items e)) value)
+                             (push! (mut (.items e)) (cast String value))
                              (Ok open-list))))
                    (None []
                          (do
@@ -498,17 +498,17 @@
                                                              (get s (+ k 1)))))
                                       (Err (doc-error line
                                                       "expected a space after `key:`")))
-                             (let [key (subslice [u8] s 0 k)
+                             (let [key (subslice [u8] (cast (slice u8) s) 0 k)
                                    raw
-                                     (trim-blank (subslice [u8]
-                                                           s
+                                     (trim-blank (cast String (subslice [u8]
+                                                           (cast (slice u8) s)
                                                            (+ k 1)
-                                                           (len s)))]
-                               (ensure! (< (find-entry (mut doc) key) 0)
+                                                           (len s))))]
+                               (ensure! (< (find-entry (mut doc) (cast String key)) 0)
                                         (Err (doc-error line
                                                         "duplicate front matter key")))
                                (let [(mut items)
-                                       (ArrayList::new [(slice u8)]
+                                       (ArrayList::new [String]
                                                        (.allocator doc))
                                      (mut is-list) false
                                      (mut scalar) ""]
@@ -524,11 +524,11 @@
                                                      (do
                                                        (set! is-list true)
                                                        (read-inline-list (mut doc)
-                                                                         (subslice [u8]
-                                                                                   raw
+                                                                         (cast String (subslice [u8]
+                                                                                   (cast (slice u8) raw)
                                                                                    1
                                                                                    (- (len raw)
-                                                                                      1))
+                                                                                      1)))
                                                                          (mut items)
                                                                          line))
                                                      (Err [i64 DocError]
@@ -542,10 +542,10 @@
                                                         (Err [i64 DocError] e))
                                                    (Ok [value]
                                                        (do
-                                                         (set! scalar value)
-                                                         (push! [(slice u8)]
+                                                         (set! scalar (cast String value))
+                                                         (push! 
                                                                 (mut items)
-                                                                value)
+                                                                (cast String value))
                                                          (Ok [i64 DocError] 0)))))]
                                    (match parsed
                                      (Err [e]
@@ -557,7 +557,7 @@
                                            (push! [FrontEntry]
                                                   (mut (.front doc))
                                                   (FrontEntry
-                                                    :key key
+                                                    :key (cast String key)
                                                     :is-list (load is-list)
                                                     :scalar (load scalar)
                                                     :items (load items)
@@ -574,7 +574,7 @@
 ;; Parse the front matter whose opening `---` line ends at `start` (line
 ;; `start-line` is the first entry line).
 (defn parse-front [(doc (mut Document))
-                   (text (slice u8))
+                   (text String)
                    (start i64)
                    (start-line i64)] (-> (Result BodyStart DocError))
   (try (let [n (len text)
@@ -615,7 +615,7 @@
   [(ch i64)
    (count i64)])
 
-(defn fence-open [(s (slice u8))] (-> (Option Fence))
+(defn fence-open [(s String)] (-> (Option Fence))
   (let [indent (leading-spaces s)]
     (if (or (> indent 3) (>= indent (len s)))
         (None)
@@ -628,18 +628,18 @@
                           (set! i (+ (load i) 1))
                           (break)))
                 (let [count (- (load i) indent)
-                      info (subslice [u8] s (load i) (len s))]
+                      info (subslice [u8] (cast (slice u8) s) (load i) (len s))]
                   (if (< count 3)
                       (None)
                       ;; a backtick fence's info string may not contain a backtick
                       (if (and (= c 96)
-                               (match (find info "`")
+                               (match (find info (cast (slice u8) "`"))
                                  (Some [at] true)
                                  (None [] false)))
                           (None)
                           (Some (Fence :ch c :count count)))))))))))
 
-(defn fence-closes? [(s (slice u8)) (fence Fence)] (-> bool)
+(defn fence-closes? [(s String) (fence Fence)] (-> bool)
   (let [indent (leading-spaces s)]
     (if (> indent 3)
         false
@@ -649,11 +649,11 @@
                     (set! i (+ (load i) 1))
                     (break)))
           (and (>= (- (load i) indent) (.count fence))
-               (blank-line? (subslice [u8] s (load i) (len s))))))))
+               (blank-line? (cast String (subslice [u8] (cast (slice u8) s) (load i) (len s)))))))))
 
 ;; An ATX heading line: up to three spaces, 1-6 `#`, then a blank or the end of the
 ;; line. Returns the heading with `line` unset (0), or None.
-(defn atx-heading [(s (slice u8))] (-> (Option Heading))
+(defn atx-heading [(s String)] (-> (Option Heading))
   (let [indent (leading-spaces s)]
     (if (> indent 3)
         (None)
@@ -671,12 +671,12 @@
                 (Some (Heading
                         :level level
                         :title
-                          (heading-title (subslice [u8] s (load i) (len s)))
+                          (heading-title (cast String (subslice [u8] (cast (slice u8) s) (load i) (len s))))
                         :line 0))))))))
 
 ;; Trim a heading's content and drop an optional closing run of `#`s (which must
 ;; be preceded by a blank, or be the whole content).
-(defn heading-title [(content (slice u8))] (-> (slice u8))
+(defn heading-title [(content String)] (-> String)
   (let [t (trim-blank content)
         (mut j) (len t)]
     (loop (if (and (> (load j) 0) (= (cast i64 (get t (- (load j) 1))) 35))
@@ -685,7 +685,7 @@
     (cond (= (load j) (len t)) t
           (= (load j) 0) ""
           (blank-char? (cast i64 (get t (- (load j) 1))))
-            (trim-blank (subslice [u8] t 0 (load j)))
+            (trim-blank (cast String (subslice [u8] (cast (slice u8) t) 0 (load j))))
           :else t)))
 
 ;; A heading found in the body with the offsets of its line.
@@ -695,7 +695,7 @@
    (next i64)])
 
 (defn parse-body [(doc (mut Document))
-                  (text (slice u8))
+                  (text String)
                   (start i64)
                   (start-line i64)] (-> i64)
   (let [n (len text)
@@ -732,15 +732,15 @@
                 (set! line (+ (load line) 1)))))
     (let [count (len (load found))
           (mut k) 0]
-      (set! (.body doc) (subslice [u8] text start n))
+      (set! (.body doc) (cast String (subslice [u8] (cast (slice u8) text) start n)))
       (set! (.body-line doc) start-line)
       (set! (.preamble doc)
-            (subslice [u8]
-                      text
+            (cast String (subslice [u8]
+                      (cast (slice u8) text)
                       start
                       (if (> count 0)
                           (.start (elem (mut found) 0))
-                          n)))
+                          n))))
       (loop (if (>= (load k) count)
                 (break)
                 (let [f (elem (mut found) (load k))
@@ -777,8 +777,8 @@
                            :level level
                            :title (.title h)
                            :line (.line h)
-                           :body (subslice [u8] text (.next f) (load end))
-                           :own-body (subslice [u8] text (.next f) own-end)
+                           :body (cast String (subslice [u8] (cast (slice u8) text) (.next f) (load end)))
+                           :own-body (cast String (subslice [u8] (cast (slice u8) text) (.next f) own-end))
                            :body-line (+ (.line h) 1)
                            :parent (load parent)))
                   (set! k (+ (load k) 1)))))
@@ -786,7 +786,7 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Documents
-(defn document-empty [(a (dyn Allocator)) (text (slice u8))] (-> Document)
+(defn document-empty [(a (dyn Allocator)) (text String)] (-> Document)
   (Document
     :allocator a
     :text text
@@ -797,7 +797,7 @@
     :preamble text
     :sections (ArrayList::new [Section] a)
     :headings (ArrayList::new [Heading] a)
-    :owned (ArrayList::new [(slice u8)] a)))
+    :owned (ArrayList::new [String] a)))
 
 ;;; Release everything the Document allocated. Borrowed slices of the input text are
 ;;; unaffected; unescaped values handed out earlier become invalid.
@@ -816,14 +816,14 @@
     (loop (if (>= (load i) no)
               (break)
               (let [s (get (.owned doc) (load i))]
-                (when (> (len s) 0) (free-bytes a s 1) 0)
+                (when (> (len s) 0) (free-bytes a (cast (slice u8) s) 1) 0)
                 (set! i (+ (load i) 1)))))
     (free! (mut (.front doc)))
     (free! (mut (.owned doc)))
     (free! (mut (.sections doc)))
     (free! (mut (.headings doc)))))
 
-(defn parse-into [(doc (mut Document)) (text (slice u8))]
+(defn parse-into [(doc (mut Document)) (text String)]
   (-> (Result i64 DocError))
   (try (let [bom
                (if (and (>= (len text) 3)
@@ -859,7 +859,7 @@
 ;;; headings; an unclosed fence runs to the end. Setext (underlined) headings are not
 ;;; recognized. CRLF line endings are accepted; returned text slices keep the input's
 ;;; line endings, while titles, keys and values never include a CR.
-(defn parse-document [(a (dyn Allocator)) (text (slice u8))]
+(defn parse-document [(a (dyn Allocator)) (text String)]
   (-> (Result Document DocError))
   (let [(mut doc) (document-empty a text)]
     (match (parse-into (mut doc) text)
@@ -879,15 +879,15 @@
 ;;; The front-matter keys in file order, in a list owned by `a` (the key bytes are
 ;;; borrowed from the text). Free the list with `al-free!`.
 (defn front-keys [(a (dyn Allocator)) (doc Document)]
-  (-> (ArrayList (slice u8)))
-  (let [(mut keys) (ArrayList::new [(slice u8)] a)]
+  (-> (ArrayList String))
+  (let [(mut keys) (ArrayList::new [String] a)]
     (for e (iter (front-entries doc))
       (let [entry e]
-        (push! [(slice u8)] (mut keys) (.key entry))))
+        (push! (mut keys) (.key entry))))
     (load keys)))
 
 ;;; The entry for `key`, if present.
-(defn front-entry [(doc Document) (key (slice u8))] (-> (Option FrontEntry))
+(defn front-entry [(doc Document) (key String)] (-> (Option FrontEntry))
   (let [(mut result) (None [FrontEntry])]
     (for e (iter (front-entries doc))
       (let [entry e]
@@ -898,7 +898,7 @@
 
 ;;; The single value of `key`: `None` when absent, the value for a scalar entry, and
 ;;; an error (at the key's line) when the entry is a list.
-(defn front-get [(doc Document) (key (slice u8))]
+(defn front-get [(doc Document) (key String)]
   (-> (Result (Option (slice u8)) DocError))
   (match (front-entry doc key)
     (None [] (Ok (None [(slice u8)])))
@@ -907,13 +907,13 @@
             (if (.is-list entry)
                 (Err (doc-error (.line entry)
                                 "front matter value is a list, not a single value"))
-                (Ok (Some (.scalar entry))))))))
+                (Ok (Some (cast (slice u8) (.scalar entry)))))))))
 
 ;;; The values of `key` as a list: the items of a list entry, the one-element list of
 ;;; a scalar entry, the empty list for `key:` with nothing after it, or `None` when
 ;;; absent. Borrowed from the Document.
-(defn front-list [(doc Document) (key (slice u8))]
-  (-> (Option (slice (slice u8))))
+(defn front-list [(doc Document) (key String)]
+  (-> (Option (slice String)))
   (match (front-entry doc key)
     (None [] (None))
     (Some [e]
@@ -924,16 +924,16 @@
 ;;; empty pieces dropped (`tags: a, b,,c` is `[a, b, c]`). A list entry's items are
 ;;; returned as they are. The list is owned by `a` (free it with `al-free!`); the
 ;;; strings are borrowed.
-(defn front-csv [(a (dyn Allocator)) (doc Document) (key (slice u8))]
-  (-> (Option (ArrayList (slice u8))))
+(defn front-csv [(a (dyn Allocator)) (doc Document) (key String)]
+  (-> (Option (ArrayList String)))
   (match (front-entry doc key)
     (None [] (None))
     (Some [e]
           (let [entry e
-                (mut out) (ArrayList::new [(slice u8)] a)]
+                (mut out) (ArrayList::new [String] a)]
             (if (.is-list entry)
                 (for item (iter (slice (.items entry)))
-                  (push! [(slice u8)] (mut out) item))
+                  (push! (mut out) item))
                 (let [s (.scalar entry)
                       (mut start) 0
                       (mut i) 0]
@@ -941,12 +941,12 @@
                           (when (or (>= (load i) (len s))
                                     (= (cast i64 (get s (load i))) 44))
                             (let [piece
-                                    (trim-blank (subslice [u8]
-                                                          s
+                                    (trim-blank (cast String (subslice [u8]
+                                                          (cast (slice u8) s)
                                                           (load start)
-                                                          (load i)))]
+                                                          (load i))))]
                               (when (> (len piece) 0)
-                                (push! [(slice u8)] (mut out) piece)
+                                (push! (mut out) piece)
                                 0)
                               (set! start (+ (load i) 1)))
                             0)
@@ -956,7 +956,7 @@
             (Some (load out))))))
 
 ;;; The text after the front matter (the whole text without front matter).
-(defn doc-body [(doc Document)] (-> (slice u8))
+(defn doc-body [(doc Document)] (-> String)
   (.body doc))
 
 ;;; The 1-based line number where `doc-body` starts.
@@ -964,7 +964,7 @@
   (.body-line doc))
 
 ;;; The body text before the first heading.
-(defn doc-preamble [(doc Document)] (-> (slice u8))
+(defn doc-preamble [(doc Document)] (-> String)
   (.preamble doc))
 
 ;;; Every section, one per heading, in document order.
@@ -976,7 +976,7 @@
   (slice (.headings doc)))
 
 ;;; Index of the first section whose title is exactly `title`.
-(defn find-section [(doc Document) (title (slice u8))] (-> (Option i64))
+(defn find-section [(doc Document) (title String)] (-> (Option i64))
   (let [sections (doc-sections doc)
         (mut i) 0
         (mut found) (None [i64])]
@@ -995,8 +995,8 @@
 
 ;;; One `key: value` line of a settings block.
 (defstruct Attribute
-  [(key (slice u8))
-   (value (slice u8))
+  [(key String)
+   (value String)
    (line i64)])
 
 ;;; A section body split into its leading settings block and the remaining text.
@@ -1004,12 +1004,12 @@
 ;;; allocator passed to `section-attributes`; free it with `section-attributes-free!`.
 (defstruct SectionAttributes
   [(attrs (ArrayList Attribute))
-   (rest (slice u8))
+   (rest String)
    (rest-line i64)])
 
 ;; A settings line `key: value` (key `[A-Za-z][A-Za-z0-9_-]*`, then `:` and a blank
 ;; or the end of the line). Returns the attribute with `line` unset, or None.
-(defn settings-line [(s (slice u8))] (-> (Option Attribute))
+(defn settings-line [(s String)] (-> (Option Attribute))
   (if (or (= (len s) 0) (not (alpha? (cast i64 (get s 0)))))
       (None)
       (let [(mut i) 1]
@@ -1024,8 +1024,8 @@
                  (or (= (+ (load i) 1) (len s))
                      (blank-char? (cast i64 (get s (+ (load i) 1))))))
             (Some (Attribute
-                    :key (subslice [u8] s 0 (load i))
-                    :value (trim-blank (subslice [u8] s (+ (load i) 1) (len s)))
+                    :key (cast String (subslice [u8] (cast (slice u8) s) 0 (load i)))
+                    :value (trim-blank (cast String (subslice [u8] (cast (slice u8) s) (+ (load i) 1) (len s))))
                     :line 0))
             (None)))))
 
@@ -1039,7 +1039,7 @@
 ;;; of the first line of `body` (a Section's `body-line`) and is used to number the
 ;;; attributes. A key repeated within the block is an error. All slices borrow `body`.
 (defn section-attributes [(a (dyn Allocator))
-                          (body (slice u8))
+                          (body String)
                           (first-line i64)]
   (-> (Result SectionAttributes DocError))
   (let [n (len body)
@@ -1105,7 +1105,7 @@
       (None []
             (Ok (SectionAttributes
                   :attrs (load attrs)
-                  :rest (subslice [u8] body (load at) n)
+                  :rest (cast String (subslice [u8] (cast (slice u8) body) (load at) n))
                   :rest-line (load line)))))))
 
 ;;; `section-attributes` over a Section's `body`.
@@ -1114,13 +1114,13 @@
   (section-attributes a (.body section) (.body-line section)))
 
 ;;; The value of setting `key`, if present.
-(defn attr-get [(sa SectionAttributes) (key (slice u8))]
+(defn attr-get [(sa SectionAttributes) (key String)]
   (-> (Option (slice u8)))
   (let [(mut result) (None [(slice u8)])]
     (for x (iter (slice (.attrs sa)))
       (let [attr x]
         (when (and (none? (load result)) (= (.key attr) key))
-          (set! result (Some (.value attr)))
+          (set! result (Some (cast (slice u8) (.value attr))))
           0)))
     (load result)))
 

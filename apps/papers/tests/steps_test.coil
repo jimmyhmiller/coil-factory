@@ -21,23 +21,23 @@
 
 ;;; The paper flow's deterministic steps and checks, on scratch repositories.
 
-(defn temp-dir [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn temp-dir [(a (dyn Allocator)) (label String)] (-> String)
   (let [path (path-join a (env-or a "TMPDIR" "/tmp") (join a ["papers-test-" (int-text a (process/id)) "-" label]))]
     (atomic/remove-tree! a path)
     (ensure-dir a path 448)
     path))
 
-(defn write! [(a (dyn Allocator)) (path (slice u8)) (text (slice u8))] (-> i64)
+(defn write! [(a (dyn Allocator)) (path String) (text String)] (-> i64)
   (match (write-text a path text 420)
     (Ok [_] 0)
-    (Err [why] (do (println "{s}" why) (assert false) 0))))
+    (Err [why] (do (println "{s}" (cast String why)) (assert false) 0))))
 
-(defn read! [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+(defn read! [(a (dyn Allocator)) (path String)] (-> String)
   (match (read-required a path)
     (Ok [text] text)
-    (Err [why] (do (println "{s}" why) (assert false) ""))))
+    (Err [why] (do (println "{s}" (cast String why)) (assert false) ""))))
 
-(defn sh! [(a (dyn Allocator)) (dir (slice u8)) (script (slice u8))] (-> (slice u8))
+(defn sh! [(a (dyn Allocator)) (dir String) (script String)] (-> String)
   (let [result (capture a "/bin/sh" ["-c" script] dir 120000)]
     (when (not (.ok result))
       (println "sh failed: {s}\n{s}{s}" script (.output result) (.error result))
@@ -45,7 +45,7 @@
       0)
     (trim (.output result))))
 
-(defn env-for [(a (dyn Allocator)) (dir (slice u8))] (-> Env)
+(defn env-for [(a (dyn Allocator)) (dir String)] (-> Env)
   (Env
     :data (path-join a dir "data")
     :output (path-join a dir "srv")
@@ -64,29 +64,29 @@
 (defn ok! [(result (Result i64 (slice u8)))] (-> i64)
   (match result
     (Ok [_] 0)
-    (Err [why] (do (println "unexpected failure: {s}" why) (assert false) 0))))
+    (Err [why] (do (println "unexpected failure: {s}" (cast String why)) (assert false) 0))))
 
-(defn fails-with! [(result (Result i64 (slice u8))) (expected (slice u8))] (-> i64)
+(defn fails-with! [(result (Result i64 (slice u8))) (expected String)] (-> i64)
   (match result
     (Ok [_] (do (println "expected a failure mentioning: {s}" expected) (assert false) 0))
     (Err [why]
          (do
-           (when (not (contains? why expected))
-             (println "expected {s}\nin: {s}" expected why)
+           (when (not (contains? (cast String why) expected))
+             (println "expected {s}\nin: {s}" expected (cast String why))
              (assert false)
              0)
            0))))
 
-(defn repeat-text [(a (dyn Allocator)) (text (slice u8)) (n i64)] (-> (slice u8))
+(defn repeat-text [(a (dyn Allocator)) (text String) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for i (range 0 n) (push-str! (mut out) text))
     (finish! (mut out))))
 
-(defn source! [(a (dyn Allocator)) (repo (slice u8)) (n (slice u8)) (title (slice u8))] (-> i64)
+(defn source! [(a (dyn Allocator)) (repo String) (n String) (title String)] (-> i64)
   (write! a (path-join a repo (join a ["sources/" n "/paper.pdf"])) (join a ["%PDF-1.4\n" (repeat-text a "x" 12000)]))
   (write! a (path-join a repo (join a ["sources/" n "/paper.txt"])) (join a [title "\n" (repeat-text a "words " 300)])))
 
-(defn nominee [(title (slice u8)) (url (slice u8)) (mode (slice u8))] (-> (slice u8))
+(defn nominee [(title String) (url String) (mode String)] (-> String)
   (join (malloc-allocator)
         ["{\"title\": \"" title "\", \"authors\": [\"A. Author\"], \"year\": 1999, \"url\": \"" url "\", \"mode\": \"" mode "\"}"]))
 
@@ -264,13 +264,13 @@
                             "  \"paper\": {\"title\": \"Continuation Marks\", \"url\": \"https://example.test/marks\", \"year\": 2020, \"mode\": \"archive\"},"
                             "  \"veto_draw\": {\"vetoed\": {\"title\": \"Arbitrary Code Execution in the UTM\", \"url\": \"https://example.test/utm\", \"year\": 2021, \"mode\": \"archive\"}}}}}"]))
            (match (migrate a env old)
-             (Err [why] (do (println "{s}" why) (assert false)))
+             (Err [why] (do (println "{s}" (cast String why)) (assert false)))
              (Ok [ids]
                  (do
                    (assert (= (len ids) 3))
-                   (assert (or (= (get ids 0) "run 2026-10-23") (= (get ids 0) "run 2026-10-25-2")))
+                   (assert (or (= (cast String (get ids 0)) "run 2026-10-23") (= (cast String (get ids 0)) "run 2026-10-25-2")))
                    (let [(mut joined) (StrBuf::new a)]
-                     (for id (iter ids) (push-str! (mut joined) id) (push-str! (mut joined) ";"))
+                     (for id (iter ids) (push-str! (mut joined) (cast String id)) (push-str! (mut joined) ";"))
                      (assert (contains? (finish! (mut joined)) "request ffff;"))))))
            (match (read-history a env)
              (Err [_] (assert false))
@@ -318,7 +318,7 @@
                                   ;; The station the native site will run parses.
                                   (match (checked-station-text a (load flow) "/bin/factory" path step "BASE")
                                     (Ok [_] 0)
-                                    (Err [why] (do (println "{s}" why) (assert false) 0)))
+                                    (Err [why] (do (println "{s}" (cast String why)) (assert false) 0)))
                                   0))
                          (Command [run timeout] 0))
                        (for output (iter (.outputs step))

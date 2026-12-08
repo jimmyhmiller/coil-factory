@@ -8,9 +8,9 @@
 ;;; Delivery is synchronous: returning false applies backpressure by aborting the
 ;;; decoder and, once connected to HTTP, the libcurl write callback.
 (defstruct SseEvent
-  [(name (slice u8))
-   (data (slice u8))
-   (id (slice u8))
+  [(name String)
+   (data String)
+   (id String)
    (id-present bool)
    (retry-ms i64)])
 
@@ -78,14 +78,14 @@
                       (set! i (+ (load i) 1)))))))
     result))
 
-(defn sse-field-value [(line (slice u8)) (prefix-len i64)] (-> (slice u8))
+(defn sse-field-value [(line (slice u8)) (prefix-len i64)] (-> String)
   (let [n (len line)
         start
           (if (and (< prefix-len n)
                    (= (cast i64 (get line prefix-len)) 32))
               (+ prefix-len 1)
               prefix-len)]
-    (subslice [u8] line start n)))
+    (cast String (subslice [u8] line start n))))
 
 (defn sse-dispatch-block [(decoder (ptr SseDecoder)) (frame (slice u8))]
   (-> bool)
@@ -113,22 +113,22 @@
                             (- (load end) 1)
                             (load end))
                       line (subslice [u8] frame (load start) trimmed-end)]
-                  (cond (starts-with line "data:")
+                  (cond (starts-with (cast String line) "data:")
                           (do
                             (when (> (load data-lines) 0)
                               (push-str! (mut data) "\n")
                               0)
                             (push-str! (mut data) (sse-field-value line 5))
                             (set! data-lines (+ (load data-lines) 1)))
-                        (starts-with line "event:")
+                        (starts-with (cast String line) "event:")
                           (set! event-name (sse-field-value line 6))
-                        (starts-with line "id:")
+                        (starts-with (cast String line) "id:")
                           (let [candidate (sse-field-value line 3)]
                             (when (not (sse-contains-byte? candidate 0))
-                              (set! event-id candidate)
+                              (set! event-id (cast (slice u8) candidate))
                               (set! id-seen true)
                               0))
-                        (starts-with line "retry:")
+                        (starts-with (cast String line) "retry:")
                           (let [raw (sse-field-value line 6)
                                 (mut value) 0
                                 (mut valid) (> (len raw) 0)
@@ -170,7 +170,7 @@
                 (let [(mut event) (zeroed SseEvent)]
                   (set! (.name event) (load event-name))
                   (set! (.data event) (str (load data)))
-                  (set! (.id event) (slice (.last-id decoder)))
+                  (set! (.id event) (cast String (slice (.last-id decoder))))
                   (set! (.id-present event) (load id-seen))
                   (set! (.retry-ms event) (load retry-ms))
                   (consume-sse-event (.sink decoder) (load event)))
@@ -210,7 +210,7 @@
 
 ;;; Accept an arbitrary transport chunk. Frames may span chunks or share one chunk.
 ;;; False is sticky and means either bounded-buffer overflow or downstream rejection.
-(defn sse-decoder-feed! [(decoder (ptr SseDecoder)) (chunk (slice u8))]
+(defn sse-decoder-feed! [(decoder (ptr SseDecoder)) (chunk String)]
   (-> bool)
   (if (.failed decoder)
       false
@@ -242,7 +242,7 @@
 (defn sse-http-chunk [(data (ptr u8)) (length usize) (context (ptr i8))]
   (-> usize)
   (if (sse-decoder-feed! (cast (ptr SseDecoder) context)
-                         (slice::new [u8] data (cast i64 length)))
+                         (cast String (slice::new [u8] data (cast i64 length))))
       length
       (cast usize 0)))
 
@@ -255,15 +255,15 @@
 (defn sse-decoder-retry-ms [(decoder (ptr SseDecoder))] (-> i64)
   (.retry-ms decoder))
 
-(defn sse-decoder-last-id [(decoder (ptr SseDecoder))] (-> (slice u8))
-  (slice (.last-id decoder)))
+(defn sse-decoder-last-id [(decoder (ptr SseDecoder))] (-> String)
+  (cast String (slice (.last-id decoder))))
 
 (defn sse-decoder-free! [(decoder (ptr SseDecoder))] (-> i64)
   (free! (mut (.buffer decoder)))
   (free! (mut (.last-id decoder))))
 
 ;;; Reject line separators in fields that must occupy one wire line.
-(defn sse-contains-byte? [(value (slice u8)) (wanted i64)] (-> bool)
+(defn sse-contains-byte? [(value String) (wanted i64)] (-> bool)
   (let [(mut at) 0
         (mut found) false]
     (loop (if (>= (load at) (len value))
@@ -275,7 +275,7 @@
 
 ;;; Encode one event. `retry-ms = -1` omits the reconnect hint.
 ;;; The returned slice belongs to `allocator`.
-(defn sse-encode [(allocator (dyn Allocator)) (event SseEvent)] (-> (slice u8))
+(defn sse-encode [(allocator (dyn Allocator)) (event SseEvent)] (-> String)
   (if (or (sse-contains-byte? (.name event) 10)
           (sse-contains-byte? (.name event) 13)
           (sse-contains-byte? (.id event) 10)
@@ -309,10 +309,10 @@
                       (do
                         (push-str! (mut out) "data: ")
                         (push-str! (mut out)
-                                   (subslice [u8]
-                                             data
+                                   (cast String (subslice [u8]
+                                             (cast (slice u8) data)
                                              (load start)
-                                             (load at)))
+                                             (load at))))
                         (push-str! (mut out) "\n")
                         (set! start (+ (load at) 1))
                         (set! at (+ (load at) 1)))

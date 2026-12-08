@@ -34,32 +34,32 @@
 
 (defstruct NewRun
   ;;; A factory name or path on this site, or "" when `factory-text` is given.
-  [(recovery (slice u8))
-   (factory (slice u8))
-   (factory-text (slice u8))
-   (brief (slice u8))
-   (project (slice u8))
-   (base (slice u8))
-   (model (slice u8))
-   (harness (slice u8))
+  [(recovery String)
+   (factory String)
+   (factory-text String)
+   (brief String)
+   (project String)
+   (base String)
+   (model String)
+   (harness String)
    ;;; Comma-separated reviewer names or paths, "none", or "" to let the
    ;;; factory and site choose.
-   (reviewers (slice u8))])
+   (reviewers String)])
 
 (defsum Created
-  (CreatedRun [(id (slice u8))])
-  (CreateRejected [(code (slice u8)) (message (slice u8))]))
+  (CreatedRun [(id String)])
+  (CreateRejected [(code String) (message String)]))
 
-(defn expand-home [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
+(defn expand-home [(a (dyn Allocator)) (path String)] (-> String)
   (if (or (= path "~") (starts-with path "~/"))
       (path-join a
                  (env-or a "HOME" "/")
-                 (subslice [u8] path (if (= path "~") 1 2) (len path)))
+                 (cast String (subslice [u8] (cast (slice u8) path) (if (= path "~") 1 2) (len path))))
       path))
 
 ;;; A new run id: the factory name and four hex digits.
-(defn new-run-id [(a (dyn Allocator)) (home (slice u8)) (factory (slice u8))]
-  (-> (slice u8))
+(defn new-run-id [(a (dyn Allocator)) (home String) (factory String)]
+  (-> String)
   (let [(mut result) ""
         (mut tries) 0]
     (loop (if (or (> (len (load result)) 0) (> (load tries) 50))
@@ -72,7 +72,7 @@
                       (let [(mut id) (StrBuf::new a)]
                         (push-str! (mut id) factory)
                         (push-str! (mut id) "-")
-                        (push-str! (mut id) suffix)
+                        (push-str! (mut id) (cast String suffix))
                         (let [candidate (finish! (mut id))]
                           (match (atomic/dir-exists? a
                                                      (run-dir a home candidate))
@@ -81,7 +81,7 @@
                             (Err [failure] 0))
                           0)))))))
     (if (= (len (load result)) 0)
-        (zeroed (slice u8))
+        (cast String (zeroed (slice u8)))
         (load result))))
 
 (defn create-run! [(a (dyn Allocator))
@@ -292,12 +292,12 @@
                                                  " on this site"]))))
                 (Some [path]
                       (let [bare
-                              (git a path ["rev-parse" "--is-bare-repository"])]
+                              (git a (cast String path) ["rev-parse" "--is-bare-repository"])]
                         (if (and (git-ok? bare)
                                  (= (trim (git-output bare)) "true"))
-                            (set! project path)
-                            (match (git-toplevel a path)
-                              (Some [top] (set! project top))
+                            (set! project (cast String path))
+                            (match (git-toplevel a (cast String path))
+                              (Some [top] (set! project (cast String top)))
                               (None []
                                     (return-from
                                       :create
@@ -307,7 +307,7 @@
                                                                " is not inside a git repository"])))))))))
               (when (= (len (load base)) 0)
                 (match (git-head a (load project))
-                  (Some [head] (set! base head))
+                  (Some [head] (set! base (cast String head)))
                   (None []
                         (return-from
                           :create
@@ -384,7 +384,7 @@
 
 ;;; Why a reviewer cannot run on this site: `code` names the problem
 ;;; (`bad_model`, `no_model`); both are "" when every reviewer can.
-(defstruct ReviewerTrouble [(code (slice u8)) (message (slice u8))])
+(defstruct ReviewerTrouble [(code String) (message String)])
 
 (defn reviewer-model-trouble [(a (dyn Allocator))
                               (config (ptr SiteConfig))
@@ -439,13 +439,13 @@
 (defsum StationReviews
   (StationReviewsOk [(copies (ArrayList ReviewerCopy))
                      (reviews (ArrayList StationReview))])
-  (StationReviewsBad [(message (slice u8))]))
+  (StationReviewsBad [(message String)]))
 
 ;;; Resolve every station's `review` (see `station-review`): one copy of each
 ;;; reviewer any station names, and for each station the names it needs. Two
 ;;; different reviewers with one name are refused, as for `reviewers`.
 (defn resolve-station-reviews [(a (dyn Allocator))
-                               (home (slice u8))
+                               (home String)
                                (spec FactorySpec)] (-> StationReviews)
   (block
     :resolve
@@ -464,7 +464,7 @@
                                                          " review: "
                                                          message]))))
                 (ChosenOk [found]
-                          (let [(mut names) (ArrayList::new [(slice u8)] a)]
+                          (let [(mut names) (ArrayList::new [String] a)]
                             (for copy (iter found)
                               (push! (mut names) (.name copy))
                               (let [(mut known) false]

@@ -15,7 +15,7 @@
 
 (defstruct Ctx
   [(allocator (dyn Allocator))
-   (home (slice u8))
+   (home String)
    (config SiteConfig)
    (hub client/Hub)
    (out style/Term)
@@ -23,7 +23,7 @@
 
 (defsum CtxResult
   (CtxOk [(ctx Ctx)])
-  (CtxBad [(message (slice u8))]))
+  (CtxBad [(message String)]))
 
 (defn ctx-open [(a (dyn Allocator))] (-> CtxResult)
   (let [home (factory-home a)]
@@ -39,16 +39,16 @@
                                :out (style/term-stdout)
                                :err (style/term-stderr))))))))
 
-(defn write-err [(text (slice u8))] (-> i64)
+(defn write-err [(text String)] (-> i64)
   (do (io/print-str (io/stderr) text) 0))
 
 ;;; `error: message` on stderr; returns the exit code 1.
-(defn fail-with [(ctx (ptr Ctx)) (message (slice u8))] (-> i64)
+(defn fail-with [(ctx (ptr Ctx)) (message String)] (-> i64)
   (let [a (.allocator ctx)]
     (write-err (join a [(style/err a (.err ctx) "error:") " " message "\n"]))
     1))
 
-(defn hint [(ctx (ptr Ctx)) (text (slice u8))] (-> i64)
+(defn hint [(ctx (ptr Ctx)) (text String)] (-> i64)
   (let [a (.allocator ctx)]
     (write-err (join a [(style/muted a (.err ctx) text) "\n"]))
     0))
@@ -67,7 +67,7 @@
   (FetchedFailed [(code i64)]))
 
 ;;; A request whose failure has already been reported to the person.
-(defn fetch [(ctx (ptr Ctx)) (method (slice u8)) (path (slice u8)) (body JVal)]
+(defn fetch [(ctx (ptr Ctx)) (method String) (path String) (body JVal)]
   (-> Fetched)
   (let [a (.allocator ctx)
         reply
@@ -82,22 +82,24 @@
                           (FetchedFailed (fail-with ctx
                                                     (client/reply-error a reply))))))))
 
-(defn get-json [(ctx (ptr Ctx)) (path (slice u8))] (-> Fetched)
+(defn get-json [(ctx (ptr Ctx)) (path String)] (-> Fetched)
   (fetch ctx "GET" path (JNull)))
 
-(defn post-json [(ctx (ptr Ctx)) (path (slice u8)) (body JVal)] (-> Fetched)
+(defn post-json [(ctx (ptr Ctx)) (path String) (body JVal)] (-> Fetched)
   (fetch ctx "POST" path body))
 
-(defn say [(text (slice u8))] (-> i64)
+(defn say [(text String)] (-> i64)
   (do (io/print-str (io/stdout) text) (io/print-str (io/stdout) "\n") 0))
 
 ;;; `RUN/AGENT` split in two; the agent part is "" when absent.
-(defstruct AgentRef [(run (slice u8)) (agent (slice u8))])
+(defstruct AgentRef [(run String) (agent String)])
 
-(defn agent-ref [(text (slice u8))] (-> AgentRef)
+(defn agent-ref [(text String)] (-> AgentRef)
   (match (find text "/")
     (Some [at]
           (AgentRef
-            :run (subslice [u8] text 0 at)
-            :agent (subslice [u8] text (+ at 1) (len text))))
+            :run (cast String (subslice [u8] (cast (slice u8) text) 0 at))
+            :agent
+              (cast String
+                    (subslice [u8] (cast (slice u8) text) (+ at 1) (len text)))))
     (None [] (AgentRef :run text :agent ""))))

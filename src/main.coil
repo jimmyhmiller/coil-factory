@@ -29,7 +29,7 @@
 
 ;;; factory — run software factories anywhere, watch everything, talk to any agent.
 
-(defn words [(a (dyn Allocator)) (items (slice (slice u8)))] (-> (slice u8))
+(defn words [(a (dyn Allocator)) (items (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut first) true]
     (for item (iter items)
@@ -38,18 +38,18 @@
       (set! first false))
     (finish! (mut out))))
 
-(defn positional-or [(inv args/Invocation) (i i64) (fallback (slice u8))]
-  (-> (slice u8))
-  (match (args/positional inv i) (Some [v] v) (None [] fallback)))
+(defn positional-or [(inv args/Invocation) (i i64) (fallback String)]
+  (-> String)
+  (match (args/positional inv i) (Some [v] (cast String v)) (None [] fallback)))
 
 (defn rest-from [(a (dyn Allocator)) (inv args/Invocation) (i i64)]
-  (-> (slice u8))
+  (-> String)
   (let [all (args/positionals inv)]
     (if (>= i (len all)) "" (words a (subslice all i (len all))))))
 
-(defn int-flag [(inv args/Invocation) (name (slice u8)) (fallback i64)] (-> i64)
+(defn int-flag [(inv args/Invocation) (name String) (fallback i64)] (-> i64)
   (match (args/flag-value inv name)
-    (Some [text] (match (parse-int text) (Some [n] n) (None [] fallback)))
+    (Some [text] (match (parse-int (cast String text)) (Some [n] n) (None [] fallback)))
     (None [] fallback)))
 
 (defn run-command [(ctx (ptr Ctx)) (inv args/Invocation)] (-> i64)
@@ -72,7 +72,7 @@
                             (args/flag-value-or inv "brief" "")
                           (> (len brief-file) 0)
                             (match (read-text a brief-file)
-                              (Some [t] t)
+                              (Some [t] (cast String t))
                               (None [] ""))
                           :else (rest-from a inv 1))]
               (if (and (> (len brief-file) 0) (= (len brief) 0))
@@ -108,9 +108,9 @@
                                         (args/flag-value-or inv "input" "")
                                         (args/flag-value-or inv "input-file" "")
                                         (rest-from a inv 1))
-              (Err [message] (fail-with ctx message))
+              (Err [message] (fail-with ctx (cast String message)))
               (Ok [input]
-                  (if (= (len (trim input)) 0)
+                  (if (= (len (trim (cast String input))) 0)
                       (fail-with ctx
                                  "the input is empty; give it as words after the agent's name, --input, --input-file, or on stdin")
                       (agents/cmd-agent-run ctx
@@ -120,7 +120,7 @@
                                                 (args/flag-value-or inv
                                                                     "project"
                                                                     "")
-                                              :input input
+                                              :input (cast String input)
                                               :model
                                                 (args/flag-value-or inv
                                                                     "model"
@@ -201,68 +201,68 @@
                        (join a ["no handler for command `" (.name inv) "`"])))))
 
 (defn arg [(argv (ptr (ptr i8))) (i i64)] (-> (slice u8))
-  (from-cstr (load (index argv i))))
+  (cast (slice u8) (from-cstr (load (index argv i)))))
 
 (defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
   (let [a (malloc-allocator)
         home (factory-home a)]
     (remember-argv0! (arg argv 0))
     (cond ;; Internal entry points, started by the daemon and by `factory up`.
-          (and (= argc 5) (= (arg argv 1) "_action"))
+          (and (= argc 5) (= (cast String (arg argv 1)) "_action"))
             (let [action-home (arg argv 2) project (arg argv 3) id (arg argv 4)]
               ;; Fresh single-threaded launcher: the caller reaps this parent.
               ;; The supervisor is adopted by init and outlives harness cleanup.
-              (if (not (sidebar/key? id)) 1
+              (if (not (sidebar/key? (cast String id))) 1
                 (let [child (os/fork)]
                   (cond (< child 0) 1
                         (> child 0) 0
                         :else
-                          (if (become-detached! a (actions/run-path a (actions/runtime a action-home project) id ".process.log"))
-                            (actions/worker-main a action-home project id) 1)))))
-          (and (>= argc 4) (= (arg argv 1) "_session"))
+                          (if (become-detached! a (actions/run-path a (actions/runtime a (cast String action-home) (cast String project)) (cast String id) ".process.log"))
+                            (actions/worker-main a (cast String action-home) (cast String project) (cast String id)) 1)))))
+          (and (>= argc 4) (= (cast String (arg argv 1)) "_session"))
             (let [session-home (arg argv 2)
                   id (arg argv 3)]
-              (if (session/valid-id? id)
+              (if (session/valid-id? (cast String id))
                   (do
                     (become-detached! a
                                       (session/path a
-                                                    session-home
-                                                    id
+                                                    (cast String session-home)
+                                                    (cast String id)
                                                     "process.log"))
-                    (session/worker-main a session-home id))
+                    (session/worker-main a (cast String session-home) (cast String id)))
                   1))
-          (and (>= argc 3) (= (arg argv 1) "_run"))
+          (and (>= argc 3) (= (cast String (arg argv 1)) "_run"))
             (let [id (arg argv 2)]
-              (become-detached! a (run-file a home id "process.log"))
-              (worker/worker-main a home id))
-          (and (>= argc 2) (= (arg argv 1) "_mcp-finish"))
+              (become-detached! a (run-file a home (cast String id) "process.log"))
+              (worker/worker-main a home (cast String id)))
+          (and (>= argc 2) (= (cast String (arg argv 1)) "_mcp-finish"))
             (let [(mut gate) false
                   (mut ready) ""
                   (mut i) 2]
               (loop (if (>= (load i) (cast i64 argc))
                         (break)
                         (do
-                          (cond (= (arg argv (load i)) "--gate")
+                          (cond (= (cast String (arg argv (load i))) "--gate")
                                   (set! gate true)
-                                (and (= (arg argv (load i)) "--ready")
+                                (and (= (cast String (arg argv (load i))) "--ready")
                                      (< (+ (load i) 1) (cast i64 argc)))
                                   (do
                                     (set! i (+ (load i) 1))
-                                    (set! ready (arg argv (load i))))
+                                    (set! ready (cast String (arg argv (load i)))))
                                 :else 0)
                           (set! i (+ (load i) 1)))))
               (finish-mcp-main a (load gate) (load ready)))
-          (and (>= argc 2) (= (arg argv 1) "_mcp-harness"))
+          (and (>= argc 2) (= (cast String (arg argv 1)) "_mcp-harness"))
             (let [(mut rest) (ArrayList::new [(slice u8)] a)]
               (for i (range 2 (cast i64 argc)) (push! (mut rest) (arg argv i)))
               (harness-tools/serve a (slice rest)))
-          (and (>= argc 2) (= (arg argv 1) "_mcp-agent"))
+          (and (>= argc 2) (= (cast String (arg argv 1)) "_mcp-agent"))
             (let [(mut rest) (ArrayList::new [(slice u8)] a)]
               (for i (range 2 (cast i64 argc)) (push! (mut rest) (arg argv i)))
               (agentkit/agent-server-main a (slice rest)))
-          (and (>= argc 2) (= (arg argv 1) "daemon"))
+          (and (>= argc 2) (= (cast String (arg argv 1)) "daemon"))
             (do
-              (when (and (>= argc 3) (= (arg argv 2) "--background"))
+              (when (and (>= argc 3) (= (cast String (arg argv 2)) "--background"))
                 (become-detached! a (path-join a home "daemon.log"))
                 0)
               (daemon/daemon-main a home))
@@ -312,7 +312,7 @@
                            :group "Start"
                            :summary "Start a run of a factory"
                            :usage "start FACTORY [BRIEF...] [flags]"
-                           :args ["FACTORY" "[BRIEF...]"]
+                           :args [(cast (slice u8) "FACTORY") (cast (slice u8) "[BRIEF...]")]
                            :flags
                              [(args/flag "on"
                                          0
@@ -350,7 +350,7 @@
                            :group "Design"
                            :summary "Design a new factory, interactively"
                            :usage ""
-                           :args ["NAME"]
+                           :args [(cast (slice u8) "NAME")]
                            :flags
                              [(args/flag "out"
                                          #\o
@@ -361,7 +361,7 @@
                            :group "Design"
                            :summary "Validate a factory (name or path)"
                            :usage ""
-                           :args ["FACTORY"]
+                           :args [(cast (slice u8) "FACTORY")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "factories"
@@ -404,7 +404,7 @@
                            :summary
                              "Write a starting agent into this project (or the site)"
                            :usage ""
-                           :args ["NAME"]
+                           :args [(cast (slice u8) "NAME")]
                            :flags
                              [(args/flag "project"
                                          #\p
@@ -422,7 +422,7 @@
                            :group "Agents"
                            :summary "Validate an agent (name or path)"
                            :usage ""
-                           :args ["AGENT"]
+                           :args [(cast (slice u8) "AGENT")]
                            :flags
                              [(args/flag "project"
                                          #\p
@@ -434,7 +434,7 @@
                            :summary
                              "Run an agent on an input; print its results as JSON"
                            :usage "agent run AGENT [INPUT...] [flags]"
-                           :args ["AGENT" "[INPUT...]"]
+                           :args [(cast (slice u8) "AGENT") (cast (slice u8) "[INPUT...]")]
                            :flags
                              [(args/flag "input"
                                          #\i
@@ -486,14 +486,14 @@
                            :group "Watch"
                            :summary "A run: stations, agents, findings"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "watch"
                            :group "Watch"
                            :summary "Follow a run as it happens"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags
                              [(args/switch "verbose"
                                            #\v
@@ -506,14 +506,14 @@
                            :group "Watch"
                            :summary "An agent's whole conversation"
                            :usage ""
-                           :args ["RUN/STATION"]
+                           :args [(cast (slice u8) "RUN/STATION")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "diff"
                            :group "Watch"
                            :summary "The run branch's changes"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "chat"
@@ -521,14 +521,14 @@
                            :summary
                              "Start a conversation, or talk with a factory agent"
                            :usage ""
-                           :args ["[RUN/STATION]"]
+                           :args [(cast (slice u8) "[RUN/STATION]")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "ask"
                            :group "Talk"
                            :summary "Send a message and print the reply"
                            :usage ""
-                           :args ["RUN/STATION" "MESSAGE..."]
+                           :args [(cast (slice u8) "RUN/STATION") (cast (slice u8) "MESSAGE...")]
                            :flags
                              [(args/flag "timeout"
                                          0
@@ -539,35 +539,35 @@
                            :group "Talk"
                            :summary "Send a message without waiting"
                            :usage ""
-                           :args ["RUN/STATION" "MESSAGE..."]
+                           :args [(cast (slice u8) "RUN/STATION") (cast (slice u8) "MESSAGE...")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "pause"
                            :group "Control"
                            :summary "Pause at the next turn boundary"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "resume"
                            :group "Control"
                            :summary "Resume a paused, lost, or failed run"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "stop"
                            :group "Control"
                            :summary "Cancel a run"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "pull"
                            :group "Control"
                            :summary "Fetch a run's branch into this repository"
                            :usage ""
-                           :args ["RUN"]
+                           :args [(cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "sites"
@@ -581,7 +581,7 @@
                            :group "Sites"
                            :summary "Reach another machine over SSH"
                            :usage ""
-                           :args ["NAME"]
+                           :args [(cast (slice u8) "NAME")]
                            :flags
                              [(args/flag "ssh" 0 "USER@HOST" "SSH destination")
                               (args/switch "sandbox"
@@ -596,7 +596,7 @@
                            :group "Sites"
                            :summary "Stop reaching a site"
                            :usage ""
-                           :args ["NAME"]
+                           :args [(cast (slice u8) "NAME")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "site install"
@@ -604,7 +604,7 @@
                            :summary
                              "Build factory on another machine from this checkout"
                            :usage ""
-                           :args ["NAME"]
+                           :args [(cast (slice u8) "NAME")]
                            :flags
                              [(args/flag "ssh" 0 "USER@HOST" "SSH destination")
                               (args/flag "source"
@@ -616,7 +616,7 @@
                            :group "Sites"
                            :summary "Copy API keys from this shell to a site"
                            :usage ""
-                           :args ["NAME" "VAR..."]
+                           :args [(cast (slice u8) "NAME") (cast (slice u8) "VAR...")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "skills install"
@@ -635,63 +635,63 @@
                            :group "Flows"
                            :summary "Check that a flow file can run"
                            :usage ""
-                           :args ["FLOW"]
+                           :args [(cast (slice u8) "FLOW")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow tick"
                            :group "Flows"
                            :summary "One heartbeat of a flow: start due runs, move the current one along"
                            :usage ""
-                           :args ["FLOW"]
+                           :args [(cast (slice u8) "FLOW")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow status"
                            :group "Flows"
                            :summary "A flow's runs and what each is doing"
                            :usage ""
-                           :args ["FLOW"]
+                           :args [(cast (slice u8) "FLOW")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow start"
                            :group "Flows"
                            :summary "Queue a run of a flow now"
                            :usage ""
-                           :args ["FLOW"]
+                           :args [(cast (slice u8) "FLOW")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow stop"
                            :group "Flows"
                            :summary "Stop one of a flow's runs"
                            :usage ""
-                           :args ["FLOW" "RUN"]
+                           :args [(cast (slice u8) "FLOW") (cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow resume"
                            :group "Flows"
                            :summary "Continue a stopped run where it was"
                            :usage ""
-                           :args ["FLOW" "RUN"]
+                           :args [(cast (slice u8) "FLOW") (cast (slice u8) "RUN")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow reserve"
                            :group "Flows"
                            :summary "Run ids a flow must never use"
                            :usage ""
-                           :args ["FLOW" "ID..."]
+                           :args [(cast (slice u8) "FLOW") (cast (slice u8) "ID...")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow skip-requests"
                            :group "Flows"
                            :summary "Request ids a flow must not queue"
                            :usage ""
-                           :args ["FLOW" "ID..."]
+                           :args [(cast (slice u8) "FLOW") (cast (slice u8) "ID...")]
                            :flags (args/no-flags))
                          (args/Command
                            :name "flow gate"
                            :group "Flows"
                            :summary "Whether a step's work in this directory is acceptable (a station gate)"
                            :usage ""
-                           :args ["FLOW"]
+                           :args [(cast (slice u8) "FLOW")]
                            :flags
                              [(args/flag "step" 0 "NAME" "The step")
                               (args/flag "base" 0 "SHA" "The commit the step started from")])])]

@@ -10,16 +10,16 @@
 
 ;;; Actions are validated together before any state changes: 0 unchanged,
 ;;; 1 hide, 2 show, 3 toggle. An overlap, even through 'all', is rejected.
-(defstruct Plan [(left i64) (right i64) (error (slice u8)) (help bool)])
+(defstruct Plan [(left i64) (right i64) (error String) (help bool)])
 
 (defstruct Suggestion
-  [(value (slice u8)) (label (slice u8)) (detail (slice u8))])
+  [(value String) (label String) (detail String)])
 
 (defn space? [(b u8)] (-> bool)
   (or (= b 32) (= b 9) (= b 10) (= b 13)))
 
-(defn words [(a (dyn Allocator)) (s (slice u8))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)
+(defn words [(a (dyn Allocator)) (s String)] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)
         (mut i) 0]
     (loop (when (>= (load i) (len s)) (break))
       (if (space? (get s (load i)))
@@ -28,19 +28,19 @@
             (loop (when (or (>= (load i) (len s)) (space? (get s (load i))))
                     (break))
               (set! i (+ (load i) 1)))
-            (push! (mut out) (subslice s start (load i))))))
+            (push! (mut out) (String::sub s start (load i))))))
     (load out)))
 
-(defn active? [(s (slice u8))] (-> bool)
+(defn active? [(s String)] (-> bool)
   (let [s (trim s)]
     (or (= s "sidebars")
         (starts-with s "sidebars ")
         (starts-with s "sidebars\t"))))
 
-(defn action [(s (slice u8))] (-> i64)
+(defn action [(s String)] (-> i64)
   (cond (= s "--hide") 1 (= s "--show") 2 (= s "--toggle") 3 :else 0))
 
-(defn parse [(a (dyn Allocator)) (s (slice u8))] (-> Plan)
+(defn parse [(a (dyn Allocator)) (s String)] (-> Plan)
   (block
     :parse
       (let [tokens (words a s)
@@ -98,11 +98,11 @@
         (= action 3) (not current)
         :else current))
 
-(defn state [(shown bool)] (-> (slice u8))
+(defn state [(shown bool)] (-> String)
   (if shown "shown" "hidden"))
 
 (defn suggestions [(a (dyn Allocator))
-                   (query (slice u8))
+                   (query String)
                    (left bool)
                    (right bool)] (-> (ArrayList Suggestion))
   (block :suggest
@@ -117,7 +117,7 @@
             (if (or trailing (= (len tokens) 1))
                 ""
                 (get tokens (- (len tokens) 1)))
-          (mut prefix-parts) (ArrayList::new [(slice u8)] a)]
+          (mut prefix-parts) (ArrayList::new [String] a)]
       (for i (range 0 count)
         (push! (mut prefix-parts) (get tokens i))
         (push! (mut prefix-parts) " "))
@@ -166,9 +166,9 @@
   (let [r (rect-center bounds 86 18)
         (mut opts) (panel-opts theme "Sidebars" true)
         query (input-text (field p input))
-        items (suggestions a (subslice query 0 (.cursor (.input p))) left right)
+        items (suggestions a (String::sub query 0 (.cursor (.input p))) left right)
         help (= (trim query) "sidebars --help")
-        (mut labels) (ArrayList::new [(slice u8)] a)]
+        (mut labels) (ArrayList::new [String] a)]
     (set! (.footer opts) "Tab completes · Enter applies · Esc closes")
     (fill! c r 32 (style-default))
     (let [inner (draw-box! c r opts)]

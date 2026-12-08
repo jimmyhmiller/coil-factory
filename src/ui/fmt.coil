@@ -18,20 +18,20 @@
 
 ;; ---------------------------------------------------------------------------
 ;; JSON field access (missing fields read as "" / 0 / false)
-(defn js [(v JVal) (key (slice u8))] (-> (slice u8))
+(defn js [(v JVal) (key String)] (-> String)
   (jv-str (jv-get v key)))
 
-(defn ji [(v JVal) (key (slice u8))] (-> i64)
+(defn ji [(v JVal) (key String)] (-> i64)
   (jv-int (jv-get v key)))
 
-(defn jb [(v JVal) (key (slice u8))] (-> bool)
+(defn jb [(v JVal) (key String)] (-> bool)
   (match (jv-get v key) (JBool [b] b) (_ false)))
 
 ;; ---------------------------------------------------------------------------
 ;; Text
 
 ;;; The first non-blank line of `text`, trimmed. Borrows `text`.
-(defn first-line [(text (slice u8))] (-> (slice u8))
+(defn first-line [(text String)] (-> String)
   (let [n (len text)
         (mut start) 0
         (mut result) ""]
@@ -42,14 +42,14 @@
                               (= (cast i64 (get text (load end))) 10))
                           (break)
                           (set! end (+ (load end) 1))))
-                (let [line (trim (subslice text (load start) (load end)))]
+                (let [line (trim (String::sub text (load start) (load end)))]
                   (if (> (len line) 0)
                       (do (set! result line) (break))
                       (set! start (+ (load end) 1)))))))
     (load result)))
 
 ;;; Number of lines in `text` (a trailing newline does not open a new one).
-(defn line-count [(text (slice u8))] (-> i64)
+(defn line-count [(text String)] (-> i64)
   (let [(mut n) (if (> (len text) 0) 1 0)
         (mut i) 0]
     (loop (if (>= (load i) (len text))
@@ -61,7 +61,7 @@
                 (set! i (+ (load i) 1)))))
     (load n)))
 
-(defn concat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn concat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut i) 0]
     (loop (if (>= (load i) (len parts))
@@ -71,7 +71,7 @@
                 (set! i (+ (load i) 1)))))
     (finish! (mut out))))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
@@ -88,7 +88,7 @@
 (extern localtime_r :cc (cc/C) [(ptr i64) (ptr Tm)] (-> (ptr Tm)))
 
 ;;; Local wall-clock time of `t-ms` as "HH:MM" or, with `seconds`, "HH:MM:SS".
-(defn fmt-clock [(a (dyn Allocator)) (t-ms i64) (seconds bool)] (-> (slice u8))
+(defn fmt-clock [(a (dyn Allocator)) (t-ms i64) (seconds bool)] (-> String)
   (let [(mut secs) (: (/ t-ms 1000) i64)
         tm (primitive/alloc-stack Tm)
         (mut out) (StrBuf::new a)]
@@ -103,7 +103,7 @@
     (finish! (mut out))))
 
 ;;; A compact age: "now", "42s", "7m", "3h", "2d".
-(defn fmt-age [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn fmt-age [(a (dyn Allocator)) (ms i64)] (-> String)
   (let [s (/ (if (< ms 0) 0 ms) 1000)]
     (cond (< s 5) "now"
           (< s 60) (concat a [(int-text a s) "s"])
@@ -112,7 +112,7 @@
           :else (concat a [(int-text a (/ s 86400)) "d"]))))
 
 ;;; A duration: "45s", "12m04s", "3h07m".
-(defn fmt-duration [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn fmt-duration [(a (dyn Allocator)) (ms i64)] (-> String)
   (let [s (/ (if (< ms 0) 0 ms) 1000)
         (mut out) (StrBuf::new a)]
     (cond (< s 60) (do (push-i64! (mut out) s) (push-str! (mut out) "s"))
@@ -131,7 +131,7 @@
     (finish! (mut out))))
 
 ;;; Token counts: "812", "12.3k", "4.1M".
-(defn fmt-tokens [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn fmt-tokens [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)
         unit (cond (< n 1000) 1 (< n 1000000) 1000 :else 1000000)]
     (push-i64! (mut out) (/ n unit))
@@ -145,14 +145,14 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Status vocabulary
-(defn active-status? [(status (slice u8))] (-> bool)
+(defn active-status? [(status String)] (-> bool)
   (or (= status "running") (= status "queued")))
 
-(defn finished-status? [(status (slice u8))] (-> bool)
+(defn finished-status? [(status String)] (-> bool)
   (or (= status "succeeded") (= status "failed") (= status "cancelled")))
 
 ;;; A run status as a one-cell glyph; running runs spin with `tick`.
-(defn status-glyph [(status (slice u8)) (tick i64)] (-> (slice u8))
+(defn status-glyph [(status String) (tick i64)] (-> String)
   (cond (= status "running") (spinner-frame tick)
         (= status "queued") "◌"
         (= status "paused") "‖"
@@ -164,7 +164,7 @@
         (= status "lost") "?"
         :else "·"))
 
-(defn status-style [(theme Theme) (status (slice u8))] (-> Style)
+(defn status-style [(theme Theme) (status String)] (-> Style)
   (cond (= status "running") (.accent theme)
         (= status "queued") (.muted theme)
         (= status "paused") (.warning theme)
@@ -177,7 +177,7 @@
         :else (.muted theme)))
 
 ;;; The badge color of a run status.
-(defn status-color [(status (slice u8))] (-> Color)
+(defn status-color [(status String)] (-> Color)
   (cond (= status "running") (hex 0x7AA2F7)
         (= status "blocked") (hex 0xE0AF68)
         (= status "approval") (hex 0xE0AF68)
@@ -188,7 +188,7 @@
 
 ;;; A station state glyph: ○ pending, spinner running, ⛨ gate, ✓ passed,
 ;;; ▲ blocked, ✗ failed.
-(defn station-glyph [(status (slice u8)) (tick i64)] (-> (slice u8))
+(defn station-glyph [(status String) (tick i64)] (-> String)
   (cond (= status "running") (spinner-frame tick)
         (= status "gate") "◈"
         (= status "passed") "✓"
@@ -196,7 +196,7 @@
         (= status "failed") "✗"
         :else "○"))
 
-(defn station-style [(theme Theme) (status (slice u8))] (-> Style)
+(defn station-style [(theme Theme) (status String)] (-> Style)
   (cond (= status "running") (bold (.accent theme))
         (= status "gate") (bold (.accent-alt theme))
         (= status "passed") (.success theme)
@@ -205,10 +205,10 @@
         :else (.subtle theme)))
 
 ;;; Whether an agent phase means it is working right now.
-(defn phase-active? [(phase (slice u8))] (-> bool)
+(defn phase-active? [(phase String)] (-> bool)
   (or (= phase "thinking") (= phase "tool") (= phase "gate")))
 
-(defn phase-style [(theme Theme) (phase (slice u8))] (-> Style)
+(defn phase-style [(theme Theme) (phase String)] (-> Style)
   (cond (= phase "thinking") (.accent-alt theme)
         (= phase "tool") (.accent theme)
         (= phase "gate") (.info theme)
@@ -216,10 +216,10 @@
         (= phase "done") (.success theme)
         :else (.muted theme)))
 
-(defn severity-glyph [(severity (slice u8))] (-> (slice u8))
+(defn severity-glyph [(severity String)] (-> String)
   (cond (= severity "alert") "✗" (= severity "warn") "⚠" :else "ℹ"))
 
-(defn severity-style [(theme Theme) (severity (slice u8))] (-> Style)
+(defn severity-style [(theme Theme) (severity String)] (-> Style)
   (cond (= severity "alert") (bold (.error theme))
         (= severity "warn") (.warning theme)
         :else (.info theme)))
@@ -229,12 +229,12 @@
 
 ;;; A reviewer's standing: its level (ok, warn, alert), "failed" when its
 ;;; latest attempt gave no verdict, or "" before it has said anything.
-(defn reviewer-standing [(r JVal)] (-> (slice u8))
+(defn reviewer-standing [(r JVal)] (-> String)
   (if (and (> (len (js r "failure")) 0) (>= (ji r "failure_t") (ji r "t")))
       "failed"
       (js r "level")))
 
-(defn standing-rank [(standing (slice u8))] (-> i64)
+(defn standing-rank [(standing String)] (-> i64)
   (cond (= standing "alert") 4
         (= standing "failed") 3
         (= standing "warn") 2
@@ -264,7 +264,7 @@
 ;;; The glyph for a tool: `$` shell, `✎` writes and edits, `▤` reads and
 ;;; listings, `⌕` search, `⚑` finish. Knows the builtin harness's tool names
 ;;; and OpenCode's (bash, read, edit, write, apply_patch, list, glob, grep).
-(defn tool-kind [(tool (slice u8))] (-> (slice u8))
+(defn tool-kind [(tool String)] (-> String)
   (cond (= tool "Bash") "bash"
         (= tool "exec_command") "shell"
         (= tool "Read") "read_file"
@@ -274,7 +274,7 @@
         (= tool "Grep") "grep"
         :else tool))
 
-(defn tool-glyph [(tool (slice u8))] (-> (slice u8))
+(defn tool-glyph [(tool String)] (-> String)
   (let [tool (tool-kind tool)]
     (cond (or (= tool "shell") (= tool "bash")) "$"
           (or (= tool "edit_file")
@@ -295,8 +295,8 @@
 ;;; One human line for a tool call, from its name and JSON arguments:
 ;;; "coil test", "src/x.coil", "\"pattern\"", "done: summary".
 (defn tool-subject [(a (dyn Allocator))
-                    (tool (slice u8))
-                    (arguments (slice u8))] (-> (slice u8))
+                    (tool String)
+                    (arguments String)] (-> String)
   (let [tool (tool-kind tool)
         args (match (jv-parse a arguments) (Some [v] v) (None [] (JNull)))]
     (cond (or (= tool "shell") (= tool "bash"))
@@ -348,13 +348,13 @@
     (ToneWarning [] (.warning theme))
     (ToneError [] (.error theme))))
 
-(defn severity-tone [(severity (slice u8))] (-> Tone)
+(defn severity-tone [(severity String)] (-> Tone)
   (cond (= severity "alert") (ToneError)
         (= severity "warn") (ToneWarning)
         :else (ToneInfo)))
 
 ;;; The tone of a reviewer's standing (see `reviewer-standing`).
-(defn standing-tone [(standing (slice u8))] (-> Tone)
+(defn standing-tone [(standing String)] (-> Tone)
   (cond (= standing "ok") (ToneSuccess)
         (= standing "warn") (ToneWarning)
         (or (= standing "alert") (= standing "failed")) (ToneError)
@@ -362,12 +362,12 @@
 
 ;;; A journal tool summary without the glyph it already starts with ("$ ").
 (defn tool-summary-text [(a (dyn Allocator))
-                         (tool (slice u8))
-                         (summary (slice u8))] (-> (slice u8))
+                         (tool String)
+                         (summary String)] (-> String)
   (block :summary
     (for i (range 0 (len summary))
       (when (= (cast i64 (get summary i)) 123)
-        (let [args (subslice summary i (len summary))]
+        (let [args (String::sub summary i (len summary))]
           (match (jv-parse a args)
             (Some [v]
                   (when (not (= (tool-kind tool) tool))
@@ -375,18 +375,18 @@
                       :summary
                         (concat a
                                 [(if (starts-with summary "[subagent ")
-                                     (first-line (subslice summary 0 i))
+                                     (first-line (String::sub summary 0 i))
                                      "")
                                  (tool-subject a tool args)]))))
             (_ 0)))
         (break)))
     (if (and (or (= (tool-kind tool) "shell") (= (tool-kind tool) "bash"))
              (starts-with summary "$ "))
-        (subslice summary 2 (len summary))
+        (String::sub summary 2 (len summary))
         summary)))
 
 ;;; How long a tool took: "12ms", "1.5s", "2m03s".
-(defn fmt-ms [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn fmt-ms [(a (dyn Allocator)) (ms i64)] (-> String)
   (cond (< ms 1000) (concat a [(int-text a ms) "ms"])
         (< ms 60000)
           (concat a

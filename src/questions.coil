@@ -28,24 +28,24 @@
 ;;; Statuses: pending (shown), answered, dismissed (closed without an
 ;;; answer), cancelled (the waiting call ended first).
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut s) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut s) part))
     (finish! (mut s))))
 
-(defn text [(v JVal) (key (slice u8))] (-> (slice u8))
+(defn text [(v JVal) (key String)] (-> String)
   (jv-string-or (jv-get v key) ""))
 
-(defn dir [(a (dyn Allocator)) (root (slice u8))] (-> (slice u8))
+(defn dir [(a (dyn Allocator)) (root String)] (-> String)
   (cat a [root "/questions"]))
 
-(defn file [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (suffix (slice u8))]
-  (-> (slice u8))
+(defn file [(a (dyn Allocator)) (root String) (agent String) (suffix String)]
+  (-> String)
   (cat a [root "/questions/" agent suffix]))
 
 ;;; The file a waiting call keeps while it waits.
-(defn wait-file [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
-  (-> (slice u8))
+(defn wait-file [(a (dyn Allocator)) (root String) (agent String)]
+  (-> String)
   (file a root agent ".waiting"))
 
 ;;; How long a waiting call waits before it gives the agent its turn back.
@@ -74,7 +74,7 @@
          (<= (len label) 120)
          (optional-string? (jv-get o "description") 500))))
 
-(defn question-problem [(q JVal)] (-> (slice u8))
+(defn question-problem [(q JVal)] (-> String)
   (block :check
     (let [options (jv-get q "options")]
       (when (not (match q (JObj [_] true) (_ false)))
@@ -101,7 +101,7 @@
       "")))
 
 ;;; The questions of an `ask` call, or why they cannot be shown.
-(defn questions-problem [(args JVal)] (-> (slice u8))
+(defn questions-problem [(args JVal)] (-> String)
   (block :check
     (let [questions (jv-get args "questions")]
       (when (or (not (match questions (JArr [_] true) (_ false)))
@@ -129,7 +129,7 @@
     (jv-put! out "options" options)
     out))
 
-(defn label-of? [(q JVal) (label (slice u8))] (-> bool)
+(defn label-of? [(q JVal) (label String)] (-> bool)
   (block :found
     (for i (range 0 (jv-count (jv-get q "options")))
       (when (= (text (jv-nth (jv-get q "options") i) "label") label)
@@ -139,7 +139,7 @@
 ;;; The answers a person gave, or why they do not fit the question. Each
 ;;; answer picks option labels (one at most for a single choice) and/or
 ;;; writes its own text; it needs at least one of the two.
-(defn answers-problem [(doc JVal) (answers JVal)] (-> (slice u8))
+(defn answers-problem [(doc JVal) (answers JVal)] (-> String)
   (block :check
     (let [questions (jv-get doc "questions")]
       (when (or (not (match answers (JArr [_] true) (_ false)))
@@ -172,19 +172,19 @@
 ;; ---------------------------------------------------------------------------
 ;; Storage
 
-(defn read [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))]
+(defn read [(a (dyn Allocator)) (root String) (agent String)]
   (-> (Result JVal (slice u8)))
   (if (or (= (len root) 0) (not (scope? agent)))
-      (Err "Invalid question scope.")
+      (Err (cast (slice u8) "Invalid question scope."))
       (match (disk/read-file-if-exists a (file a root agent ".json"))
         (Ok [found]
             (match found
               (None [] (Ok (JNull)))
               (Some [data]
-                    (match (jv-parse a data)
+                    (match (jv-parse a (cast String data))
                       (Some [v] (Ok v))
-                      (_ (Err "The saved question is not valid JSON."))))))
-        (_ (Err "Cannot read the saved question.")))))
+                      (_ (Err (cast (slice u8) "The saved question is not valid JSON.")))))))
+        (_ (Err (cast (slice u8) "Cannot read the saved question."))))))
 
 ;;; Whether a stored question is still waiting for the person. A waiting call
 ;;; that died without closing its question no longer counts.
@@ -194,7 +194,7 @@
            (process-alive? (jv-int (jv-get doc "waiter"))))))
 
 ;;; The open question to show, or JNull.
-(defn view [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8))] (-> JVal)
+(defn view [(a (dyn Allocator)) (root String) (agent String)] (-> JVal)
   (match (read a root agent)
     (Ok [doc] (if (open? doc) doc (JNull)))
     (Err [_] (JNull))))
@@ -206,24 +206,24 @@
     (-> (Result JVal (slice u8)))))
 
 (defn update! [(a (dyn Allocator))
-               (root (slice u8))
-               (agent (slice u8))
+               (root String)
+               (agent String)
                (change (dyn QuestionChange))] (-> (Result JVal (slice u8)))
   (block :update
     (when (or (= (len root) 0) (not (scope? agent)))
-      (return-from :update (Err "Invalid question scope.")))
+      (return-from :update (Err (cast (slice u8) "Invalid question scope."))))
     (match (disk/ensure-dir! a (dir a root) 448)
       (Ok [_] 0)
-      (_ (return-from :update (Err "Cannot create question storage."))))
+      (_ (return-from :update (Err (cast (slice u8) "Cannot create question storage.")))))
     (let [(mut gate)
             (match (lock/lock-open! a (file a root agent ".lock"))
               (Ok [g] g)
-              (_ (return-from :update (Err "Cannot open the question lock."))))]
+              (_ (return-from :update (Err (cast (slice u8) "Cannot open the question lock.")))))]
       (match (lock/lock-wait! (mut gate))
         (Ok [_] 0)
         (_ (do
              (lock/lock-close! (mut gate))
-             (return-from :update (Err "Cannot lock the question.")))))
+             (return-from :update (Err (cast (slice u8) "Cannot lock the question."))))))
       (let [result
               (match (read a root agent)
                 (Err [why] (Err why))
@@ -236,11 +236,11 @@
                                                           (jv-encode a v)
                                                           384)
                             (Ok [_] (Ok v))
-                            (_ (Err "Could not save the question.")))))))]
+                            (_ (Err (cast (slice u8) "Could not save the question."))))))))]
         (lock/lock-close! (mut gate))
         result))))
 
-(defstruct Ask [(args JVal) (mode (slice u8)) (waiter i64)])
+(defstruct Ask [(args JVal) (mode String) (waiter i64)])
 
 (impl QuestionChange Ask
   (question-change [(self (ptr Ask)) (a (dyn Allocator)) (old JVal)]
@@ -248,17 +248,17 @@
     (block :ask
       (when (and (open? old) (= (text old "mode") "wait"))
         (return-from
-          :ask (Err "Another question is still waiting for the user's answer.")))
+          :ask (Err (cast (slice u8) "Another question is still waiting for the user's answer."))))
       (let [doc (jv-object a)
             questions (jv-array a)
             now (wall-ms)
             nonce (match (ids/random-hex a 8)
                     (Ok [hex] hex)
-                    (Err [_] (return-from :ask (Err "Cannot make a question id."))))]
+                    (Err [_] (return-from :ask (Err (cast (slice u8) "Cannot make a question id.")))))]
         (for i (range 0 (jv-count (jv-get (.args self) "questions")))
           (jv-push! questions (normalized a (jv-nth (jv-get (.args self) "questions") i))))
         (jv-put! doc "version" (JInt 1))
-        (jv-put! doc "id" (JStr (cat a ["q-" nonce])))
+        (jv-put! doc "id" (JStr (cat a ["q-" (cast String nonce)])))
         (jv-put! doc "mode" (JStr (.mode self)))
         (jv-put! doc "status" (JStr "pending"))
         (jv-put! doc "asked" (JInt now))
@@ -271,29 +271,29 @@
 ;;; A new question replaces an open "turn" question; a waiting one must be
 ;;; answered first.
 (defn ask! [(a (dyn Allocator))
-            (root (slice u8))
-            (agent (slice u8))
+            (root String)
+            (agent String)
             (args JVal)
-            (mode (slice u8))
+            (mode String)
             (waiter i64)] (-> (Result JVal (slice u8)))
   (let [problem (questions-problem args)]
     (if (> (len problem) 0)
-        (Err problem)
+        (Err (cast (slice u8) problem))
         (update! a root agent (box! a Ask (Ask :args args :mode mode :waiter waiter))))))
 
-(defstruct Close [(id (slice u8)) (status (slice u8)) (answers JVal)])
+(defstruct Close [(id String) (status String) (answers JVal)])
 
 (impl QuestionChange Close
   (question-change [(self (ptr Close)) (a (dyn Allocator)) (old JVal)]
     (-> (Result JVal (slice u8)))
     (block :close
       (when (or (jv-null? old) (not (= (text old "id") (.id self))))
-        (return-from :close (Err "That question is no longer open.")))
+        (return-from :close (Err (cast (slice u8) "That question is no longer open."))))
       (when (not (open? old))
-        (return-from :close (Err "That question is no longer open.")))
+        (return-from :close (Err (cast (slice u8) "That question is no longer open."))))
       (when (= (.status self) "answered")
         (let [problem (answers-problem old (.answers self))]
-          (when (> (len problem) 0) (return-from :close (Err problem)))))
+          (when (> (len problem) 0) (return-from :close (Err (cast (slice u8) problem))))))
       (let [doc (jv-clone a old)]
         (jv-put! doc "status" (JStr (.status self)))
         (jv-put! doc "closed" (JInt (wall-ms)))
@@ -314,23 +314,23 @@
 
 ;;; Record the person's answers to the open question `id`.
 (defn answer! [(a (dyn Allocator))
-               (root (slice u8))
-               (agent (slice u8))
-               (id (slice u8))
+               (root String)
+               (agent String)
+               (id String)
                (answers JVal)] (-> (Result JVal (slice u8)))
   (update! a root agent (box! a Close (Close :id id :status "answered" :answers answers))))
 
 ;;; Close the open question `id` without an answer.
-(defn dismiss! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (id (slice u8))]
+(defn dismiss! [(a (dyn Allocator)) (root String) (agent String) (id String)]
   (-> (Result JVal (slice u8)))
   (update! a root agent (box! a Close (Close :id id :status "dismissed" :answers (JNull)))))
 
-(defn cancel! [(a (dyn Allocator)) (root (slice u8)) (agent (slice u8)) (id (slice u8))]
+(defn cancel! [(a (dyn Allocator)) (root String) (agent String) (id String)]
   (-> (Result JVal (slice u8)))
   (update! a root agent (box! a Close (Close :id id :status "cancelled" :answers (JNull)))))
 
 ;;; The person's answers in words, question by question.
-(defn answer-text [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+(defn answer-text [(a (dyn Allocator)) (doc JVal)] (-> String)
   (let [(mut out) (StrBuf::new a)
         questions (jv-get doc "questions")
         answers (jv-get doc "answers")]
@@ -352,7 +352,7 @@
     (finish! (mut out))))
 
 ;;; The message that carries the answers to an agent that ended its turn.
-(defn answer-message [(a (dyn Allocator)) (doc JVal)] (-> (slice u8))
+(defn answer-message [(a (dyn Allocator)) (doc JVal)] (-> String)
   (cat a ["Answers to your question:\n" (answer-text a doc)]))
 
 ;; ---------------------------------------------------------------------------
@@ -361,12 +361,12 @@
 (const QUESTIONS-SCHEMA
        "{\"type\":\"object\",\"properties\":{\"questions\":{\"type\":\"array\",\"description\":\"1 to 4 questions.\",\"items\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"description\":\"The full question, ending with a question mark.\"},\"header\":{\"type\":\"string\",\"description\":\"A short label for the question, at most 40 bytes.\"},\"multi_select\":{\"type\":\"boolean\",\"description\":\"True when the user may pick several options.\"},\"options\":{\"type\":\"array\",\"description\":\"2 to 8 choices.\",\"items\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"description\":\"A concise choice, 1-5 words.\"},\"description\":{\"type\":\"string\",\"description\":\"What the choice means and its trade-offs.\"}},\"required\":[\"label\"],\"additionalProperties\":false}}},\"required\":[\"question\",\"options\"],\"additionalProperties\":false}}},\"required\":[\"questions\"],\"additionalProperties\":false}")
 
-(defstruct QuestionTool [(root (slice u8)) (agent (slice u8)) (wait bool)])
+(defstruct QuestionTool [(root String) (agent String) (wait bool)])
 
 (defn waited [(a (dyn Allocator))
-              (root (slice u8))
-              (agent (slice u8))
-              (id (slice u8))
+              (root String)
+              (agent String)
+              (id String)
               (context (dyn ToolContext))] (-> ToolOutcome)
   (let [parent (process/parent-id)
         started (wall-ms)
@@ -376,7 +376,7 @@
             (block :wait
               (loop
                 (match (read a root agent)
-                  (Err [why] (return-from :wait (ToolFailed why)))
+                  (Err [why] (return-from :wait (ToolFailed (cast String why))))
                   (Ok [doc]
                       (cond (not (= (text doc "id") id))
                               (return-from :wait (ToolFailed "The question was replaced before it was answered."))
@@ -411,7 +411,7 @@
       :parameters QUESTIONS-SCHEMA
       :self-checked false))
   (tool-summary [(self (ptr QuestionTool)) (a (dyn Allocator)) (call ToolCall)]
-    (-> (slice u8))
+    (-> String)
     (cat a ["ask " (text (jv-nth (jv-get (.arguments call) "questions") 0) "question")]))
   (tool-run [(self (ptr QuestionTool))
              (a (dyn Allocator))
@@ -423,7 +423,7 @@
                  (.arguments call)
                  (if (.wait self) "wait" "turn")
                  (pid))
-      (Err [why] (ToolFailed why))
+      (Err [why] (ToolFailed (cast String why)))
       (Ok [doc]
           (if (.wait self)
               (waited a (.root self) (.agent self) (text doc "id") context)
@@ -431,8 +431,8 @@
 
 (defn register! [(a (dyn Allocator))
                  (registry (ptr ToolRegistry))
-                 (root (slice u8))
-                 (agent (slice u8))] (-> i64)
+                 (root String)
+                 (agent String)] (-> i64)
   (when (> (len root) 0)
     (for wait (iter [false true])
       (registry-add! registry

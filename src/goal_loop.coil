@@ -25,12 +25,12 @@
 ;;; their ok verdicts complete it. Turns that change nothing in a row pause
 ;;; it for the person; nothing else limits it.
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut s) (StrBuf::new a)]
     (push-i64! (mut s) n)
     (finish! (mut s))))
@@ -39,13 +39,13 @@
 (defstruct GoalScope
   [(config (ptr SiteConfig))
    ;;; The directory holding `goals/`, `questions/` and `sidebar/`.
-   (root (slice u8))
-   (agent (slice u8))
-   (workspace (slice u8))
+   (root String)
+   (agent String)
+   (workspace String)
    ;;; What the conversation runs on. A reviewer that names no harness runs
    ;;; on these (a model is only borrowed with its harness).
-   (harness (slice u8))
-   (model (slice u8))])
+   (harness String)
+   (model String)])
 
 ;;; What a host records about the goal: `goal.*` journal records, built with
 ;;; `ev-agent` for the scope's agent.
@@ -59,7 +59,7 @@
 (defn watch [(inner (dyn AgentObserver))] (-> GoalWatch)
   (GoalWatch :inner inner :tools 0))
 
-(defn reading-goal? [(name (slice u8))] (-> bool)
+(defn reading-goal? [(name String)] (-> bool)
   (ends-with? name "goal_get"))
 
 (impl AgentObserver GoalWatch
@@ -75,14 +75,14 @@
 ;; ---------------------------------------------------------------------------
 ;; Progress
 
-(defn ends-with? [(text (slice u8)) (suffix (slice u8))] (-> bool)
+(defn ends-with? [(text String) (suffix String)] (-> bool)
   (and (>= (len text) (len suffix))
-       (= (subslice text (- (len text) (len suffix)) (len text)) suffix)))
+       (= (String::sub text (- (len text) (len suffix)) (len text)) suffix)))
 
 ;;; What a git workspace holds now, as a hash: HEAD, the status, every
 ;;; change against HEAD, and the contents of untracked files. None when the
 ;;; workspace is not a git repository.
-(defn workspace-state [(workspace (slice u8))] (-> (Option i64))
+(defn workspace-state [(workspace String)] (-> (Option i64))
   (let [(mut arena) (zeroed scratch/ScratchArena)]
     (scratch/ScratchArena::init (mut arena) (malloc-allocator))
     (let [a (allocator (mut arena))
@@ -94,7 +94,7 @@
                       diff (git a workspace ["diff" "--no-ext-diff" "--binary" "HEAD"])
                       untracked (git a workspace ["ls-files" "--others" "--exclude-standard" "-z"])
                       (mut state) (StrBuf::new a)
-                      (mut batch) (ArrayList::new [(slice u8)] a)]
+                      (mut batch) (ArrayList::new [String] a)]
                   (push-str! (mut state) (.output head))
                   (push-str! (mut state) (.output status))
                   (push-str! (mut state) (.output diff))
@@ -113,11 +113,11 @@
                   (when (> (len batch) 2)
                     (push-str! (mut state) (.output (git a workspace (slice batch))))
                     0)
-                  (Some (key-hash (finish! (mut state))))))]
+                  (Some (key-hash (cast (slice u8) (finish! (mut state)))))))]
       (close! (mut arena))
       result)))
 
-(defn head-of [(a (dyn Allocator)) (workspace (slice u8))] (-> (slice u8))
+(defn head-of [(a (dyn Allocator)) (workspace String)] (-> String)
   (let [head (git a workspace ["rev-parse" "HEAD"])]
     (if (.ok head) (trim (.output head)) "")))
 
@@ -133,15 +133,15 @@
 ;; Review
 
 (defsum Judgment
-  (Approved [(notes (slice u8))])
-  (Rejected [(reasons (slice u8))])
+  (Approved [(notes String)])
+  (Rejected [(reasons String)])
   ;;; No verdict (a reviewer could not be loaded or run, or replied with
   ;;; something else); a goal is never completed without one.
-  (Unjudged [(message (slice u8))])
+  (Unjudged [(message String)])
   (JudgeCancelled))
 
 (defn goal-review-system-prompt [(a (dyn Allocator)) (spec (ptr ReviewerSpec))]
-  (-> (slice u8))
+  (-> String)
   (cat a
        ["You are judging whether an AI coding agent has achieved a goal set for its conversation. "
         "The agent has claimed it is achieved. Your verdict decides what happens next: an ok verdict ("
@@ -153,8 +153,8 @@
 (defn goal-review-context [(a (dyn Allocator))
                            (spec (ptr ReviewerSpec))
                            (doc JVal)
-                           (workspace (slice u8))
-                           (diff (slice u8))] (-> (slice u8))
+                           (workspace String)
+                           (diff String)] (-> String)
   (let [base (goals/text doc "base")]
     (cat a
          ["## The goal (set by "
@@ -186,7 +186,7 @@
                         " (read it to check every requirement)")])
               "")])))
 
-(defn verdict-record [(a (dyn Allocator)) (agent (slice u8)) (o ReviewOutcome)] (-> JVal)
+(defn verdict-record [(a (dyn Allocator)) (agent String) (o ReviewOutcome)] (-> JVal)
   (ev-int! (ev-int! (ev-put! (ev-str! (ev-str! (ev-str! (ev-str! (ev-text! a
                                                                            (ev-text! a
                                                                                      (ev-text! a
@@ -234,8 +234,8 @@
                    (ChosenOk [found] found))
           (mut specs) (ArrayList::new [(ptr ReviewerSpec)] a)
           (mut names) (StrBuf::new a)
-          (mut systems) (ArrayList::new [(slice u8)] a)
-          (mut contexts) (ArrayList::new [(slice u8)] a)
+          (mut systems) (ArrayList::new [String] a)
+          (mut contexts) (ArrayList::new [String] a)
           base (goals/text doc "base")
           diff (if (> (len base) 0) (git-work-diff a (.workspace scope) base 200000) "")]
       (when (= (len copies) 0)
@@ -354,8 +354,8 @@
 ;; The loop
 
 (defn status-record [(a (dyn Allocator))
-                     (kind (slice u8))
-                     (agent (slice u8))
+                     (kind String)
+                     (agent String)
                      (doc JVal)] (-> JVal)
   (ev-int! (ev-text! a
                      (ev-text! a
@@ -375,8 +375,8 @@
 (defn pause-for! [(a (dyn Allocator))
                   (scope GoalScope)
                   (host (dyn GoalHost))
-                  (id (slice u8))
-                  (reason (slice u8))] (-> i64)
+                  (id String)
+                  (reason String)] (-> i64)
   (match (goals/pause! a (.root scope) (.agent scope) id reason)
     (Ok [doc] (goal-record! host (status-record a "goal.paused" (.agent scope) doc)))
     (Err [_] 0)))

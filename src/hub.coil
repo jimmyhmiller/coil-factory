@@ -29,22 +29,22 @@
 (extern pthread_detach :cc (cc/C) [(ptr i8)] (-> i32))
 
 (defstruct Remote
-  [(name (slice u8))
-   (ssh (slice u8))
-   (token (slice u8))
+  [(name String)
+   (ssh String)
+   (token String)
    (port i64)
    (tunnel (ptr tunnel/Tunnel))
    (local-port i64)
    ;;; connecting | up | unreachable
-   (status (slice u8))
-   (error (slice u8))
+   (status String)
+   (error String)
    ;;; The last `/v1/overview?scope=local` body, owned by the hub.
-   (overview (slice u8))
+   (overview String)
    (updated-t i64)])
 
 (defstruct Hub
   [(allocator (dyn Allocator))
-   (home (slice u8))
+   (home String)
    (mutex sync/Mutex)
    (remotes (ArrayList (ptr Remote)))])
 
@@ -58,29 +58,29 @@
     (Ok [released] 0)
     (Err [failure] (fail [i64] "factory: the hub mutex could not be unlocked"))))
 
-(defn text-join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn text-join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn sites-path [(a (dyn Allocator)) (home (slice u8))] (-> (slice u8))
+(defn sites-path [(a (dyn Allocator)) (home String)] (-> String)
   (path-join a home "sites.json"))
 
 (defsum RemoteMade
   (RemoteOk [(remote (ptr Remote))])
-  (RemoteBad [(message (slice u8))]))
+  (RemoteBad [(message String)]))
 
 (defn remote-new [(a (dyn Allocator))
-                  (name (slice u8))
-                  (given-ssh (slice u8))
-                  (token (slice u8))
+                  (name String)
+                  (given-ssh String)
+                  (token String)
                   (port i64)] (-> RemoteMade)
   ;; The tunnel keeps slices of the parsed target for its lifetime, so parse
   ;; the hub's own copy, never the caller's (often a request's arena).
   (let [ssh (copy-bytes a given-ssh)]
     (match (target/parse-target ssh)
       (Err [message]
-           (RemoteBad (text-join a ["bad ssh target \"" ssh "\": " message])))
+           (RemoteBad (text-join a ["bad ssh target \"" ssh "\": " (cast String message)])))
       (Ok [parsed]
           (let [remote (box! a Remote (zeroed Remote))]
             (set! (.name remote) (copy-bytes a name))
@@ -96,7 +96,7 @@
             (set! (.overview remote) "")
             (RemoteOk remote))))))
 
-(defn hub-open [(a (dyn Allocator)) (home (slice u8))] (-> (ptr Hub))
+(defn hub-open [(a (dyn Allocator)) (home String)] (-> (ptr Hub))
   (let [hub (box! a Hub (zeroed Hub))]
     (set! (.allocator hub) a)
     (set! (.home hub) home)
@@ -109,7 +109,7 @@
           (match found
             (None [] 0)
             (Some [text]
-                  (match (jv-parse a text)
+                  (match (jv-parse a (cast String text))
                     (None []
                           (do
                             (println "factory daemon: sites.json is not valid JSON; no remote sites loaded")
@@ -168,7 +168,7 @@
       (Ok [written] true)
       (Err [failure] false))))
 
-(defn find-remote [(hub (ptr Hub)) (name (slice u8))] (-> (ptr Remote))
+(defn find-remote [(hub (ptr Hub)) (name String)] (-> (ptr Remote))
   (let [(mut found) (cast (ptr Remote) 0)]
     (for remote (iter (.remotes hub))
       (when (= (.name remote) name) (set! found remote) 0))
@@ -176,10 +176,10 @@
 
 ;;; Register (or replace) a remote site and persist it. Call without the lock.
 (defn add-remote! [(hub (ptr Hub))
-                   (name (slice u8))
-                   (ssh (slice u8))
-                   (token (slice u8))
-                   (port i64)] (-> (slice u8))
+                   (name String)
+                   (ssh String)
+                   (token String)
+                   (port i64)] (-> String)
   (let [a (.allocator hub)]
     (match (remote-new a name ssh token port)
       (RemoteBad [message] message)
@@ -197,7 +197,7 @@
                     (hub-unlock! hub)
                     (if saved "" "could not write sites.json")))))))
 
-(defn remove-remote! [(hub (ptr Hub)) (name (slice u8))] (-> bool)
+(defn remove-remote! [(hub (ptr Hub)) (name String)] (-> bool)
   (let [a (.allocator hub)
         (mut removed) false]
     (hub-lock! hub)
@@ -214,14 +214,14 @@
 ;; ---------------------------------------------------------------------------
 ;; Talking to a remote daemon through its tunnel
 
-(defstruct Forwarded [(status i64) (body (slice u8)) (error (slice u8))])
+(defstruct Forwarded [(status i64) (body String) (error String)])
 
 (defn remote-request [(a (dyn Allocator))
                       (port i64)
-                      (token (slice u8))
-                      (method (slice u8))
-                      (path (slice u8))
-                      (body (slice u8))
+                      (token String)
+                      (method String)
+                      (path String)
+                      (body String)
                       (timeout-ms i64)] (-> Forwarded)
   (let [headers (box! a (array http/Header 2) (zeroed (array http/Header 2)))
         hp (cast (ptr http/Header) headers)
@@ -239,7 +239,7 @@
     (set! (.method request) method)
     (set! (.url request) (finish! (mut url)))
     (set! (.headers request) (slice::new [http/Header] hp 2))
-    (set! (.body request) body)
+    (set! (.body request) (cast (slice u8) body))
     (set! (.connect-timeout-ms request) 3000)
     (set! (.timeout-ms request) timeout-ms)
     (set! (.follow-redirects request) false)
@@ -252,7 +252,7 @@
              :error "the remote site did not answer"))
       (Ok [response]
           (let [status (http/response-status response)
-                text (copy-bytes a (http/response-body response))]
+                text (copy-bytes a (cast String (http/response-body response)))]
             (http/response-free a response)
             (Forwarded
               :status status
@@ -262,10 +262,10 @@
 ;;; Replace an owned string: the old value (if any) is freed and the new one
 ;;; copied. Every non-empty string held in a Remote went through here.
 (defn set-owned! [(a (dyn Allocator))
-                  (slot (ptr (slice u8)))
-                  (value (slice u8))] (-> i64)
+                  (slot (ptr String))
+                  (value String)] (-> i64)
   (let [old (load slot)]
-    (when (> (len old) 0) (free [u8] a old) 0)
+    (when (> (len old) 0) (free [u8] a (cast (slice u8) old)) 0)
     (set! slot (copy-bytes a value))))
 
 ;;; Keep one remote's tunnel up and its overview fresh. Called by the poller
@@ -280,7 +280,7 @@
                            (do
                              (hub-lock! hub)
                              (set! (.status remote) "unreachable")
-                             (set-owned! a (field remote error) message)
+                             (set-owned! a (field remote error) (cast String message))
                              (set! (.local-port remote) 0)
                              (hub-unlock! hub)
                              0))
@@ -369,11 +369,11 @@
 
 ;;; The remote whose cached overview has exactly one run matching `reference`
 ;;; (an id or unique prefix), and that run's full id. Call with the lock held.
-(defstruct RemoteRun [(remote (ptr Remote)) (id (slice u8)) (matches i64)])
+(defstruct RemoteRun [(remote (ptr Remote)) (id String) (matches i64)])
 
 (defn find-remote-run [(hub (ptr Hub))
                        (a (dyn Allocator))
-                       (reference (slice u8))] (-> RemoteRun)
+                       (reference String)] (-> RemoteRun)
   (let [(mut result)
           (RemoteRun
             :remote (cast (ptr Remote) 0)
@@ -410,9 +410,9 @@
 (defn forward! [(hub (ptr Hub))
                 (a (dyn Allocator))
                 (remote (ptr Remote))
-                (method (slice u8))
-                (path (slice u8))
-                (body (slice u8))] (-> app/Response)
+                (method String)
+                (path String)
+                (body String)] (-> app/Response)
   (hub-lock! hub)
   (let [port (.local-port remote)
         token (copy-bytes a (.token remote))
@@ -497,7 +497,7 @@
       (let [n (len (.queue self))
             step
               (cond (> n 0)
-                      (let [bytes (copy-bytes allocator (slice (.queue self)))]
+                      (let [bytes (copy-bytes allocator (cast String (slice (.queue self))))]
                         (clear! (mut (.queue self)))
                         (app/StreamChunk bytes))
                     (.done self)
@@ -516,8 +516,8 @@
 (defn relay-stream! [(hub (ptr Hub))
                      (a (dyn Allocator))
                      (remote (ptr Remote))
-                     (path (slice u8))
-                     (last-event-id (slice u8))] (-> app/Response)
+                     (path String)
+                     (last-event-id String)] (-> app/Response)
   (hub-lock! hub)
   (let [port (.local-port remote)
         heap (malloc-allocator)
@@ -548,7 +548,7 @@
           (set! (.url request) (finish! (mut url)))
           (set! (.headers request)
                 (slice::new [http/Header] hp (if (> (len last-event-id) 0) 2 1)))
-          (set! (.body request) "")
+          (set! (.body request) (cast (slice u8) ""))
           (set! (.connect-timeout-ms request) 3000)
           (set! (.timeout-ms request) 0)
           (set! (.follow-redirects request) false)
@@ -581,7 +581,7 @@
 ;;; Call WITHOUT the lock.
 (defn ask-remotes-for-run [(hub (ptr Hub))
                            (a (dyn Allocator))
-                           (reference (slice u8))] (-> RemoteRun)
+                           (reference String)] (-> RemoteRun)
   (let [(mut result)
           (RemoteRun
             :remote (cast (ptr Remote) 0)

@@ -8,7 +8,7 @@
 (import "factory.overseer" :as overseer)
 (import "factory.proc" :use *)
 
-(defn temp-home [(a (dyn Allocator))] (-> (slice u8))
+(defn temp-home [(a (dyn Allocator))] (-> String)
   (let [(mut path) (StrBuf::new a)]
     (push-str! (mut path) "/tmp/factory-overseer-test-")
     (push-i64! (mut path) (pid))
@@ -17,23 +17,23 @@
       (atomic/ensure-dir! a (path-join a home "runs/r-1") 448)
       home)))
 
-(defn feed! [(w (ptr overseer/Watch)) (a (dyn Allocator)) (line (slice u8))] (-> i64)
+(defn feed! [(w (ptr overseer/Watch)) (a (dyn Allocator)) (line String)] (-> i64)
   (match (jv-parse a line)
     (Some [record] (overseer/observe-record! w a record))
     (None [] (do (assert false) 0))))
 
-(defn journal [(a (dyn Allocator)) (home (slice u8))] (-> (slice u8))
+(defn journal [(a (dyn Allocator)) (home String)] (-> (slice u8))
   (match (atomic/read-file-if-exists a (path-join a home "runs/r-1/events.jsonl"))
-    (Ok [found] (match found (Some [t] t) (None [] "")))
-    (Err [e] "")))
+    (Ok [found] (match found (Some [t] t) (None [] (cast (slice u8) ""))))
+    (Err [e] (cast (slice u8) ""))))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
-  (match (find hay needle) (Some [at] true) (None [] false)))
+(defn contains? [(hay (slice u8)) (needle String)] (-> bool)
+  (match (find hay (cast (slice u8) needle)) (Some [at] true) (None [] false)))
 
-(defn count-of [(hay (slice u8)) (needle (slice u8))] (-> i64)
+(defn count-of [(hay (slice u8)) (needle String)] (-> i64)
   (let [(mut n) 0
         (mut from) 0]
-    (loop (match (find-from hay needle (load from))
+    (loop (match (find-from hay (cast (slice u8) needle) (load from))
             (Some [at] (do (set! n (+ (load n) 1)) (set! from (+ at 1))))
             (None [] (break))))
     (load n)))

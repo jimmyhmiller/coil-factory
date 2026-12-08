@@ -10,7 +10,7 @@
 ;;; Flow files: decoding the data, resolving its paths, and refusing a flow
 ;;; that cannot run.
 
-(defn flow-text [(state (slice u8))] (-> (slice u8))
+(defn flow-text [(state String)] (-> String)
   (join (malloc-allocator)
         ["; The flow under test.\n"
          "(Flow\n"
@@ -30,7 +30,7 @@
          "         checks ((\"sh\" \"-c\" \"true\"))\n"
          "         may-change (\"PICK.json\" \"notes/**\"))))\n"]))
 
-(defn fixture! [(a (dyn Allocator)) (dir (slice u8))] (-> i64)
+(defn fixture! [(a (dyn Allocator)) (dir String)] (-> i64)
   (write! a (path-join a dir "prompts/context.md") "Shared context.")
   (write! a (path-join a dir "prompts/pick.md") "Pick one.")
   (write! a (path-join a dir "schemas/pick.json") "{\"type\":\"object\",\"required\":[\"choice\"]}")
@@ -43,7 +43,7 @@
            (fixture! a dir)
            (write! a (path-join a dir "papers.flow") (flow-text (path-join a dir "state")))
            (match (load-flow a (path-join a dir "papers.flow"))
-             (Err [why] (do (println "{s}" why) (assert false)))
+             (Err [why] (do (println "{s}" (cast String why)) (assert false)))
              (Ok [flow]
                  (do
                    (assert (= (.name flow) "papers"))
@@ -103,8 +103,8 @@
                                          "step a: may-change limits agents"
                                          "step a: output ../escape is not a path inside the repository"
                                          "nope.json does not exist"])
-                      (when (not (contains? why expected))
-                        (println "missing problem: {s}\nin: {s}" expected why)
+                      (when (not (contains? (cast String why) expected))
+                        (println "missing problem: {s}\nin: {s}" expected (cast String why))
                         (assert false)
                         0))
                     0)))))
@@ -115,4 +115,4 @@
            (write! a (path-join a dir "x.flow") "(Flow name \"x\" steps")
            (match (load-flow a (path-join a dir "x.flow"))
              (Ok [_] (assert false))
-             (Err [why] (assert (contains? why "not a flow"))))))
+             (Err [why] (assert (contains? (cast String why) "not a flow"))))))

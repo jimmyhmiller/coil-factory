@@ -70,24 +70,24 @@
 
 (defn problem-reply [(a (dyn Allocator))
                      (status i64)
-                     (code (slice u8))
-                     (message (slice u8))] (-> app/Response)
+                     (code String)
+                     (message String)] (-> app/Response)
   (hjson/json-error a status code message))
 
 (defn authorized? [(site (ptr Site)) (ctx app/RequestContext)] (-> bool)
   (match (app/bearer-token ctx)
     (Some [token]
           (and (> (len (.token site)) 0)
-               (app/constant-time-equal? token (.token site))))
+               (app/constant-time-equal? (cast String token) (.token site))))
     (None [] false)))
 
 (defsum RunRef
   (RunFound [(entry (ptr RunEntry))])
   (RunMissing)
-  (RunAmbiguous [(names (slice u8))]))
+  (RunAmbiguous [(names String)]))
 
 ;;; A run by id or unique prefix. Call with the site lock held.
-(defn resolve-run [(site (ptr Site)) (a (dyn Allocator)) (reference (slice u8))]
+(defn resolve-run [(site (ptr Site)) (a (dyn Allocator)) (reference String)]
   (-> RunRef)
   (let [exact (find-entry site reference)]
     (if (!= (cast i64 exact) 0)
@@ -161,19 +161,19 @@
 
 (defn query-or [(a (dyn Allocator))
                 (ctx app/RequestContext)
-                (name (slice u8))
-                (fallback (slice u8))] (-> (slice u8))
+                (name String)
+                (fallback String)] (-> String)
   (match (app/query-param a ctx name)
-    (app/QueryFound [value] value)
+    (app/QueryFound [value] (cast String value))
     (_ fallback)))
 
 (defn query-int [(a (dyn Allocator))
                  (ctx app/RequestContext)
-                 (name (slice u8))
+                 (name String)
                  (fallback i64)] (-> i64)
   (match (parse-int (query-or a ctx name "")) (Some [n] n) (None [] fallback)))
 
-(defn run-not-found [(a (dyn Allocator)) (ref (slice u8))] (-> app/Response)
+(defn run-not-found [(a (dyn Allocator)) (ref String)] (-> app/Response)
   (problem-reply a 404 "run_not_found" (join a ["no run matches \"" ref "\""])))
 
 ;;; Resolve `{run}` and call `body` with the entry, under the site lock.
@@ -210,7 +210,7 @@
 (defn forward-remote-run [(self (ptr Api))
                           (a (dyn Allocator))
                           (ctx app/RequestContext)
-                          (reference (slice u8))] (-> app/Response)
+                          (reference String)] (-> app/Response)
   (let [hub (.hub self)]
     (hub/hub-lock! hub)
     (let [cached (hub/find-remote-run hub a reference)]
@@ -235,7 +235,7 @@
                       path (.path ctx)
                       rest
                         (if (starts-with path prefix)
-                            (subslice [u8] path (len prefix) (len path))
+                            (cast String (subslice [u8] (cast (slice u8) path) (len prefix) (len path)))
                             "")
                       target
                         (join a
@@ -312,9 +312,9 @@
     out))
 
 (defn factory-json [(a (dyn Allocator))
-                    (name (slice u8))
-                    (origin (slice u8))
-                    (text (slice u8))
+                    (name String)
+                    (origin String)
+                    (text String)
                     (include-text bool)] (-> JVal)
   (let [out (jv-object a)]
     (jv-put! out "name" (JStr name))
@@ -469,7 +469,7 @@
 
 (defn events-page [(site (ptr Site))
                    (a (dyn Allocator))
-                   (id (slice u8))
+                   (id String)
                    (after i64)
                    (limit i64)
                    (tail i64)] (-> app/Response)
@@ -477,7 +477,7 @@
     (if (> tail 0)
         ;; The last `tail` records: page through, keeping a window.
         (let [(mut cursor) 0
-              (mut window) (ArrayList::new [(slice u8)] a)
+              (mut window) (ArrayList::new [String] a)
               (mut failed) false]
           (loop (match (jsonl/journal-read a path (load cursor) 1000 8388608)
                   (Err [e] (do (set! failed true) (break)))
@@ -486,7 +486,7 @@
                             n (jsonl/batch-count batch)]
                         (for record (iter (jsonl/batch-records batch))
                           (let [r record]
-                            (push! [(slice u8)] (mut window) (.line r))
+                            (push! (mut window) (.line r))
                             (when (> (len window) tail)
                               ;; Drop the oldest by shifting.
                               (let [(mut i) 0]
@@ -523,17 +523,17 @@
                               "`after` must be a cursor this API returned"))
           (Ok [read]
               (let [batch read
-                    (mut lines) (ArrayList::new [(slice u8)] a)]
+                    (mut lines) (ArrayList::new [String] a)]
                 (for record (iter (jsonl/batch-records batch))
-                  (let [r record] (push! [(slice u8)] (mut lines) (.line r))))
+                  (let [r record] (push! (mut lines) (.line r))))
                 (hjson/json-response 200
                                      (records-body a
                                                    (jsonl/batch-next-offset batch)
                                                    (slice lines)))))))))
 
 ;;; `{"cursor": N, "records": [...]}` with the journal lines spliced in as-is.
-(defn records-body [(a (dyn Allocator)) (cursor i64) (lines (slice (slice u8)))]
-  (-> (slice u8))
+(defn records-body [(a (dyn Allocator)) (cursor i64) (lines (slice String))]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut first) true]
     (push-str! (mut out) "{\"cursor\":")
@@ -562,12 +562,12 @@
 ;;; the stream ends once the run is finished and nothing is working on it.
 (defstruct RunEvents
   [(site (ptr Site))
-   (id (slice u8))
-   (path (slice u8))
+   (id String)
+   (path String)
    (follow bool)])
 
 (impl hsse/SseSource RunEvents
-  (sse-next [(self (ptr RunEvents)) (a (dyn Allocator)) (cursor (slice u8))]
+  (sse-next [(self (ptr RunEvents)) (a (dyn Allocator)) (cursor String)]
     (-> hsse/SseBatch)
     (let [from (match (parse-int cursor) (Some [n] n) (None [] 0))]
       (match (jsonl/journal-read a (.path self) from 200 4194304)
@@ -624,7 +624,7 @@
 
 (defn append-or-fail [(site (ptr Site))
                       (a (dyn Allocator))
-                      (id (slice u8))
+                      (id String)
                       (record JVal)
                       (value JVal)] (-> app/Response)
   (if (append! site id record)
@@ -754,7 +754,7 @@
                            "not_cancellable"
                            (join a ["the run is already " status])))))
 
-(defn station-known? [(entry (ptr RunEntry)) (name (slice u8))] (-> bool)
+(defn station-known? [(entry (ptr RunEntry)) (name String)] (-> bool)
   (>= (station-index (field entry state) name) 0))
 
 (defn get-agent-body [(self (ptr Api))
@@ -803,7 +803,7 @@
                      (Ok [found]
                          (match found
                            (Some [text]
-                                 (match (parse-int (trim text))
+                                 (match (parse-int (trim (cast String text)))
                                    (Some [n] (JInt n))
                                    (None [] (JInt 0))))
                            (None [] (JInt 0))))
@@ -818,7 +818,7 @@
                      (Ok [found]
                          (match found
                            (Some [text]
-                                 (match (jv-parse a text)
+                                 (match (jv-parse a (cast String text))
                                    ;; A harness that keeps more than the
                                    ;; conversation (an OpenCode session id)
                                    ;; writes an object holding `messages`.
@@ -876,9 +876,9 @@
 (defn send-to-agent! [(site (ptr Site))
                       (a (dyn Allocator))
                       (entry (ptr RunEntry))
-                      (name (slice u8))
-                      (from (slice u8))
-                      (text (slice u8))] (-> Appended)
+                      (name String)
+                      (from String)
+                      (text String)] (-> Appended)
   ;; The person's word is what a blocked goal waits for.
   (goals/unblock! a (run-dir a (.home site) (.id entry)) name)
   (let [appended
@@ -914,7 +914,7 @@
         (match (if (match (jv-get body "dismiss") (JBool [b] b) (_ false))
                    (questions/dismiss! a root name id)
                    (questions/answer! a root name id (jv-get body "answers")))
-          (Err [why] (problem-reply a 409 "question_closed" why))
+          (Err [why] (problem-reply a 409 "question_closed" (cast String why)))
           (Ok [doc]
               (let [out (jv-object a)
                     deliver
@@ -971,7 +971,7 @@
                                         "you"
                                         (jv-string-or (jv-get body "reviewers") ""))
                        (goals/resume! a root name))
-              (Err [why] (problem-reply a 409 "goal_refused" why))
+              (Err [why] (problem-reply a 409 "goal_refused" (cast String why)))
               (Ok [doc]
                   (match (send-to-agent! site a entry name "operator" (goals/start-message a doc))
                     (AppendFailed [message]
@@ -985,7 +985,7 @@
             (match (if (= action "pause")
                        (goals/pause! a root name "" "You paused it.")
                        (goals/clear! a root name))
-              (Err [why] (problem-reply a 409 "goal_refused" why))
+              (Err [why] (problem-reply a 409 "goal_refused" (cast String why)))
               (Ok [doc]
                   (let [out (jv-object a)]
                     (jv-put! out "goal" (if (= action "pause") doc (JNull)))
@@ -1024,7 +1024,7 @@
                       [(guide-text)
                        "\nGET  /v1/runs/{run}/agents/{station}/sidebar  saved context sections and item lists (version, revision, updated, sections)\nPOST /v1/runs/{run}/agents/{station}/actions  {kind: 1..7, args, output_run?} project command buttons and supervised runs; kinds: list, set, remove, start, status, logs, stop\nGET  /v1/runs/{run}/agents/{station}/question  the agent's open question for the person ({question: null} when none)\nPOST /v1/runs/{run}/agents/{station}/question  {id, answers: [{selected: [labels], other}]} or {id, dismiss: true}\nGET  /v1/runs/{run}/agents/{station}/goal  the agent's goal ({goal: null} when none); statuses: active, reviewing, blocked, paused, complete\nPOST /v1/runs/{run}/agents/{station}/goal  {action: set, objective, reviewers?} | {action: resume | pause | clear}; set and resume need a finished run\n"])))
 
-(defn guide-text [] (-> (slice u8))
+(defn guide-text [] (-> String)
   "FACTORY SITE API\n\nThis is a factory site: it runs software factories (Markdown recipes of agent stations) in isolated git worktrees and records everything they do in a journal per run.\n\nAuthenticate every /v1 request with `Authorization: Bearer <token>`; the token is in ~/.factory/token on this machine. Bodies are JSON. Errors are {\"error\": {\"code\", \"message\"}}. Run ids accept a unique prefix.\n\nGET  /v1/site                              this site: name, capacity, isolation, default model\nGET  /v1/overview                          every run's folded state, newest first\nGET  /v1/factories                         the factory library\nGET  /v1/factories/{name}                  one factory, with its Markdown\nGET  /v1/reviewers                         reviewers a run can name, and what each runs on\nPOST /v1/factories/check  {text}           validate a factory's Markdown\nGET  /v1/runs                              runs, newest first\nPOST /v1/runs  {factory | factory_text, brief, project, base, model, harness, reviewers}\n                                           start a run; project is a repository path on this site;\n                                           reviewers: comma-separated names, or \"none\"\nGET  /v1/runs/{run}                        stations, agents (what each is doing now), findings, pending messages\nGET  /v1/runs/{run}/events?after=&limit=   journal page; ?tail=N for the last N records\nGET  /v1/runs/{run}/events/stream          Server-Sent Events; id is the cursor; Last-Event-ID resumes; ?follow=1 never ends\nPOST /v1/runs/{run}/pause | resume | cancel\nGET  /v1/runs/{run}/agents/{station}       one agent's state and full transcript\nPOST /v1/runs/{run}/agents/{station}/messages  {text}\n                                           talk to an agent: running agents read it at their next turn, blocked\n                                           ones resume with it as the answer, finished ones reply in their workspace\nGET  /v1/runs/{run}/diff                   the run branch's changes\n\nRun status: queued, running, paused, blocked (waiting for a person), succeeded, failed, cancelled, lost.\nJournal records: {t, kind, agent?, ...}; kinds include run.*, station.*, gate.*, agent.turn, agent.streaming, agent.text, agent.thought, agent.usage, tool.started, tool.finished, message.sent, message.received, control, finding, oversight.\n")
 
 (defn dispatch-op [(self (ptr Api))
@@ -1075,8 +1075,8 @@
               (router (ptr app/Router))
               (site (ptr Site))
               (hub (ptr hub/Hub))
-              (method (slice u8))
-              (pattern (slice u8))
+              (method String)
+              (pattern String)
               (op Op)] (-> i64)
   (if (app/route-add! router
                       method
@@ -1090,7 +1090,7 @@
       0
       (fail-route pattern)))
 
-(defn fail-route [(pattern (slice u8))] (-> i64)
+(defn fail-route [(pattern String)] (-> i64)
   (do (println "factory: could not register route {s}" pattern) 0))
 
 (defn build-router [(a (dyn Allocator)) (site (ptr Site)) (hub (ptr hub/Hub))]
@@ -1178,7 +1178,7 @@
                   (workspace-path a (.home (.site self)) (.id entry))
                   (.isolation (.config (.site self))) (json-body a ctx))
           (Ok [v] (json-reply a 200 v))
-          (Err [why] (problem-reply a 409 "action_failed" why)))))
+          (Err [why] (problem-reply a 409 "action_failed" (cast String why))))))
     (GetSidebar []
                 (if (station-known? entry (app/param ctx "agent"))
                     (json-reply a

@@ -21,18 +21,18 @@
 ;; ---------------------------------------------------------------------------
 ;; The Coil repository
 
-(defn git [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))]
+(defn git [(a (dyn Allocator)) (dir String) (args (slice String))]
   (-> (Result (slice u8) (slice u8)))
   (let [result (capture a "git" args dir 600000)]
     (if (.ok result)
-        (Ok (trim (.output result)))
-        (Err (join a
+        (Ok (cast (slice u8) (trim (.output result))))
+        (Err (cast (slice u8) (join a
                    ["git "
                     (get args 0)
                     " in "
                     dir
                     " failed: "
-                    (trim (.error result))])))))
+                    (trim (.error result))]))))))
 
 ;;; Where main is now.
 (deftrait Remote [Self]
@@ -42,7 +42,7 @@
 ;;; The controller's clone: the project every bug run works in (each in its own
 ;;; worktree), and where base compilers are built.
 (defstruct Checkout
-  [(dir (slice u8)) (repository (slice u8)) (branch (slice u8))])
+  [(dir String) (repository String) (branch String)])
 
 (defn ensure-clone [(a (dyn Allocator)) (checkout (ptr Checkout))]
   (-> (Result i64 (slice u8)))
@@ -70,37 +70,37 @@
 ;; ---------------------------------------------------------------------------
 ;; Base compilers
 
-(defsum BuildPoll (Building) (Built) (BuildFailed [(why (slice u8))]))
+(defsum BuildPoll (Building) (Built) (BuildFailed [(why String)]))
 
 ;;; A compiler built from one commit of main with the committed seeds.
 (deftrait Builder [Self]
-  (build-start [(self (ptr Self)) (a (dyn Allocator)) (commit (slice u8))]
+  (build-start [(self (ptr Self)) (a (dyn Allocator)) (commit String)]
     (-> (Result i64 (slice u8))))
-  (build-poll [(self (ptr Self)) (a (dyn Allocator)) (commit (slice u8))]
+  (build-poll [(self (ptr Self)) (a (dyn Allocator)) (commit String)]
     (-> BuildPoll))
-  (build-compiler [(self (ptr Self)) (a (dyn Allocator)) (commit (slice u8))]
-    (-> (slice u8))))
+  (build-compiler [(self (ptr Self)) (a (dyn Allocator)) (commit String)]
+    (-> String)))
 
 ;;; Builds in its own systemd unit, so the build outlives the heartbeat that
 ;;; starts it: `coil-bugs build-base --config FILE --commit SHA`.
 (defstruct SystemdBuilder
-  [(program (slice u8))
-   (config-path (slice u8))
-   (state-dir (slice u8))
-   (memory (slice u8))])
+  [(program String)
+   (config-path String)
+   (state-dir String)
+   (memory String)])
 
-(defn unit-name [(a (dyn Allocator)) (commit (slice u8))] (-> (slice u8))
+(defn unit-name [(a (dyn Allocator)) (commit String)] (-> String)
   (join a
         ["coil-bugs-base-"
-         (subslice commit 0 (if (> (len commit) 12) 12 (len commit)))]))
+         (String::sub commit 0 (if (> (len commit) 12) 12 (len commit)))]))
 
-(defn build-dir [(a (dyn Allocator)) (state-dir (slice u8)) (commit (slice u8))]
-  (-> (slice u8))
+(defn build-dir [(a (dyn Allocator)) (state-dir String) (commit String)]
+  (-> String)
   (path-join a (path-join a state-dir "base-builds") commit))
 
 (defn compiler-path [(a (dyn Allocator))
-                     (state-dir (slice u8))
-                     (commit (slice u8))] (-> (slice u8))
+                     (state-dir String)
+                     (commit String)] (-> String)
   (path-join a
              (path-join a (path-join a state-dir "compilers") commit)
              "bin/coil"))
@@ -108,7 +108,7 @@
 (impl Builder SystemdBuilder
   (build-start [(self (ptr SystemdBuilder))
                 (a (dyn Allocator))
-                (commit (slice u8))] (-> (Result i64 (slice u8)))
+                (commit String)] (-> (Result i64 (slice u8)))
     (let [dir (build-dir a (.state-dir self) commit)
           result-file (path-join a dir "result.json")]
       (match (ensure-dir a dir 493)
@@ -138,26 +138,26 @@
                                60000)]
                 (if (.ok ran)
                     (Ok 0)
-                    (Err (join a ["systemd-run failed: " (trim (.error ran))])))))))))
+                    (Err (cast (slice u8) (join a ["systemd-run failed: " (trim (.error ran))]))))))))))
   (build-poll [(self (ptr SystemdBuilder))
                (a (dyn Allocator))
-               (commit (slice u8))] (-> BuildPoll)
+               (commit String)] (-> BuildPoll)
     (match (read-text a
                       (path-join a
                                  (build-dir a (.state-dir self) commit)
                                  "result.json"))
-      (Err [why] (BuildFailed why))
+      (Err [why] (BuildFailed (cast String why)))
       (Ok [maybe]
           (match maybe
             (Some [text]
-                  (if (contains? text "\"ok\": true")
+                  (if (contains? (cast String text) "\"ok\": true")
                       (if (file-exists? a
                                         (compiler-path a
                                                        (.state-dir self)
                                                        commit))
                           (Built)
                           (BuildFailed "the build reported success but left no compiler"))
-                      (BuildFailed (trim text))))
+                      (BuildFailed (trim (cast String text)))))
             (None []
                   (if (.ok (capture a
                                     "systemctl"
@@ -171,7 +171,7 @@
                       (BuildFailed "the build unit stopped without a result")))))))
   (build-compiler [(self (ptr SystemdBuilder))
                    (a (dyn Allocator))
-                   (commit (slice u8))] (-> (slice u8))
+                   (commit String)] (-> String)
     (compiler-path a (.state-dir self) commit)))
 
 ;; ---------------------------------------------------------------------------
@@ -182,43 +182,43 @@
   ;;; One commit on `base` with `head`'s tree, less the factory's evidence.
   (publish-squash [(self (ptr Self))
                    (a (dyn Allocator))
-                   (head (slice u8))
-                   (base (slice u8))
-                   (message (slice u8))] (-> (Result (slice u8) (slice u8))))
+                   (head String)
+                   (base String)
+                   (message String)] (-> (Result (slice u8) (slice u8))))
   ;;; Push `commit` as `branch` and open (or find) its pull request; its URL.
   (publish-open [(self (ptr Self))
                  (a (dyn Allocator))
-                 (branch (slice u8))
-                 (commit (slice u8))
-                 (title (slice u8))
-                 (body (slice u8))] (-> (Result (slice u8) (slice u8)))))
+                 (branch String)
+                 (commit String)
+                 (title String)
+                 (body String)] (-> (Result (slice u8) (slice u8)))))
 
 (defstruct GitHub
-  [(checkout (slice u8))
-   (gh (slice u8))
-   (repo (slice u8))
-   (branch (slice u8))
-   (scratch (slice u8))])
+  [(checkout String)
+   (gh String)
+   (repo String)
+   (branch String)
+   (scratch String)])
 
-(defn gh [(a (dyn Allocator)) (github (ptr GitHub)) (args (slice (slice u8)))]
+(defn gh [(a (dyn Allocator)) (github (ptr GitHub)) (args (slice String))]
   (-> (Result (slice u8) (slice u8)))
   (let [result (capture a (.gh github) args (.checkout github) 120000)]
     (if (.ok result)
-        (Ok (trim (.output result)))
-        (Err (join a
+        (Ok (cast (slice u8) (trim (.output result))))
+        (Err (cast (slice u8) (join a
                    ["gh "
                     (get args 0)
                     " "
                     (get args 1)
                     " failed: "
-                    (trim (.error result))])))))
+                    (trim (.error result))]))))))
 
 (impl Publisher GitHub
   (publish-squash [(self (ptr GitHub))
                    (a (dyn Allocator))
-                   (head (slice u8))
-                   (base (slice u8))
-                   (message (slice u8))] (-> (Result (slice u8) (slice u8)))
+                   (head String)
+                   (base String)
+                   (message String)] (-> (Result (slice u8) (slice u8)))
     (let [index
             (join a
                   ["GIT_INDEX_FILE=" (path-join a (.scratch self) "pr-index")])
@@ -251,13 +251,13 @@
                         tree
                           (capture a "env" [index "git" "write-tree"] dir 60000)]
                     (cond (not (.ok read))
-                            (Err (join a
-                                       ["git read-tree failed: " (.error read)]))
+                            (Err (cast (slice u8) (join a
+                                       ["git read-tree failed: " (.error read)])))
                           (not (.ok drop))
-                            (Err (join a ["git rm failed: " (.error drop)]))
+                            (Err (cast (slice u8) (join a ["git rm failed: " (.error drop)])))
                           (not (.ok tree))
-                            (Err (join a
-                                       ["git write-tree failed: " (.error tree)]))
+                            (Err (cast (slice u8) (join a
+                                       ["git write-tree failed: " (.error tree)])))
                           :else
                             (git a
                                  dir
@@ -269,10 +269,10 @@
                                   message])))))))))
   (publish-open [(self (ptr GitHub))
                  (a (dyn Allocator))
-                 (branch (slice u8))
-                 (commit (slice u8))
-                 (title (slice u8))
-                 (body (slice u8))] (-> (Result (slice u8) (slice u8)))
+                 (branch String)
+                 (commit String)
+                 (title String)
+                 (body String)] (-> (Result (slice u8) (slice u8)))
     (match (git a
                 (.checkout self)
                 ["push"
@@ -297,12 +297,12 @@
             (Err [why] (Err why))
             (Ok [listed]
                 (let [existing
-                        (match (jv-parse a listed)
+                        (match (jv-parse a (cast String listed))
                           (Some [v]
                                 (jv-string-or (jv-get (jv-nth v 0) "url") ""))
                           (None [] ""))]
                   (if (> (len existing) 0)
-                      (Ok (copy-bytes a existing))
+                      (Ok (cast (slice u8) (copy-bytes a existing)))
                       (let [body-file (path-join a (.scratch self) "pr-body.md")]
                         (match (write-text a body-file body 384)
                           (Err [why] (Err why))
@@ -323,8 +323,8 @@
                                           body-file])
                                 (Err [why] (Err why))
                                 (Ok [out]
-                                    (let [lines (split a out "\n")]
-                                      (Ok (trim (get lines (- (len lines) 1))))))))))))))))))
+                                    (let [lines (split a (cast String out) "\n")]
+                                      (Ok (cast (slice u8) (trim (get lines (- (len lines) 1)))))))))))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Jimmy's approvals page
@@ -333,29 +333,29 @@
 (defsum ScopeAnswer
   (ScopeWaiting)
   ;;; Jimmy agreed the bug is out of scope; his comment, if any.
-  (ScopeConfirmed [(comment (slice u8))])
+  (ScopeConfirmed [(comment String)])
   ;;; Jimmy ruled it in scope after all; his reason.
-  (ScopeOverruled [(comment (slice u8))])
+  (ScopeOverruled [(comment String)])
   ;;; The request was withdrawn; ask again.
   (ScopeWithdrawn)
   ;;; The service could not be asked this time.
-  (ScopeUnreachable [(message (slice u8))]))
+  (ScopeUnreachable [(message String)]))
 
-(defstruct Ticket [(id (slice u8)) (page (slice u8))])
+(defstruct Ticket [(id String) (page String)])
 
 ;;; Asks Jimmy to confirm that a bug is out of scope. The factory's approvals
 ;;; client (factory.approval) does the asking; tests stand in for it.
 (deftrait Approver [Self]
-  (approver-submit [(self (ptr Self)) (a (dyn Allocator)) (body (slice u8))]
+  (approver-submit [(self (ptr Self)) (a (dyn Allocator)) (body String)]
     (-> (Result Ticket (slice u8))))
-  (approver-fetch [(self (ptr Self)) (a (dyn Allocator)) (id (slice u8))]
+  (approver-fetch [(self (ptr Self)) (a (dyn Allocator)) (id String)]
     (-> ScopeAnswer)))
 
 (defstruct Approvals [(site approval-config/SiteConfig)])
 
 (defn approvals-for [(a (dyn Allocator))
-                     (url (slice u8))
-                     (token-file (slice u8))] (-> Approvals)
+                     (url String)
+                     (token-file String)] (-> Approvals)
   (let [(mut site) (zeroed approval-config/SiteConfig)]
     (set! (.approvals-url site) url)
     (set! (.approvals-token-file site) token-file)
@@ -364,11 +364,11 @@
 (impl Approver Approvals
   (approver-submit [(self (ptr Approvals))
                     (a (dyn Allocator))
-                    (body (slice u8))] (-> (Result Ticket (slice u8)))
+                    (body String)] (-> (Result Ticket (slice u8)))
     (match (approval/approval-submit! a (field self site) body)
       (Ok [submitted] (Ok (Ticket :id (.id submitted) :page (.page submitted))))
       (Err [why] (Err why))))
-  (approver-fetch [(self (ptr Approvals)) (a (dyn Allocator)) (id (slice u8))]
+  (approver-fetch [(self (ptr Approvals)) (a (dyn Allocator)) (id String)]
     (-> ScopeAnswer)
     (match (approval/approval-fetch a (field self site) id)
       (approval/Waiting [] (ScopeWaiting))

@@ -13,23 +13,23 @@
 ;;; How the CLI draws runs, stations, agents, and journal records: one visual
 ;;; vocabulary shared by `ps`, `show`, `watch`, and `ask`.
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
 
-(defn str-field [(value JVal) (key (slice u8))] (-> (slice u8))
+(defn str-field [(value JVal) (key String)] (-> String)
   (jv-string-or (jv-get value key) ""))
 
-(defn int-field [(value JVal) (key (slice u8))] (-> i64)
+(defn int-field [(value JVal) (key String)] (-> i64)
   (jv-int (jv-get value key)))
 
-(defn bool-field [(value JVal) (key (slice u8))] (-> bool)
+(defn bool-field [(value JVal) (key String)] (-> bool)
   (match (jv-get value key) (JBool [b] b) (_ false)))
 
 (defn amber [] (-> style/Color)
@@ -53,16 +53,16 @@
 (defn paint-fg [(a (dyn Allocator))
                 (term style/Term)
                 (color style/Color)
-                (text (slice u8))] (-> (slice u8))
+                (text String)] (-> String)
   (style/paint a term (style/fg color) text))
 
 (defn paint-bold [(a (dyn Allocator))
                   (term style/Term)
                   (color style/Color)
-                  (text (slice u8))] (-> (slice u8))
+                  (text String)] (-> String)
   (style/paint a term (style/bold (style/fg color)) text))
 
-(defn status-color [(status (slice u8))] (-> style/Color)
+(defn status-color [(status String)] (-> style/Color)
   (cond (= status "running") (soft-blue)
         (= status "paused") (amber)
         (= status "blocked") (amber)
@@ -74,7 +74,7 @@
         (= status "gate") (violet)
         :else (slate)))
 
-(defn status-glyph-text [(term style/Term) (status (slice u8))] (-> (slice u8))
+(defn status-glyph-text [(term style/Term) (status String)] (-> String)
   (cond (= status "running") (pick term "●" "*")
         (= status "paused") (pick term "‖" "=")
         (= status "blocked") (pick term "◆" "!")
@@ -88,13 +88,13 @@
         (= status "queued") (pick term "○" "o")
         :else (pick term "○" "o")))
 
-(defn status-glyph [(a (dyn Allocator)) (term style/Term) (status (slice u8))]
-  (-> (slice u8))
+(defn status-glyph [(a (dyn Allocator)) (term style/Term) (status String)]
+  (-> String)
   (paint-fg a term (status-color status) (status-glyph-text term status)))
 
 ;;; "blocked" and "approval" read as a call to action.
-(defn status-word [(a (dyn Allocator)) (term style/Term) (status (slice u8))]
-  (-> (slice u8))
+(defn status-word [(a (dyn Allocator)) (term style/Term) (status String)]
+  (-> String)
   (cond (= status "blocked") (paint-bold a term (amber) "needs you")
         (= status "approval") (paint-bold a term (amber) "needs your approval")
         :else (paint-fg a term (status-color status) status)))
@@ -102,16 +102,16 @@
 (defn now-wall-ms [] (-> i64)
   (match (time/wall-now-ms) (Ok [ms] ms) (Err [e] 0)))
 
-(defn age [(a (dyn Allocator)) (then i64)] (-> (slice u8))
+(defn age [(a (dyn Allocator)) (then i64)] (-> String)
   (if (<= then 0) "—" (style/relative-time a (- (now-wall-ms) then))))
 
-(defn tokens [(a (dyn Allocator)) (run JVal)] (-> (slice u8))
+(defn tokens [(a (dyn Allocator)) (run JVal)] (-> String)
   (style/human-count a
                      (+ (int-field run "input_tokens")
                         (int-field run "output_tokens"))))
 
 ;;; "build 2/3", or "—" before any station started.
-(defn station-progress [(a (dyn Allocator)) (run JVal)] (-> (slice u8))
+(defn station-progress [(a (dyn Allocator)) (run JVal)] (-> String)
   (let [current (str-field run "current")
         stations (jv-get run "stations")
         n (jv-count stations)
@@ -129,7 +129,7 @@
         (join a [current " " (int-text a (load index)) "/" (int-text a n)]))))
 
 ;;; What the run's current agent is doing, or why the run stopped.
-(defn run-now [(a (dyn Allocator)) (run JVal)] (-> (slice u8))
+(defn run-now [(a (dyn Allocator)) (run JVal)] (-> String)
   (let [status (str-field run "status")
         current (str-field run "current")
         agents (jv-get run "agents")
@@ -148,13 +148,13 @@
           (> (len (load activity)) 0) (load activity)
           :else "")))
 
-(defn truncate [(a (dyn Allocator)) (text (slice u8)) (width i64)]
-  (-> (slice u8))
+(defn truncate [(a (dyn Allocator)) (text String) (width i64)]
+  (-> String)
   (if (<= (style/display-width text) width)
       text
       (preview a text (if (> width 1) (- width 1) 1))))
 
-(defn clock [(a (dyn Allocator)) (t i64)] (-> (slice u8))
+(defn clock [(a (dyn Allocator)) (t i64)] (-> String)
   (let [local (local-hms t)]
     (join a
           [(two a (/ local 3600))
@@ -163,7 +163,7 @@
            ":"
            (two a (% local 60))])))
 
-(defn two [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn two [(a (dyn Allocator)) (n i64)] (-> String)
   (if (< n 10) (join a ["0" (int-text a n)]) (int-text a n)))
 
 (extern localtime_r :cc (cc/C) [(ptr i64) (ptr u8)] (-> (ptr u8)))
@@ -183,7 +183,7 @@
 (defn event-line [(a (dyn Allocator))
                   (term style/Term)
                   (record JVal)
-                  (verbose bool)] (-> (slice u8))
+                  (verbose bool)] (-> String)
   (let [kind (str-field record "kind")
         agent (str-field record "agent")
         who
@@ -657,6 +657,6 @@
                 ""))))
 
 ;;; `fancy` on a Unicode terminal, `plain` otherwise.
-(defn pick [(term style/Term) (fancy (slice u8)) (plain (slice u8))]
-  (-> (slice u8))
+(defn pick [(term style/Term) (fancy String) (plain String)]
+  (-> String)
   (if (.unicode term) fancy plain))

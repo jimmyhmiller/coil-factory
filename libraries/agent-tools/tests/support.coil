@@ -11,8 +11,8 @@
 
 ;;; A fresh, unique directory for one test: `<base>/agent-tools-test-<pid>-<label>`.
 ;;; Each deftest runs in its own process, so the pid keeps concurrent runs apart.
-(defn fresh-dir [(a (dyn Allocator)) (base (slice u8)) (label (slice u8))]
-  (-> (slice u8))
+(defn fresh-dir [(a (dyn Allocator)) (base String) (label String)]
+  (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) base)
     (push-str! (mut b) "/agent-tools-test-")
@@ -27,7 +27,7 @@
 
 ;;; $HOME/.cache, created if needed. Sandbox tests need a directory outside
 ;;; the temporary directories the sandbox always allows.
-(defn cache-dir [(a (dyn Allocator))] (-> (slice u8))
+(defn cache-dir [(a (dyn Allocator))] (-> String)
   (try (let [maybe (try-or! (os/get-env a "HOME") (do (assert false) ""))]
          (match maybe
            (Some [owned]
@@ -37,10 +37,10 @@
            (None [] (do (assert false) ""))))))
 
 ;;; A fresh directory under /private/tmp.
-(defn temp-dir [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn temp-dir [(a (dyn Allocator)) (label String)] (-> String)
   (fresh-dir a "/private/tmp" label))
 
-(defn run-argv [(a (dyn Allocator)) (argv (slice (slice u8)))] (-> i64)
+(defn run-argv [(a (dyn Allocator)) (argv (slice String))] (-> i64)
   (let [child (primitive/alloc-stack subprocess/Child)]
     (match (subprocess/Child::spawn a
                                     child
@@ -57,35 +57,35 @@
                    (subprocess/Signaled [signal] (+ 128 signal)))))))))
 
 ;;; `rm -rf path`.
-(defn remove-tree [(a (dyn Allocator)) (path (slice u8))] (-> i64)
+(defn remove-tree [(a (dyn Allocator)) (path String)] (-> i64)
   (run-argv a ["/bin/rm" "-rf" path]))
 
 ;;; `ln -s target link`.
-(defn symlink! [(a (dyn Allocator)) (target (slice u8)) (link (slice u8))]
+(defn symlink! [(a (dyn Allocator)) (target String) (link String)]
   (-> i64)
   (run-argv a ["/bin/ln" "-s" target link]))
 
-(defn path-join [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))]
-  (-> (slice u8))
+(defn path-join [(a (dyn Allocator)) (dir String) (name String)]
+  (-> String)
   (let [(mut b) (StrBuf::new a)]
     (push-str! (mut b) dir)
     (push-str! (mut b) "/")
     (push-str! (mut b) name)
     (finish! (mut b))))
 
-(defn write-text! [(a (dyn Allocator)) (path (slice u8)) (text (slice u8))]
+(defn write-text! [(a (dyn Allocator)) (path String) (text String)]
   (-> i64)
   (try (let [n (try-or! (fs/write-file a path text) (do (assert false) -1))] n)))
 
-(defn read-text [(a (dyn Allocator)) (path (slice u8))] (-> (slice u8))
-  (try (let [bytes (try-or! (fs/read-file a path) "<unreadable>")] bytes)))
+(defn read-text [(a (dyn Allocator)) (path String)] (-> String)
+  (try (let [bytes (try-or! (fs/read-file a path) "<unreadable>")] (cast String bytes))))
 
-(defn exists? [(a (dyn Allocator)) (path (slice u8))] (-> bool)
+(defn exists? [(a (dyn Allocator)) (path String)] (-> bool)
   (match (sys/real-path a path)
     (sys/PathOk [_] true)
     (sys/PathErrno [_] false)))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle)
     (Some [_] true)
     (None [] false)))

@@ -9,36 +9,36 @@
 ;;; agent is, how its station ends, who may talk to it, and what counts as
 ;;; honest work.
 
-(defstruct Handoff [(station (slice u8)) (summary (slice u8))])
+(defstruct Handoff [(station String) (summary String)])
 
 (defstruct StationBrief
-  [(factory (slice u8))
-   (station (slice u8))
+  [(factory String)
+   (station String)
    (station-number i64)
    (station-count i64)
-   (workspace (slice u8))
-   (branch (slice u8))
-   (base (slice u8))
-   (gate (slice u8))
+   (workspace String)
+   (branch String)
+   (base String)
+   (gate String)
    (attempts i64)
    ;;; The reviewers whose approval the station needs, comma-separated; "" for none.
-   (reviewers (slice u8))
+   (reviewers String)
    ;;; Whether Jimmy approves this station's work and answers its questions.
    (approval bool)
-   (tools (slice u8))
+   (tools String)
    ;;; How paths and commands relate to the workspace, for this harness.
-   (workspace-note (slice u8))
+   (workspace-note String)
    ;;; The name the agent sees for the tool that ends the station.
-   (finish-tool (slice u8))
-   (context (slice u8))
-   (instructions (slice u8))
-   (brief (slice u8))
+   (finish-tool String)
+   (context String)
+   (instructions String)
+   (brief String)
    (handoffs (slice Handoff))])
 
-(defn push-all! [(out (mut StrBuf)) (parts (slice (slice u8)))] (-> i64)
+(defn push-all! [(out (mut StrBuf)) (parts (slice String))] (-> i64)
   (do (for part (iter parts) (push-str! (mut out) part)) 0))
 
-(defn station-system-prompt [(a (dyn Allocator)) (b StationBrief)] (-> (slice u8))
+(defn station-system-prompt [(a (dyn Allocator)) (b StationBrief)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-all! (mut out) ["You are the `" (.station b) "` station of the \"" (.factory b)
                           "\" software factory (station "])
@@ -107,17 +107,17 @@
       0)
     (finish! (mut out))))
 
-(defn station-kickoff [(a (dyn Allocator)) (station (slice u8))] (-> (slice u8))
+(defn station-kickoff [(a (dyn Allocator)) (station String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-all! (mut out) ["Begin the `" station "` station. Start by looking at the workspace."])
     (finish! (mut out))))
 
 (defn gate-failure-message [(a (dyn Allocator))
-                            (finish-tool (slice u8))
-                            (gate (slice u8))
+                            (finish-tool String)
+                            (gate String)
                             (exit i64)
-                            (output (slice u8))
-                            (attempts-left i64)] (-> (slice u8))
+                            (output String)
+                            (attempts-left i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-all! (mut out) ["[factory] The gate `" gate "` failed (exit "])
     (push-i64! (mut out) exit)
@@ -131,9 +131,9 @@
 ;;; What the agent is told when its station's reviewers send the work back.
 ;;; `reasons` is one block per rejecting reviewer.
 (defn review-rejection-message [(a (dyn Allocator))
-                                (finish-tool (slice u8))
-                                (reasons (slice u8))
-                                (attempts-left i64)] (-> (slice u8))
+                                (finish-tool String)
+                                (reasons String)
+                                (attempts-left i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-all! (mut out) ["[review] Your work was not accepted. The station's reviewers sent it back:\n\n" reasons
                           "\nRedo the work so it meets every one of these, verify it, and call `" finish-tool "` again. "])
@@ -141,12 +141,12 @@
     (push-str! (mut out) (if (= attempts-left 1) " attempt remains." " attempts remain."))
     (finish! (mut out))))
 
-(defn no-tool-nudge [(a (dyn Allocator)) (finish-tool (slice u8))] (-> (slice u8))
+(defn no-tool-nudge [(a (dyn Allocator)) (finish-tool String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-all! (mut out) ["[factory] You replied without calling a tool. If the station is complete, call `" finish-tool
                           "` with outcome `done`. If you need a person, call `" finish-tool
                           "` with outcome `blocked` and ask your question there. Otherwise, keep working with your tools."])
     (finish! (mut out))))
 
-(defn conversation-note [] (-> (slice u8))
+(defn conversation-note [] (-> String)
   "[factory] This run has finished; a person is now talking with you directly in your workspace. Answer them. If they ask for changes, make and verify them; the factory commits whatever you change when you are done. Reply without a tool call when you are done.")

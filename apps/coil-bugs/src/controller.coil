@@ -55,7 +55,7 @@
    (approver (dyn Approver))
    (now i64)])
 
-(defn ctl-state-path [(ctl (ptr Ctl))] (-> (slice u8))
+(defn ctl-state-path [(ctl (ptr Ctl))] (-> String)
   (path-join (.a ctl) (.state-dir (field ctl config)) "state.json"))
 
 (defn save [(ctl (ptr Ctl))] (-> (Result i64 (slice u8)))
@@ -66,8 +66,8 @@
 
 (defn event! [(ctl (ptr Ctl))
               (events (ptr (ArrayList Event)))
-              (subject (slice u8))
-              (message (slice u8))] (-> (Result i64 (slice u8)))
+              (subject String)
+              (message String)] (-> (Result i64 (slice u8)))
   (do
     (push! events
            (Event :time (utc-stamp (.a ctl) (.now ctl)) :message message))
@@ -81,7 +81,7 @@
 (defn bug-at [(ctl (ptr Ctl)) (i i64)] (-> (ptr Bug))
   (elem (bugs-of ctl) i))
 
-(defn find-bug [(ctl (ptr Ctl)) (id (slice u8))] (-> i64)
+(defn find-bug [(ctl (ptr Ctl)) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for bug (iter (load (bugs-of ctl)))
@@ -89,15 +89,15 @@
       (set! i (+ (load i) 1)))
     (load found)))
 
-(defn bug-event! [(ctl (ptr Ctl)) (bug (ptr Bug)) (message (slice u8))]
+(defn bug-event! [(ctl (ptr Ctl)) (bug (ptr Bug)) (message String)]
   (-> (Result i64 (slice u8)))
   (event! ctl (field bug events) (.id bug) message))
 
-(defn triage-event! [(ctl (ptr Ctl)) (message (slice u8))]
+(defn triage-event! [(ctl (ptr Ctl)) (message String)]
   (-> (Result i64 (slice u8)))
   (event! ctl (field (field (field ctl state) triage) events) "triage" message))
 
-(defn status-name [(status BugStatus)] (-> (slice u8))
+(defn status-name [(status BugStatus)] (-> String)
   (match status
     (Queued [] "queued")
     (Preparing [] "preparing")
@@ -108,7 +108,7 @@
     (Skipped [] "skipped")
     (ScopeReview [] "awaiting Jimmy's scope decision")))
 
-(defn outcome-name [(outcome Outcome)] (-> (slice u8))
+(defn outcome-name [(outcome Outcome)] (-> String)
   (match outcome
     (Pending [] "pending")
     (PullRequest [] "pull request")
@@ -133,11 +133,11 @@
   (> (len (.reason (field (field ctl state) halted))) 0))
 
 (defn new-bug [(a (dyn Allocator))
-               (id (slice u8))
-               (title (slice u8))
-               (cells (ArrayList (slice u8)))
-               (reason (slice u8))
-               (snapshot (slice u8))
+               (id String)
+               (title String)
+               (cells (ArrayList String))
+               (reason String)
+               (snapshot String)
                (status BugStatus)
                (outcome Outcome)] (-> Bug)
   (Bug
@@ -170,7 +170,7 @@
     :scope-comment ""
     :events (ArrayList::new [Event] a)))
 
-(defn halt! [(ctl (ptr Ctl)) (reason (slice u8))] (-> (Result i64 (slice u8)))
+(defn halt! [(ctl (ptr Ctl)) (reason String)] (-> (Result i64 (slice u8)))
   (do
     (set! (.halted (field ctl state))
           (Halt :reason reason :time (utc-stamp (.a ctl) (.now ctl))
@@ -238,29 +238,29 @@
 ;; ---------------------------------------------------------------------------
 ;; Snapshots
 
-(defn snapshot-path [(ctl (ptr Ctl)) (id (slice u8))] (-> (slice u8))
+(defn snapshot-path [(ctl (ptr Ctl)) (id String)] (-> String)
   (path-join (.a ctl)
              (.snapshot-dir (field ctl config))
              (join (.a ctl) [id ".json"])))
 
-(defn note-cell? [(id (slice u8))] (-> bool)
+(defn note-cell? [(id String)] (-> bool)
   (outcome-note? id))
 
 ;;; What triage depends on: the cells people wrote, not the factory's notes.
 
-(defn read-snapshot [(ctl (ptr Ctl)) (id (slice u8))]
+(defn read-snapshot [(ctl (ptr Ctl)) (id String)]
   (-> (Result Snapshot (slice u8)))
   (match (read-json-file [Snapshot] (.a ctl) (snapshot-path ctl id))
     (Err [why] (Err why))
     (Ok [snapshot]
         (if (or (!= (.id snapshot) id)
                 (!= (.notebook snapshot) (.notebook (field ctl config))))
-            (Err (join (.a ctl)
+            (Err (cast (slice u8) (join (.a ctl)
                        ["snapshot "
                         id
                         " is not a "
                         (.notebook (field ctl config))
-                        " snapshot"]))
+                        " snapshot"])))
             (Ok snapshot)))))
 
 (defn ingest-snapshot [(ctl (ptr Ctl))] (-> (Result i64 (slice u8)))
@@ -268,11 +268,11 @@
              names (try! (list-names a (.snapshot-dir (field ctl config))))
              (mut newest) ""]
          (for name (iter names)
-           (when (and (ends-with? name ".json") (not (starts-with name ".")))
-             (set! newest (subslice name 0 (- (len name) 5)))
+           (when (and (ends-with? (cast String name) ".json") (not (starts-with (cast String name) ".")))
+             (set! newest (cast String (subslice name 0 (- (len name) 5))))
              0))
          (if (or (= (len (load newest)) 0)
-                 (= (load newest) (.id (field (field ctl state) snapshot))))
+                 (= (load newest) (cast String (.id (field (field ctl state) snapshot)))))
              (Ok 0)
              (let [snapshot (try! (read-snapshot ctl (load newest)))]
                (set! (.snapshot (field ctl state))
@@ -289,12 +289,12 @@
                  (when (and (note-cell? (.id cell))
                             (!= (.id cell) (join a [NOTE-CELL-PREFIX "status"])))
                    (let [bug-id
-                           (subslice (.id cell)
+                           (String::sub (.id cell)
                                      (len NOTE-CELL-PREFIX)
                                      (len (.id cell)))
                          at (find-bug ctl bug-id)]
                      (if (< at 0)
-                         (let [(mut cells) (ArrayList::new [(slice u8)] a)]
+                         (let [(mut cells) (ArrayList::new [String] a)]
                            (push! (mut cells) bug-id)
                            (push! (bugs-of ctl)
                                   (new-bug a
@@ -314,7 +314,7 @@
                            0)))
                    0))
                (println "coil-bugs: snapshot {s}: {} cells"
-                        (load newest)
+                        (cast String (load newest))
                         (len (.cells snapshot)))
                (save ctl))))))
 
@@ -398,49 +398,49 @@
 ;; ---------------------------------------------------------------------------
 ;; Recipes
 
-(defstruct Value [(key (slice u8)) (value (slice u8))])
+(defstruct Value [(key String) (value String)])
 
 ;;; `text` with every `{{KEY}}` replaced; a key with no value is an error.
 (defn fill [(a (dyn Allocator)) (text (slice u8)) (values (slice Value))]
-  (-> (Result (slice u8) (slice u8)))
+  (-> (Result String (slice u8)))
   (block
     :fill
       (let [(mut out) (StrBuf::new a)
             (mut at) 0]
-        (loop (match (find-from text "{{" (load at))
+        (loop (match (find-from text (cast (slice u8) "{{") (load at))
                 (None []
                       (do
                         (push-str! (mut out)
-                                   (subslice text (load at) (len text)))
+                                   (cast String (subslice text (load at) (len text))))
                         (break)))
                 (Some [open]
-                      (match (find-from text "}}" open)
+                      (match (find-from text (cast (slice u8) "}}") open)
                         (None []
                               (do
                                 (push-str! (mut out)
-                                           (subslice text (load at) (len text)))
+                                           (cast String (subslice text (load at) (len text))))
                                 (break)))
                         (Some [close]
                               (let [key (subslice text (+ open 2) close)
                                     (mut found) false]
                                 (push-str! (mut out)
-                                           (subslice text (load at) open))
+                                           (cast String (subslice text (load at) open)))
                                 (for v (iter values)
                                   (when (and (not (load found))
-                                             (= (.key v) key))
+                                             (= (.key v) (cast String key)))
                                     (push-str! (mut out) (.value v))
                                     (set! found true)
                                     0))
                                 (when (not (load found))
                                   (return-from
                                     :fill
-                                      (Err (join a ["no value for {{" key "}}"]))))
+                                      (Err (cast (slice u8) (join a ["no value for {{" (cast String key) "}}"])))))
                                 (set! at (+ close 2))))))))
         (Ok (finish! (mut out))))))
 
 ;;; A recipe from `recipes`, filled, with the configured model added to its
 ;;; front matter. The reviewers it names are filled into the state directory.
-(defn render [(ctl (ptr Ctl)) (name (slice u8)) (extra (slice Value))]
+(defn render [(ctl (ptr Ctl)) (name String) (extra (slice Value))]
   (-> (Result (slice u8) (slice u8)))
   (try (let [a (.a ctl)
              config (field ctl config)
@@ -457,23 +457,25 @@
          (for v (iter extra) (push! (mut values) v))
          (let [reviewers (path-join a (.recipes config) "reviewers")]
            (for file (iter (try! (list-names a reviewers)))
-             (when (ends-with? file ".md")
+             (when (ends-with? (cast String file) ".md")
                (try! (write-text a
-                                 (path-join a rendered file)
+                                 (path-join a rendered (cast String file))
                                  (try! (fill a
-                                             (try! (read-required a
-                                                                  (path-join a
-                                                                             reviewers
-                                                                             file)))
+                                             (cast (slice u8)
+                                                   (try! (read-required a
+                                                                        (path-join a
+                                                                                   reviewers
+                                                                                   (cast String file)))))
                                              (slice values)))
                                  420))
                0)))
          (let [text
                  (try! (fill a
-                             (try! (read-required a
-                                                  (path-join a
-                                                             (.recipes config)
-                                                             name)))
+                             (cast (slice u8)
+                                   (try! (read-required a
+                                                        (path-join a
+                                                                   (.recipes config)
+                                                                   name))))
                              (slice values)))
                lines (split a text "\n")
                (mut out) (StrBuf::new a)
@@ -494,25 +496,25 @@
              (push-str! (mut out) line)
              (push-str! (mut out) "\n"))
            (cond (load names-model)
-                   (Err (join a
+                   (Err (cast (slice u8) (join a
                               [name
-                               " must not name a model; config.json chooses it"]))
-                 (load inserted) (Ok (finish! (mut out)))
-                 :else (Err (join a [name " has no front matter"])))))))
+                               " must not name a model; config.json chooses it"])))
+                 (load inserted) (Ok (cast (slice u8) (finish! (mut out))))
+                 :else (Err (cast (slice u8) (join a [name " has no front matter"]))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Native runs
 
 (defsum Watched (Going) (Over [(run RunView)]))
 
-(defn terminal? [(status (slice u8))] (-> bool)
+(defn terminal? [(status String)] (-> bool)
   (or (= status "succeeded")
       (= status "failed")
       (= status "cancelled")
       (= status "blocked")
       (= status "lost")))
 
-(defn progress-kind? [(kind (slice u8))] (-> bool)
+(defn progress-kind? [(kind String)] (-> bool)
   (or (= kind "agent.text")
       (= kind "agent.streaming")
       (= kind "agent.thought")
@@ -537,11 +539,11 @@
                                               (.journal-offset watch)
                                               5000
                                               16777216)
-                          (Err (join a
+                          (Err (cast (slice u8) (join a
                                      ["cannot read the journal "
                                       path
                                       " from byte "
-                                      (int-text a (.journal-offset watch))])))]
+                                      (int-text a (.journal-offset watch))]))))]
            (for record (iter (jsonl/batch-records (load b)))
              (match (jv-parse a (.line record))
                (Some [r]
@@ -569,7 +571,7 @@
                (if (> (len found) 0)
                    (match (native-run (.native ctl) a found)
                      (Ok [run] (Created run))
-                     (Err [why] (Unknown why)))
+                     (Err [why] (Unknown (cast String why))))
                    (match (jv-parse a (.request watch))
                      (Some [request] (do (jv-put! request "recovery" (JStr "controller")) (native-create (.native ctl) a request)))
                      (None [] (Refused "the stored run request is not JSON"))))]
@@ -592,13 +594,13 @@
                                          ["The factory refused a run: " message])))
                       (Ok false)))
            ;; Unknown outcome: the tag finds the run on the next heartbeat.
-           (Unknown [message] (Err message))))))
+           (Unknown [message] (Err (cast (slice u8) message)))))))
 
 (defn cancel! [(ctl (ptr Ctl)) (watch (ptr RunWatch))]
   (-> (Result i64 (slice u8)))
   (native-cancel (.native ctl) (.a ctl) (.run-id watch)))
 
-(defn stop! [(ctl (ptr Ctl)) (watch (ptr RunWatch)) (failure (slice u8))]
+(defn stop! [(ctl (ptr Ctl)) (watch (ptr RunWatch)) (failure String)]
   (-> (Result i64 (slice u8)))
   (try
     (set! (.phase watch) (Stopping))
@@ -618,7 +620,7 @@
              config (field ctl config)]
          (match (.phase watch)
            (Submitting [] (do (try! (submit! ctl watch)) (Ok (Going))))
-           (Idle [] (Err "a run watch with no run"))
+           (Idle [] (Err (cast (slice u8) "a run watch with no run")))
            (_ (let [run (try! (native-run (.native ctl) a (.run-id watch)))
                     stopping (match (.phase watch) (Stopping [] true) (_ false))]
                 (try! (progress! ctl watch))
@@ -687,7 +689,7 @@
 
 ;;; Why a run that did not succeed ended, and whether the run itself broke (a
 ;;; provider, the harness, the worker) rather than the agent's work.
-(defstruct Ending [(failure (slice u8)) (infrastructure bool)])
+(defstruct Ending [(failure String) (infrastructure bool)])
 
 (defn ending [(a (dyn Allocator)) (watch (ptr RunWatch)) (run RunView)]
   (-> Ending)
@@ -705,15 +707,15 @@
 ;; ---------------------------------------------------------------------------
 ;; Triage
 
-(defn cell-file [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn cell-file [(a (dyn Allocator)) (n i64)] (-> String)
   (let [digits (int-text a n)]
     (join a
           ["cells/"
-           (subslice "0000" 0 (if (< (len digits) 4) (- 4 (len digits)) 0))
+           (String::sub "0000" 0 (if (< (len digits) 4) (- 4 (len digits)) 0))
            digits
            ".md"])))
 
-(defn git-run [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))]
+(defn git-run [(a (dyn Allocator)) (dir String) (args (slice String))]
   (-> (Result i64 (slice u8)))
   (match (git a dir args) (Ok [_] (Ok 0)) (Err [why] (Err why))))
 
@@ -725,7 +727,7 @@
              project (path-join a parent (.id snapshot))
              temporary (path-join a parent (join a [".tmp-" (.id snapshot)]))]
          (if (dir-exists? a (path-join a project ".git"))
-             (Ok project)
+             (Ok (cast (slice u8) project))
              (let [listing (jv-array a)
                    (mut n) 0]
                (when (dir-exists? a temporary)
@@ -760,21 +762,21 @@
                                "-m"
                                (join a ["coil-bugs snapshot " (.id snapshot)])]))
                (match (atomic/rename-path a temporary project)
-                 (Ok [_] (Ok project))
+                 (Ok [_] (Ok (cast (slice u8) project)))
                  (Err [e]
-                      (Err (durable-message a
+                      (Err (cast (slice u8) (durable-message a
                                             "cannot move into place"
                                             project
-                                            e)))))))))
+                                            e))))))))))
 
-(defn random-tag [(a (dyn Allocator))] (-> (slice u8))
+(defn random-tag [(a (dyn Allocator))] (-> String)
   (try (let [hex
                (try-or! (ids/random-hex a 16)
                         (do
                           (println "coil-bugs: no randomness for a run tag")
                           (abort)
                           ""))]
-         hex)))
+         (cast String hex))))
 
 (defn start-triage [(ctl (ptr Ctl))] (-> (Result i64 (slice u8)))
   (try (let [a (.a ctl)
@@ -786,13 +788,13 @@
                (try! (render ctl "triage.md" (slice (ArrayList::new [Value] a))))
              request (jv-object a)
              triage (field (field ctl state) triage)]
-         (jv-put! request "factory_text" (JStr text))
+         (jv-put! request "factory_text" (JStr (cast String text)))
          (jv-put! request
                   "brief"
                   (JStr (join a
                               [tag
                                "\nTriage the coil-bugs pad snapshot in this workspace."])))
-         (jv-put! request "project" (JStr project))
+         (jv-put! request "project" (JStr (cast String project)))
          (jv-put! request "reviewers" (JStr "none"))
          (set! (.snapshot triage) (.id seen))
          (set! (.digest triage) (.digest seen))
@@ -807,7 +809,7 @@
                (set! (.failure triage) "the factory refused the triage run")
                (save ctl))))))
 
-(defn triage-failed! [(ctl (ptr Ctl)) (failure (slice u8))]
+(defn triage-failed! [(ctl (ptr Ctl)) (failure String)]
   (-> (Result i64 (slice u8)))
   (let [triage (field (field ctl state) triage)]
     (set! (.phase triage) (TriageFailed))
@@ -957,7 +959,7 @@
             (Ok [_] (advance-bug ctl bug)))))))
 
 (defsum BaseChoice
-  (BaseReady [(commit (slice u8)) (compiler (slice u8))])
+  (BaseReady [(commit String) (compiler String)])
   (BaseWaiting))
 
 ;;; The base this bug runs on: main's head when a compiler built from it
@@ -971,9 +973,9 @@
              have-base (> (len (.commit base)) 0)]
          (if (= (len (.commit build)) 0)
              (let [head (try! (remote-head (.remote ctl) a))]
-               (cond (= (.commit base) head)
+               (cond (= (.commit base) (cast String head))
                        (Ok (BaseReady (.commit base) (.compiler base)))
-                     (= (.broken-main (field ctl state)) head)
+                     (= (.broken-main (field ctl state)) (cast String head))
                        (if have-base
                            (Ok (BaseReady (.commit base) (.compiler base)))
                            (do
@@ -982,14 +984,14 @@
                              (Ok (BaseWaiting))))
                      :else
                        (do
-                         (set! (.commit build) head)
+                         (set! (.commit build) (cast String head))
                          (set! (.started build) (.now ctl))
                          (try! (bug-event! ctl
                                            bug
                                            (join a
                                                  ["Building a base compiler from "
-                                                  (subslice head 0 12)])))
-                         (try! (build-start (.builder ctl) a head))
+                                                  (cast String (subslice head 0 12))])))
+                         (try! (build-start (.builder ctl) a (cast String head)))
                          (Ok (BaseWaiting)))))
              (let [commit (.commit build)
                    polled
@@ -1017,7 +1019,7 @@
                                             bug
                                             (join a
                                                   ["Base compiler ready at "
-                                                   (subslice commit 0 12)])))
+                                                   (String::sub commit 0 12)])))
                           (Ok (BaseReady commit
                                          (.compiler (field (field ctl state)
                                                            base))))))
@@ -1029,7 +1031,7 @@
                                                   bug
                                                   (join a
                                                         ["Main at "
-                                                         (subslice commit 0 12)
+                                                         (String::sub commit 0 12)
                                                          " does not build ("
                                                          why
                                                          ")"])))
@@ -1111,7 +1113,7 @@
                                                  (Failed)
                                                  (join a
                                                        ["The run succeeded but its result does not hold up: "
-                                                        why]))))))))
+                                                        (cast String why)]))))))))
            (_ (Ok 0))))))
 
 (defn submit-bug [(ctl (ptr Ctl)) (bug (ptr Bug))] (-> (Result i64 (slice u8)))
@@ -1148,9 +1150,9 @@
                                    (.scope-comment bug)])
                             "")
                         "\n\nEvery coil-bugs pad cell about this bug, verbatim:\n\n"
-                        report])
+                        (cast String report)])
                request (jv-object a)]
-           (jv-put! request "factory_text" (JStr text))
+           (jv-put! request "factory_text" (JStr (cast String text)))
            (jv-put! request "brief" (JStr brief))
            (jv-put! request "project" (JStr (.checkout config)))
            (jv-put! request "base" (JStr (.base bug)))
@@ -1160,7 +1162,7 @@
                              bug
                              (join a
                                    ["Starting on coil "
-                                    (subslice (.base bug) 0 12)])))
+                                    (String::sub (.base bug) 0 12)])))
            (if (try! (submit! ctl (field bug watch)))
                (Ok 0)
                (do
@@ -1168,7 +1170,7 @@
                  (set! (.watch bug) (idle-watch))
                  (save ctl)))))))
 
-(defn git-in [(a (dyn Allocator)) (dir (slice u8)) (args (slice (slice u8)))]
+(defn git-in [(a (dyn Allocator)) (dir String) (args (slice String))]
   (-> (Result (slice u8) (slice u8)))
   (git a dir args))
 
@@ -1184,15 +1186,15 @@
                (when (!= (.status station) "passed")
                  (return-from
                    :accept-stations
-                     (Err (join a
+                     (Err (cast (slice u8) (join a
                                 ["station "
                                  (.name station)
                                  " is "
                                  (.status station)
-                                 ", not passed"]))))
+                                 ", not passed"])))))
                0)
              (when (= (len (.stations run)) 0)
-               (return-from :accept-stations (Err "the run has no stations")))
+               (return-from :accept-stations (Err (cast (slice u8) "the run has no stations"))))
              (let [repro
                      (try! (read-repro a
                                        (try! (read-required a
@@ -1205,7 +1207,7 @@
                                        (path-join a
                                                   workspace
                                                   ".coil-bug/OTHER-BUGS.md")))
-                 (Some [text] (do (set! (.other-bugs bug) (trim text)) 0))
+                 (Some [text] (do (set! (.other-bugs bug) (trim (cast String text))) 0))
                  (None [] 0))
                (cond (= (.verdict repro) "does_not_reproduce")
                        (conclude ctl bug (DoesNotReproduce) "")
@@ -1223,18 +1225,18 @@
                                (try! (reproduce-commit a
                                                        workspace
                                                        (.base bug)
-                                                       head))
-                             (mut args) (ArrayList::new [(slice u8)] a)]
+                                                       (cast String head)))
+                             (mut args) (ArrayList::new [String] a)]
                          (when (< (len fix) 200)
                            (return-from
                              :accept-stations
-                               (Err "FIX.md is missing or too short")))
+                               (Err (cast (slice u8) "FIX.md is missing or too short"))))
                          ;; The fix gate checked this against the reproduce commit;
                          ;; check again from outside, against the branch as committed.
                          (for x (iter ["diff"
                                        "--name-only"
-                                       reproduced-at
-                                       head
+                                       (cast String reproduced-at)
+                                       (cast String head)
                                        "--"])
                            (push! (mut args) x))
                          (for t (iter (.tests repro)) (push! (mut args) t))
@@ -1242,11 +1244,11 @@
                            (when (> (len changed) 0)
                              (return-from
                                :accept-stations
-                                 (Err (join a
+                                 (Err (cast (slice u8) (join a
                                             ["the regression tests changed after the reproduce station: "
-                                             changed])))))
+                                             (cast String changed)]))))))
                          (set! (.status bug) (Publishing))
-                         (set! (.head bug) head)
+                         (set! (.head bug) (cast String head))
                          (set! (.fix bug) fix)
                          (bug-event! ctl
                                      bug
@@ -1256,7 +1258,7 @@
   (try (let [a (.a ctl)
              title
                (let [t (trim (.title bug))]
-                 (if (ends-with? t ".") (subslice t 0 (- (len t) 1)) t))
+                 (if (ends-with? t ".") (String::sub t 0 (- (len t) 1)) t))
              repro (field bug repro)]
          (when (= (len (.pr-commit bug)) 0)
            (let [message
@@ -1271,11 +1273,12 @@
                           ".\n"])]
              (set! (.pr-branch bug) (join a ["coil-bugs/" (slug a (.id bug))]))
              (set! (.pr-commit bug)
-                   (try! (publish-squash (.publisher ctl)
-                                         a
-                                         (.head bug)
-                                         (.base bug)
-                                         message)))
+                   (cast String
+                         (try! (publish-squash (.publisher ctl)
+                                               a
+                                               (.head bug)
+                                               (.base bug)
+                                               message))))
              (try! (save ctl))
              0))
          (let [(mut tests) (StrBuf::new a)]
@@ -1296,18 +1299,19 @@
                           "\n\n## Origin\n\nReported in the `coil-bugs` pad, cell `"
                           (.id bug)
                           "`. Reproduced against `"
-                          (subslice (.base bug) 0 12)
+                          (String::sub (.base bug) 0 12)
                           "` and fixed by the coil-bugs factory (native run `"
                           (.run-id (field bug watch))
                           "` on computer.jimmyhmiller.com); the gates built a candidate compiler, ran the reproduction and "
                           "`dev.py test modernize-fast`, and a reviewer approved each station.\n"])]
              (set! (.pr-url bug)
-                   (try! (publish-open (.publisher ctl)
-                                       a
-                                       (.pr-branch bug)
-                                       (.pr-commit bug)
-                                       title
-                                       body)))
+                   (cast String
+                         (try! (publish-open (.publisher ctl)
+                                             a
+                                             (.pr-branch bug)
+                                             (.pr-commit bug)
+                                             title
+                                             body))))
              (conclude ctl bug (PullRequest) ""))))))
 
 ;; ---------------------------------------------------------------------------
@@ -1316,7 +1320,7 @@
 (defn conclude [(ctl (ptr Ctl))
                 (bug (ptr Bug))
                 (outcome Outcome)
-                (failure (slice u8))] (-> (Result i64 (slice u8)))
+                (failure String)] (-> (Result i64 (slice u8)))
   (try (let [a (.a ctl)]
          (set! (.status bug) (Done))
          (set! (.outcome bug) outcome)
@@ -1353,7 +1357,7 @@
                            (.run-id (field bug watch))
                            "`, coil `"
                            (if (> (len (.base bug)) 12)
-                               (subslice (.base bug) 0 12)
+                               (String::sub (.base bug) 0 12)
                                (.base bug))
                            "`), not yet reproduced.
 
@@ -1364,21 +1368,21 @@
              (Ok 0)))))
 
 (defn note! [(ctl (ptr Ctl))
-             (notebook (slice u8))
-             (cell-id (slice u8))
-             (markdown (slice u8))] (-> (Result i64 (slice u8)))
+             (notebook String)
+             (cell-id String)
+             (markdown String)] (-> (Result i64 (slice u8)))
   (try (let [a (.a ctl)
              number (+ (.notes (field ctl state)) 1)
              digits (int-text a number)
              id
                (join a
-                     [(subslice "000000"
+                     [(String::sub "000000"
                                 0
                                 (if (< (len digits) 6) (- 6 (len digits)) 0))
                       digits
                       "-"
                       (slug a
-                            (subslice cell-id
+                            (String::sub cell-id
                                       (len NOTE-CELL-PREFIX)
                                       (len cell-id)))])]
          (set! (.notes (field ctl state)) number)
@@ -1397,7 +1401,7 @@
          (println "coil-bugs: note {s} for {s}" id cell-id)
          (Ok 0))))
 
-(defn bug-note [(ctl (ptr Ctl)) (bug (ptr Bug))] (-> (slice u8))
+(defn bug-note [(ctl (ptr Ctl)) (bug (ptr Bug))] (-> String)
   (let [a (.a ctl)
         day (utc-date a (.now ctl))
         link
@@ -1411,7 +1415,7 @@
                  ")"])
         base
           (if (> (len (.base bug)) 0)
-              (join a ["`" (subslice (.base bug) 0 12) "`"])
+              (join a ["`" (String::sub (.base bug) 0 12) "`"])
               "an unbuilt base")
         run
           (if (> (len (.run-id (field bug watch))) 0)
@@ -1666,7 +1670,7 @@
                                             0)
                                          (join a
                                                ["\n- Base compiler: coil `"
-                                                (subslice (.commit (field state
+                                                (String::sub (.commit (field state
                                                                           base))
                                                           0
                                                           12)
@@ -1716,11 +1720,11 @@
                                  (.source cell)
                                  "\n\n"]))
                0)))
-         (Ok (finish! (mut report))))))
+         (Ok (cast (slice u8) (finish! (mut report)))))))
 
 ;;; The text of SCOPE.md rule `id`: its heading and everything up to the next.
-(defn rule-text [(a (dyn Allocator)) (scope (slice u8)) (id (slice u8))]
-  (-> (slice u8))
+(defn rule-text [(a (dyn Allocator)) (scope String) (id String)]
+  (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut inside) false]
     (for line (iter (split a scope "\n"))
@@ -1778,14 +1782,14 @@
          (push! (mut evidence)
                 (approval/Evidence
                   :name "The report, every coil-bugs pad cell about it"
-                  :content report
+                  :content (cast String report)
                   :format "markdown"))
          (push! (mut evidence)
                 (approval/Evidence
                   :name "SCOPE.md"
                   :content scope
                   :format "markdown"))
-         (Ok (approval/request-json a
+         (Ok (cast (slice u8) (approval/request-json a
                                     (approval/RequestSource
                                       :site "coil-bugs"
                                       :run ""
@@ -1799,7 +1803,7 @@
                                       :proposals (load proposals)
                                       :questions
                                         (ArrayList::new [approval/Question] a))
-                                    (load evidence))))))
+                                    (load evidence)))))))
 
 (defn scope-review-step [(ctl (ptr Ctl)) (bug (ptr Bug))]
   (-> (Result i64 (slice u8)))
@@ -1807,7 +1811,7 @@
          (cond (= (len (.scope-request bug)) 0)
                  (match (approver-submit (.approver ctl)
                                          a
-                                         (try! (scope-request-json ctl bug)))
+                                         (cast String (try! (scope-request-json ctl bug))))
                    (Ok [ticket]
                        (do
                          (set! (.scope-request bug) (.id ticket))
@@ -1823,7 +1827,7 @@
                         (do
                           (println "coil-bugs: {s}: cannot ask about its scope yet: {s}"
                                    (.id bug)
-                                   why)
+                                   (cast String why))
                           (Ok 0))))
                (< (- (.now ctl) (.scope-polled bug)) 60000) (Ok 0)
                :else

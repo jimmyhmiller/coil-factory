@@ -48,10 +48,10 @@
 ;;; verbatim, e.g. `["-o" "ProxyJump=bastion"]`. `max-output-bytes` bounds each
 ;;; of stdout and stderr in memory; output beyond it is dropped and flagged.
 (defstruct SshOptions
-  [(ssh-binary (slice u8))
+  [(ssh-binary String)
    (connect-timeout-seconds i64)
-   (identity-file (slice u8))
-   (strict-host-key-checking (slice u8))
+   (identity-file String)
+   (strict-host-key-checking String)
    (max-output-bytes i64)
    (extra (slice (slice u8)))])
 
@@ -64,13 +64,13 @@
     :max-output-bytes 16777216
     :extra (slice::new (cast (ptr (slice u8)) 0) 0)))
 
-(defn option-number [(a (dyn Allocator)) (name (slice u8)) (value i64)] (-> (slice u8))
+(defn option-number [(a (dyn Allocator)) (name String) (value i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) name)
     (push-i64! (mut out) value)
     (finish! (mut out))))
 
-(defn option-text [(a (dyn Allocator)) (name (slice u8)) (value (slice u8))] (-> (slice u8))
+(defn option-text [(a (dyn Allocator)) (name String) (value String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) name)
     (push-str! (mut out) value)
@@ -80,7 +80,7 @@
 ;;; batch mode (never prompt), connect timeout, host key policy, error-only
 ;;; logging (so stderr carries only real problems), identity, extras.
 (defn ssh-common-args [(a (dyn Allocator))
-                       (args (mut (ArrayList (slice u8))))
+                       (args (mut (ArrayList String)))
                        (opts SshOptions)] (-> i64)
   (push! (mut args) "-o")
   (push! (mut args) "BatchMode=yes")
@@ -102,7 +102,7 @@
     (loop (if (>= (load k) (len (.extra opts)))
               (break)
               (do
-                (push! (mut args) (get (.extra opts) (load k)))
+                (push! (mut args) (cast String (get (.extra opts) (load k))))
                 (set! k (+ (load k) 1))))))
   0)
 
@@ -111,8 +111,8 @@
 (defn ssh-exec-args [(a (dyn Allocator))
                      (target Target)
                      (opts SshOptions)
-                     (command (slice u8))] (-> (slice (slice u8)))
-  (let [(mut args) (ArrayList::new [(slice u8)] a)]
+                     (command String)] (-> (slice String))
+  (let [(mut args) (ArrayList::new [String] a)]
     (ssh-common-args a (mut args) opts)
     (push! (mut args) "-T")
     (push! (mut args) "-e")
@@ -132,8 +132,8 @@
 ;;; deadline passed and ssh was terminated. Output slices are owned; release
 ;;; them with `ssh-result-free!`.
 (defstruct SshResult
-  [(stdout (slice u8))
-   (stderr (slice u8))
+  [(stdout String)
+   (stderr String)
    (exit-code i64)
    (signal i64)
    (timed-out bool)
@@ -150,20 +150,20 @@
   (and (not (.timed-out result)) (= (.exit-code result) 255)))
 
 (defn ssh-result-free! [(a (dyn Allocator)) (result (mut SshResult))] (-> i64)
-  (when (> (len (.stdout result)) 0) (alloc/free a (.stdout result)) 0)
-  (when (> (len (.stderr result)) 0) (alloc/free a (.stderr result)) 0)
+  (when (> (len (.stdout result)) 0) (alloc/free a (cast (slice u8) (.stdout result))) 0)
+  (when (> (len (.stderr result)) 0) (alloc/free a (cast (slice u8) (.stderr result))) 0)
   (set! (.stdout result) "")
   (set! (.stderr result) "")
   0)
 
 (defsum SshError
-  (SshInvalidRequest [(message (slice u8))])
+  (SshInvalidRequest [(message String)])
   (SshSpawnFailed [(code i64)])
   (SshIoFailed [(code i64)])
   (SshOutOfMemory))
 
 ;;; A one-line description of an `SshError`.
-(defn ssh-error-message [(a (dyn Allocator)) (error SshError)] (-> (slice u8))
+(defn ssh-error-message [(a (dyn Allocator)) (error SshError)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (match error
       (SshInvalidRequest [message] (push-str! (mut out) message))
@@ -215,8 +215,8 @@
     :truncated false))
 
 ;; Move the captured bytes out as an exactly-sized owned slice.
-(defn capture-take! [(capture (mut Capture))] (-> (slice u8))
-  (into-slice (mut (.bytes capture))))
+(defn capture-take! [(capture (mut Capture))] (-> String)
+  (cast String (into-slice (mut (.bytes capture)))))
 
 (defn capture-append! [(capture (mut Capture)) (data (ptr u8)) (count i64)] (-> i64)
   (let [room (- (.limit capture) (len (.bytes capture)))
@@ -391,7 +391,7 @@
 (defn ssh-run [(a (dyn Allocator))
                (target Target)
                (opts SshOptions)
-               (command (slice u8))
+               (command String)
                (stdin (Option (slice u8)))
                (timeout-ms i64)] (-> (Result SshResult SshError))
   (block :done
@@ -429,7 +429,7 @@
                    :input
                      (match stdin
                        (Some [bytes] bytes)
-                       (None [] ""))
+                       (None [] (cast (slice u8) "")))
                    :written 0
                    :timed-out false
                    :failure 0)
@@ -521,7 +521,7 @@
 ;;; Quote one word for a POSIX shell so it arrives as exactly those bytes:
 ;;; words made only of `[A-Za-z0-9@%+=:,./_-]` are left alone, anything else is
 ;;; single-quoted with embedded `'` written as `'\''`; the empty word is `''`.
-(defn shell-quote [(a (dyn Allocator)) (word (slice u8))] (-> (slice u8))
+(defn shell-quote [(a (dyn Allocator)) (word String)] (-> String)
   (let [(mut safe) (> (len word) 0)
         (mut k) 0
         (mut out) (StrBuf::new a)]
@@ -547,7 +547,7 @@
 
 ;;; Quote each word and join them with spaces: a command line whose words the
 ;;; remote shell splits back exactly.
-(defn shell-join [(a (dyn Allocator)) (words (slice (slice u8)))] (-> (slice u8))
+(defn shell-join [(a (dyn Allocator)) (words (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)
         (mut k) 0]
     (loop (if (>= (load k) (len words))

@@ -21,12 +21,12 @@
 ;;; agent by writing there and setting the run's status.
 
 (defstruct FakeNative
-  [(home (slice u8))
+  [(home String)
    (runs (ArrayList RunView))
    (created (ArrayList JVal))
    (cancelled (ArrayList (slice u8)))])
 
-(defn fake-index [(native (ptr FakeNative)) (id (slice u8))] (-> i64)
+(defn fake-index [(native (ptr FakeNative)) (id String)] (-> i64)
   (let [(mut found) -1
         (mut i) 0]
     (for run (iter (.runs native))
@@ -49,71 +49,71 @@
              (RunView :id id :status "running" :alive true :current "x" :reason ""
                       :stations (ArrayList::new [StationView] a)))
       (Created (get (.runs self) (- (len (.runs self)) 1)))))
-  (native-run [(self (ptr FakeNative)) (a (dyn Allocator)) (id (slice u8))] (-> (Result RunView (slice u8)))
+  (native-run [(self (ptr FakeNative)) (a (dyn Allocator)) (id String)] (-> (Result RunView (slice u8)))
     (let [at (fake-index self id)]
-      (if (< at 0) (Err (join a ["no run " id])) (Ok (get (.runs self) at)))))
-  (native-cancel [(self (ptr FakeNative)) (a (dyn Allocator)) (id (slice u8))] (-> (Result i64 (slice u8)))
+      (if (< at 0) (Err (cast (slice u8) (join a ["no run " id]))) (Ok (get (.runs self) at)))))
+  (native-cancel [(self (ptr FakeNative)) (a (dyn Allocator)) (id String)] (-> (Result i64 (slice u8)))
     (let [run (elem (field self runs) (fake-index self id))]
-      (push! (field self cancelled) id)
+      (push! (field self cancelled) (cast (slice u8) id))
       (set! (.status run) "cancelled")
       (set! (.alive run) false)
       (Ok 0)))
-  (native-reconcile [(self (ptr FakeNative)) (a (dyn Allocator)) (tag (slice u8))] (-> (Result (slice u8) (slice u8)))
+  (native-reconcile [(self (ptr FakeNative)) (a (dyn Allocator)) (tag String)] (-> (Result String (slice u8)))
     (Ok ""))
-  (native-home [(self (ptr FakeNative))] (-> (slice u8))
+  (native-home [(self (ptr FakeNative))] (-> String)
     (.home self)))
 
-(defn set-run! [(native (ptr FakeNative)) (id (slice u8)) (status (slice u8)) (alive bool)] (-> i64)
+(defn set-run! [(native (ptr FakeNative)) (id String) (status String) (alive bool)] (-> i64)
   (let [run (elem (field native runs) (fake-index native id))]
     (set! (.status run) status)
     (set! (.alive run) alive)
     0))
 
-(defn workspace [(a (dyn Allocator)) (native (ptr FakeNative)) (id (slice u8))] (-> (slice u8))
+(defn workspace [(a (dyn Allocator)) (native (ptr FakeNative)) (id String)] (-> String)
   (run-workspace a native id))
 
 (defstruct World
   [(a (dyn Allocator))
-   (dir (slice u8))
+   (dir String)
    (flow Flow)
    (native (ptr FakeNative))])
 
-(defn strings [(a (dyn Allocator)) (items (slice (slice u8)))] (-> (ArrayList (slice u8)))
-  (let [(mut out) (ArrayList::new [(slice u8)] a)]
+(defn strings [(a (dyn Allocator)) (items (slice String))] (-> (ArrayList String))
+  (let [(mut out) (ArrayList::new [String] a)]
     (for item (iter items) (push! (mut out) item))
     (load out)))
 
-(defn outputs [(a (dyn Allocator)) (file (slice u8)) (schema (slice u8))] (-> (ArrayList Output))
+(defn outputs [(a (dyn Allocator)) (file String) (schema String)] (-> (ArrayList Output))
   (let [(mut out) (ArrayList::new [Output] a)]
     (push! (mut out) (Output :file file :schema schema))
     (load out)))
 
-(defn command [(a (dyn Allocator)) (name (slice u8)) (script (slice u8)) (output (slice u8)) (best-effort bool)] (-> Step)
+(defn command [(a (dyn Allocator)) (name String) (script String) (output String) (best-effort bool)] (-> Step)
   (Step
     :name name
     :action (Command (strings a ["sh" "-c" script]) 60)
     :outputs (if (> (len output) 0) (outputs a output "") (ArrayList::new [Output] a))
-    :checks (ArrayList::new [(ArrayList (slice u8))] a)
-    :may-change (ArrayList::new [(slice u8)] a)
+    :checks (ArrayList::new [(ArrayList String)] a)
+    :may-change (ArrayList::new [String] a)
     :best-effort best-effort))
 
-(defn agent [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))] (-> Step)
+(defn agent [(a (dyn Allocator)) (dir String) (name String)] (-> Step)
   (Step
     :name name
     :action (Agent (path-join a dir "write.md") (strings a ["free" "paid"]) "" 0)
     :outputs (outputs a "OUT.json" (path-join a dir "out.schema.json"))
-    :checks (ArrayList::new [(ArrayList (slice u8))] a)
+    :checks (ArrayList::new [(ArrayList String)] a)
     :may-change (strings a ["OUT.json" "notes/**"])
     :best-effort false))
 
-(defn sources [(a (dyn Allocator)) (dir (slice u8))] (-> (ArrayList Source))
+(defn sources [(a (dyn Allocator)) (dir String)] (-> (ArrayList Source))
   (let [(mut out) (ArrayList::new [Source] a)]
     (push! (mut out) (Source :name "free" :harness "opencode"
                              :pick (Ranked (path-join a dir "models.json") 120)))
     (push! (mut out) (Source :name "paid" :harness "codex" :pick (Fixed "gpt-test")))
     (load out)))
 
-(defn triggers [(a (dyn Allocator)) (request-dir (slice u8))] (-> (ArrayList Trigger))
+(defn triggers [(a (dyn Allocator)) (request-dir String)] (-> (ArrayList Trigger))
   (let [(mut out) (ArrayList::new [Trigger] a)]
     (if (> (len request-dir) 0)
         (push! (mut out) (Requests request-dir "UTC"))
@@ -122,7 +122,7 @@
 
 ;;; A world whose flow is `steps`, triggered daily at midnight UTC (or by
 ;;; requests in `request-dir`), with a free-model registry ranked at `ranked`.
-(defn world [(a (dyn Allocator)) (label (slice u8)) (steps (ArrayList Step)) (request-dir (slice u8)) (ranked i64)] (-> World)
+(defn world [(a (dyn Allocator)) (label String) (steps (ArrayList Step)) (request-dir String) (ranked i64)] (-> World)
   (let [dir (temp-dir a label)]
     (write! a (path-join a dir "write.md") "# Write it\n\nWrite OUT.json.\n\n## The details\n\nNothing else.")
     (write! a (path-join a dir "context.md") "You are in a test.")
@@ -142,7 +142,7 @@
           :context (path-join a dir "context.md")
           :env (strings-env a)
           :idle-minutes 15
-          :on-change (ArrayList::new [(slice u8)] a)
+          :on-change (ArrayList::new [String] a)
           :ignore (strings a ["node_modules/"])
           :steps steps)
       :native
@@ -163,12 +163,12 @@
   (let [a (.a w)
         state (match (read-state a (.state (field w flow)) "test")
                 (Ok [s] s)
-                (Err [why] (do (println "{s}" why) (assert false) (empty-state a "test"))))
+                (Err [why] (do (println "{s}" (cast String why)) (assert false) (empty-state a "test"))))
         (mut e) (Engine :a a :flow (.flow w) :flow-path "/flows/test.flow" :program "/bin/factory"
                         :state state :native (.native w) :now now)]
     (match (tick (mut e))
       (Ok [_] 0)
-      (Err [why] (do (println "tick failed: {s}" why) (assert false) 0)))
+      (Err [why] (do (println "tick failed: {s}" (cast String why)) (assert false) 0)))
     (.state e)))
 
 (defn only-run [(state FlowState)] (-> Run)
@@ -180,7 +180,7 @@
 (defn last-of [(step StepState)] (-> Attempt)
   (get (.attempts step) (- (len (.attempts step)) 1)))
 
-(defn created-text [(w (ptr World)) (i i64) (key (slice u8))] (-> (slice u8))
+(defn created-text [(w (ptr World)) (i i64) (key String)] (-> String)
   (jv-string-or (jv-get (get (.created (load (.native w))) i) key) ""))
 
 (const T 1792933204000)
@@ -227,7 +227,7 @@
                    attempt (last-of (step-of (only-run state) 1))]
                (assert (= (.outcome attempt) "stalled"))
                (assert (match (.phase attempt) (Stopping [] true) (_ false)))
-               (assert (= (get (.cancelled (load (.native w))) 0) "run-1")))
+               (assert (= (cast String (get (.cancelled (load (.native w))) 0)) "run-1")))
              ;; 3. Its worker gone, its work is kept for the next attempt.
              (let [state (tick-at (mut w) (+ T 970000))
                    attempt (last-of (step-of (only-run state) 1))]

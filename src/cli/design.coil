@@ -36,7 +36,7 @@
                             "TOOLS"
                             "ATTEMPTS"])
         (mut approving) false
-        (mut problems) (ArrayList::new [(slice u8)] a)]
+        (mut problems) (ArrayList::new [String] a)]
     (for index (range 0 (station-count spec))
       (let [s (station-spec spec index)
             choice (station-review spec s)
@@ -120,7 +120,7 @@
       (say (join a [(style/err a term "✗ ") problem])))
     (if (> (len problems) 0) 1 0)))
 
-(defn cmd-check [(ctx (ptr Ctx)) (reference (slice u8))] (-> i64)
+(defn cmd-check [(ctx (ptr Ctx)) (reference String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)]
     (match (resolve-factory a (.home ctx) reference)
@@ -254,10 +254,12 @@
                                                                            problems)]
                                                       (match (find text "\n")
                                                         (Some [at]
-                                                              (subslice [u8]
-                                                                        text
-                                                                        0
-                                                                        at))
+                                                              (cast String
+                                                                    (subslice [u8]
+                                                                              (cast (slice u8)
+                                                                                    text)
+                                                                              0
+                                                                              at)))
                                                         (None [] text)))
                                                     70)])))))
     (print "{s}" (style/table-render a term (load table)))
@@ -277,7 +279,7 @@
 
 ;;; `factory new NAME`: design a factory by answering questions, then write it
 ;;; to the library and validate it.
-(defn cmd-new [(ctx (ptr Ctx)) (name (slice u8)) (out (slice u8))] (-> i64)
+(defn cmd-new [(ctx (ptr Ctx)) (name String) (out String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)
         (mut p) (prompt/prompter-new a)
@@ -343,7 +345,7 @@
                             ["Station " (int-text a (+ (load count) 1)) " name"])
                     station
                       (match (answer (prompt/ask (mut p) label ""))
-                        (Some [t] (trim t))
+                        (Some [t] (trim (cast String t)))
                         (None [] ""))]
                 (if (= (len station) 0)
                     (break)
@@ -358,18 +360,18 @@
                                                                             station
                                                                             " do, and how does it know it is done? End with ."])))
                                   (Some [t] t)
-                                  (None [] ""))
+                                  (None [] (cast (slice u8) "")))
                               gate
                                 (match (answer (prompt/ask (mut p)
                                                            "Command that proves it worked (the gate), or empty for judgment"
                                                            ""))
-                                  (Some [t] (trim t))
+                                  (Some [t] (trim (cast String t)))
                                   (None [] ""))
                               tools
                                 (match (answer (prompt/ask (mut p)
                                                            "Tools"
                                                            "files, shell"))
-                                  (Some [t] (trim t))
+                                  (Some [t] (trim (cast String t)))
                                   (None [] "files, shell"))]
                           (push-str! (mut stations)
                                      (join a ["\n## Station: " station "\n"]))
@@ -382,7 +384,7 @@
                                            ["tools: "
                                             tools
                                             "\n\n"
-                                            (trim what)
+                                            (trim (cast String what))
                                             "\n"]))
                           (set! count (+ (load count) 1))
                           0)))))
@@ -394,15 +396,15 @@
                       ["---\nname: "
                        name
                        "\ndescription: "
-                       description
+                       (cast String description)
                        "\ninput: "
-                       input
+                       (cast String input)
                        "\n"
-                       (if (> (len (trim model)) 0)
-                           (join a ["model: " (trim model) "\n"])
+                       (if (> (len (trim (cast String model))) 0)
+                           (join a ["model: " (trim (cast String model)) "\n"])
                            "")
                        "tools: files, shell\n---\n\n"
-                       (trim context)
+                       (trim (cast String context))
                        "\n"
                        (finish! (mut stations))])]
           (match (parse-factory a text)
@@ -451,7 +453,7 @@
                             "  refine it with Claude Code: the factory-design skill knows this format (factory skills install)"))
           0)))))
 
-(defn cmd-skills-install [(ctx (ptr Ctx)) (dir (slice u8))] (-> i64)
+(defn cmd-skills-install [(ctx (ptr Ctx)) (dir String)] (-> i64)
   (let [a (.allocator ctx)
         term (.out ctx)
         root

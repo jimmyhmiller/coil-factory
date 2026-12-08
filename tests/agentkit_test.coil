@@ -17,14 +17,14 @@
 (import "durable.atomic" :as atomic)
 (import "factory.specparse" :use [problems-text])
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle) (Some [at] true) (None [] false)))
 
 ;; A model that plays back canned replies and records what it was sent.
 (defstruct Script
-  [(replies (ArrayList (slice u8)))
+  [(replies (ArrayList String))
    (next i64)
-   (seen (ArrayList (slice u8)))])
+   (seen (ArrayList String))])
 
 (impl chat/ChatProvider Script
   (complete [(self (ptr Script)) (a (dyn Allocator)) (request chat/ChatRequest)]
@@ -33,7 +33,7 @@
           root (match (jv-parse a body) (Some [v] v) (None [] (JNull)))
           message (jv-get (jv-nth (jv-get root "choices") 0) "message")
           (mut response) (zeroed chat/ChatResponse)]
-      (push! [(slice u8)]
+      (push! 
              (mut (.seen self))
              (jv-encode (malloc-allocator) (.messages request)))
       (set! (.next self) (+ (.next self) 1))
@@ -44,17 +44,17 @@
       (set! (.raw response) root)
       (chat/ChatOk (load response)))))
 
-(defn script [(a (dyn Allocator)) (replies (slice (slice u8)))]
+(defn script [(a (dyn Allocator)) (replies (slice String))]
   (-> (ptr Script))
   (let [s (box! a Script (zeroed Script))]
-    (set! (.replies s) (ArrayList::new [(slice u8)] a))
-    (set! (.seen s) (ArrayList::new [(slice u8)] a))
-    (for r (iter replies) (push! [(slice u8)] (mut (.replies s)) r))
+    (set! (.replies s) (ArrayList::new [String] a))
+    (set! (.seen s) (ArrayList::new [String] a))
+    (for r (iter replies) (push! (mut (.replies s)) r))
     s))
 
 ;; One assistant message calling tools: each call is a name and its
 ;; arguments as JSON text.
-(defn calls [(a (dyn Allocator)) (named (slice (slice u8)))] (-> (slice u8))
+(defn calls [(a (dyn Allocator)) (named (slice String))] (-> String)
   (let [message (jv-object a)
         list (jv-array a)
         (mut i) 0]
@@ -77,13 +77,13 @@
     (jv-put! message "tool_calls" list)
     (reply-of a message)))
 
-(defn says [(a (dyn Allocator)) (text (slice u8))] (-> (slice u8))
+(defn says [(a (dyn Allocator)) (text String)] (-> String)
   (let [message (jv-object a)]
     (jv-put! message "role" (JStr "assistant"))
     (jv-put! message "content" (JStr text))
     (reply-of a message)))
 
-(defn reply-of [(a (dyn Allocator)) (message JVal)] (-> (slice u8))
+(defn reply-of [(a (dyn Allocator)) (message JVal)] (-> String)
   (let [choice (jv-object a)
         choices (jv-array a)
         root (jv-object a)]
@@ -115,7 +115,7 @@
 (defn never [(a (dyn Allocator))] (-> (dyn ToolContext))
   (box! a NeverCancelled (NeverCancelled :unused 0)))
 
-(defn parsed [(a (dyn Allocator)) (text (slice u8))] (-> AgentSpec)
+(defn parsed [(a (dyn Allocator)) (text String)] (-> AgentSpec)
   (match (parse-agent a text)
     (AgentSpecOk [spec] spec)
     (AgentSpecBad [problems]
@@ -125,7 +125,7 @@
                     (parsed a text)))))
 
 ;; A scratch directory for an agent to work in.
-(defn scratch [(a (dyn Allocator)) (name (slice u8))] (-> (slice u8))
+(defn scratch [(a (dyn Allocator)) (name String)] (-> String)
   (let [(mut path) (StrBuf::new a)]
     (push-str! (mut path) "/tmp/factory-agentkit-test-")
     (push-str! (mut path) name)
@@ -134,9 +134,9 @@
     (let [dir (finish! (mut path))]
       (capture a "rm" ["-rf" dir] "" 10000)
       (atomic/ensure-dir! a dir 448)
-      (match (real-path a dir) (Some [canonical] canonical) (None [] dir)))))
+      (match (real-path a dir) (Some [canonical] (cast String canonical)) (None [] dir)))))
 
-(defn place-in [(dir (slice u8))] (-> AgentPlace)
+(defn place-in [(dir String)] (-> AgentPlace)
   (AgentPlace
     :home dir
     :workdir dir
@@ -150,11 +150,11 @@
     (Ok [made] made)
     (Err [message]
          (do
-           (println "tools: {s}" message)
+           (println "tools: {s}" (cast String message))
            (assert false)
            (tool-list a spec place sink)))))
 
-(defn find-tool [(tools (ptr AgentTools)) (name (slice u8))] (-> (dyn Tool))
+(defn find-tool [(tools (ptr AgentTools)) (name String)] (-> (dyn Tool))
   (let [(mut found) (: (None) (Option (dyn Tool)))]
     (for tool (iter (.tools tools))
       (when (= (.name (tool-spec tool)) name) (set! found (Some tool)) 0))
@@ -166,7 +166,7 @@
               (assert false)
               (get (.tools tools) 0))))))
 
-(defn run-tool [(a (dyn Allocator)) (tool (dyn Tool)) (arguments (slice u8))]
+(defn run-tool [(a (dyn Allocator)) (tool (dyn Tool)) (arguments String)]
   (-> ToolOutcome)
   (let [given (match (jv-parse a arguments) (Some [v] v) (None [] (JNull)))]
     (tool-run tool
@@ -174,13 +174,13 @@
               (tool-call "c1" (.name (tool-spec tool)) given arguments)
               (never a))))
 
-(defn ok-output [(outcome ToolOutcome)] (-> (slice u8))
+(defn ok-output [(outcome ToolOutcome)] (-> String)
   (match outcome
     (ToolOk [output] output)
     (ToolFailed [message]
                 (do (println "tool failed: {s}" message) (assert false) ""))))
 
-(defn failed-message [(outcome ToolOutcome)] (-> (slice u8))
+(defn failed-message [(outcome ToolOutcome)] (-> String)
   (match outcome
     (ToolOk [output]
             (do (println "tool did not fail: {s}" output) (assert false) ""))
@@ -259,7 +259,7 @@
                          TOMORROW-ISSUE))
     ;; A second process for the same agent, as Codex starts on a resume.
     (match (collected-resume! a file)
-      (Err [message] (do (println "resume failed: {s}" message) (assert false)))
+      (Err [message] (do (println "resume failed: {s}" (cast String message)) (assert false)))
       (Ok [resumed]
           (let [again (box! a Collected resumed)
                 (mut spec2) (grammar a)
@@ -330,7 +330,7 @@ while IFS= read -r line; do
 done
 ")
 
-(defn mcp-agent [(a (dyn Allocator)) (dir (slice u8)) (only (slice u8))]
+(defn mcp-agent [(a (dyn Allocator)) (dir String) (only String)]
   (-> AgentSpec)
   (do
     (atomic/write-file-atomic! a (path-join a dir "shout.sh") SHOUT-SERVER 420)
@@ -405,7 +405,7 @@ done
     (match (agent-tool-list a (mut spec) INPUT (place-in dir) sink (never a))
       (Ok [tools] (assert false))
       (Err [message]
-           (assert (contains? message
+           (assert (contains? (cast String message)
                               "the MCP server \"voice\": only: names \"yell\", which the MCP server does not offer; it offers shout, whisper"))))))
 
 (deftest an-agent-reports-then-ends-with-done
@@ -522,10 +522,10 @@ done
   o)
 
 ;; Fails until the results hold `fixes` reports, saying so.
-(defstruct Needs [(reports i64) (seen (ArrayList (slice u8)))])
+(defstruct Needs [(reports i64) (seen (ArrayList String))])
 
 (impl ResultGate Needs
-  (gate-check [(self (ptr Needs)) (a (dyn Allocator)) (results (slice u8))]
+  (gate-check [(self (ptr Needs)) (a (dyn Allocator)) (results String)]
     (-> GateOutcome)
     (do
       (push! (mut (.seen self)) results)
@@ -543,7 +543,7 @@ done
         gate
           (box! a
                 Needs
-                (Needs :reports 2 :seen (ArrayList::new [(slice u8)] a)))
+                (Needs :reports 2 :seen (ArrayList::new [String] a)))
         model
           (script a
                   [(calls a
@@ -574,7 +574,7 @@ done
         gate
           (box! a
                 Needs
-                (Needs :reports 5 :seen (ArrayList::new [(slice u8)] a)))
+                (Needs :reports 5 :seen (ArrayList::new [String] a)))
         model
           (script a
                   [(calls a ["done" "{\"summary\":\"a\"}"])
@@ -613,7 +613,7 @@ done
     (set! (.isolation config) "none")
     (load config)))
 
-(defn run-with [(a (dyn Allocator)) (text (slice u8)) (call AgentCall)]
+(defn run-with [(a (dyn Allocator)) (text String) (call AgentCall)]
   (-> AgentResult)
   (let [(mut spec) (parsed a text)
         (mut config) (site-config a)
@@ -621,7 +621,7 @@ done
         control (box! a Unattended (Unattended :unused 0))]
     (run-agent! a (mut config) (mut spec) call observer control)))
 
-(defn with-harness [(call AgentCall) (model (slice u8)) (harness (slice u8))]
+(defn with-harness [(call AgentCall) (model String) (harness String)]
   (-> AgentCall)
   (let [(mut out) call]
     (set! (.model out) model)

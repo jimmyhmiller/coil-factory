@@ -12,25 +12,26 @@
 ;;; The CLI's connection to the hub: JSON over loopback HTTP with the site's
 ;;; bearer token, and Server-Sent Events for live streams.
 
-(defstruct Hub [(base-url (slice u8)) (token (slice u8))])
+(defstruct Hub [(base-url String) (token String)])
 
 (defsum Reply
-  (ReplyOk [(status i64) (body JVal) (text (slice u8))])
-  (ReplyFailed [(message (slice u8))]))
+  (ReplyOk [(status i64) (body JVal) (text String)])
+  (ReplyFailed [(message String)]))
 
-(defn join [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn join [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
-(defn int-text [(a (dyn Allocator)) (n i64)] (-> (slice u8))
+(defn int-text [(a (dyn Allocator)) (n i64)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-i64! (mut out) n)
     (finish! (mut out))))
 
-(defn read-token [(a (dyn Allocator)) (home (slice u8))] (-> (slice u8))
+(defn read-token [(a (dyn Allocator)) (home String)] (-> String)
   (match (atomic/read-file-if-exists a (path-join a home "token"))
-    (Ok [found] (match found (Some [text] (trim text)) (None [] "")))
+    (Ok [found]
+        (match found (Some [text] (trim (cast String text))) (None [] "")))
     (Err [failure] "")))
 
 (defn hub-for [(a (dyn Allocator)) (config (ptr SiteConfig))] (-> Hub)
@@ -40,9 +41,9 @@
 
 (defn http-request [(a (dyn Allocator))
                     (hub Hub)
-                    (method (slice u8))
-                    (path (slice u8))
-                    (body (slice u8))
+                    (method String)
+                    (path String)
+                    (body String)
                     (timeout-ms i64)] (-> http/Request)
   (let [headers (box! a (array http/Header 2) (zeroed (array http/Header 2)))
         hp (cast (ptr http/Header) headers)
@@ -56,7 +57,7 @@
     (set! (.method request) method)
     (set! (.url request) (join a [(.base-url hub) path]))
     (set! (.headers request) (slice::new [http/Header] hp 2))
-    (set! (.body request) body)
+    (set! (.body request) (cast (slice u8) body))
     (set! (.connect-timeout-ms request) 3000)
     (set! (.timeout-ms request) timeout-ms)
     (set! (.follow-redirects request) false)
@@ -65,9 +66,9 @@
 
 (defn hub-call [(a (dyn Allocator))
                 (hub Hub)
-                (method (slice u8))
-                (path (slice u8))
-                (body (slice u8))
+                (method String)
+                (path String)
+                (body String)
                 (timeout-ms i64)] (-> Reply)
   (match (http/request a
                        (box! a
@@ -76,22 +77,22 @@
     (Err [failure] (ReplyFailed "the hub is not reachable"))
     (Ok [response]
         (let [status (http/response-status response)
-              text (copy-bytes a (http/response-body response))]
+              text (copy-bytes a (cast String (http/response-body response)))]
           (http/response-free a response)
           (ReplyOk
             :status status
             :body (match (jv-parse a text) (Some [v] v) (None [] (JNull)))
             :text text)))))
 
-(defn hub-get [(a (dyn Allocator)) (hub Hub) (path (slice u8))] (-> Reply)
+(defn hub-get [(a (dyn Allocator)) (hub Hub) (path String)] (-> Reply)
   (hub-call a hub "GET" path "" 30000))
 
-(defn hub-post [(a (dyn Allocator)) (hub Hub) (path (slice u8)) (body JVal)]
+(defn hub-post [(a (dyn Allocator)) (hub Hub) (path String) (body JVal)]
   (-> Reply)
   (hub-call a hub "POST" path (jv-encode a body) 120000))
 
 ;;; The error message of an API error body, or a description of the status.
-(defn reply-error [(a (dyn Allocator)) (reply Reply)] (-> (slice u8))
+(defn reply-error [(a (dyn Allocator)) (reply Reply)] (-> String)
   (match reply
     (ReplyFailed [message] message)
     (ReplyOk [status body text]
@@ -116,7 +117,7 @@
 
 ;;; Receives each record of a run's event stream. Return false to stop.
 (deftrait EventHandler [Self]
-  (on-event [(self (ptr Self)) (cursor (slice u8)) (record JVal)] (-> bool)))
+  (on-event [(self (ptr Self)) (cursor String) (record JVal)] (-> bool)))
 
 (defstruct StreamDecoder
   [(allocator (dyn Allocator))
@@ -134,7 +135,7 @@
 
 (defn stream-chunk [(data (ptr u8)) (length i64) (context (ptr i8))] (-> i64)
   (if (sse/sse-decoder-feed! (cast (ptr sse/SseDecoder) context)
-                             (slice::new [u8] data length))
+                             (cast String (slice::new [u8] data length)))
       http/BODY-CONTINUE
       http/BODY-STOP))
 
@@ -142,8 +143,8 @@
 ;;; stops. Returns "" or what went wrong.
 (defn hub-stream [(a (dyn Allocator))
                   (hub Hub)
-                  (path (slice u8))
-                  (handler (dyn EventHandler))] (-> (slice u8))
+                  (path String)
+                  (handler (dyn EventHandler))] (-> String)
   (let [context
           (box! a
                 StreamDecoder

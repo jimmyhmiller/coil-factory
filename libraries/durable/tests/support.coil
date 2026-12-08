@@ -10,7 +10,7 @@
 ;; Shared helpers for the durable test suites.
 
 ;;; Abort the test with a description of `err` (the test runner reports the abort).
-(defn fail-with [(a (dyn Allocator)) (what (slice u8)) (err DurableError)]
+(defn fail-with [(a (dyn Allocator)) (what String) (err DurableError)]
   (-> i64)
   (io/print-str (io/stderr) what)
   (io/print-str (io/stderr) ": ")
@@ -20,7 +20,7 @@
   0)
 
 (defn expect-ok [T] [(a (dyn Allocator))
-                     (what (slice u8))
+                     (what String)
                      (r (Result T DurableError))] (-> T)
   (match r
     (Ok [v] v)
@@ -31,7 +31,7 @@
 
 ;;; A fresh, empty directory unique to this process and call:
 ;;; `/tmp/durable-test-<pid>-<label>-<hex>`, owned by `a`.
-(defn fresh-dir [(a (dyn Allocator)) (label (slice u8))] (-> (slice u8))
+(defn fresh-dir [(a (dyn Allocator)) (label String)] (-> String)
   (let [(mut sb) (StrBuf::new a)
         token (expect-ok a "random-hex" (random-hex a 6))]
     (push-str! (mut sb) "/tmp/durable-test-")
@@ -39,20 +39,20 @@
     (push-str! (mut sb) "-")
     (push-str! (mut sb) label)
     (push-str! (mut sb) "-")
-    (push-str! (mut sb) token)
+    (push-str! (mut sb) (cast String token))
     (let [dir (finish! (mut sb))]
       (expect-ok a "ensure-dir!" (ensure-dir! a dir 448))
       dir)))
 
 ;;; `dir/name`, owned by `a`.
-(defn join [(a (dyn Allocator)) (dir (slice u8)) (name (slice u8))]
-  (-> (slice u8))
+(defn join [(a (dyn Allocator)) (dir String) (name String)]
+  (-> String)
   (let [(mut sb) (StrBuf::new a)]
     (push-str! (mut sb) dir)
     (push-str! (mut sb) "/")
     (push-str! (mut sb) name)
     (finish! (mut sb))))
 
-(defn cleanup [(a (dyn Allocator)) (dir (slice u8))] (-> i64)
+(defn cleanup [(a (dyn Allocator)) (dir String)] (-> i64)
   (expect-ok a "remove-tree!" (remove-tree! a dir))
   0)

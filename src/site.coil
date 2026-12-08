@@ -32,7 +32,7 @@
 ;;; Everything here is guarded by one mutex shared with the API threads.
 
 (defstruct RunEntry
-  [(id (slice u8))
+  [(id String)
    (arena scratch/ScratchArena)
    (state RunState)
    (child (ptr subprocess/Child))
@@ -42,10 +42,10 @@
 
 (defstruct Site
   [(allocator (dyn Allocator))
-   (home (slice u8))
+   (home String)
    (config SiteConfig)
-   (token (slice u8))
-   (executable (slice u8))
+   (token String)
+   (executable String)
    (mutex sync/Mutex)
    (runs (ArrayList (ptr RunEntry)))
    (started-t i64)])
@@ -60,7 +60,7 @@
     (Ok [released] 0)
     (Err [failure] (fail [i64] "factory: the site mutex could not be unlocked"))))
 
-(defn entry-new [(a (dyn Allocator)) (id (slice u8))] (-> (ptr RunEntry))
+(defn entry-new [(a (dyn Allocator)) (id String)] (-> (ptr RunEntry))
   (let [entry (box! a RunEntry (zeroed RunEntry))]
     (set! (.id entry) (copy-bytes a id))
     (scratch/ScratchArena::init (field entry arena) a)
@@ -86,14 +86,14 @@
     (close! (mut temp))
     0))
 
-(defn find-entry [(site (ptr Site)) (id (slice u8))] (-> (ptr RunEntry))
+(defn find-entry [(site (ptr Site)) (id String)] (-> (ptr RunEntry))
   (let [(mut found) (cast (ptr RunEntry) 0)]
     (for entry (iter (.runs site))
       (when (= (.id entry) id) (set! found entry) 0))
     (load found)))
 
 ;;; Runs whose id starts with `prefix`, for short references like `7f3a`.
-(defn find-by-prefix [(site (ptr Site)) (a (dyn Allocator)) (prefix (slice u8))]
+(defn find-by-prefix [(site (ptr Site)) (a (dyn Allocator)) (prefix String)]
   (-> (ArrayList (ptr RunEntry)))
   (let [(mut out) (ArrayList::new [(ptr RunEntry)] a)]
     (for entry (iter (.runs site))
@@ -106,7 +106,7 @@
         0))
     (load out)))
 
-(defn read-pid [(site (ptr Site)) (id (slice u8))] (-> i64)
+(defn read-pid [(site (ptr Site)) (id String)] (-> i64)
   (let [(mut temp) (zeroed scratch/ScratchArena)
         (mut result) 0]
     (scratch/ScratchArena::init (mut temp) (malloc-allocator))
@@ -119,7 +119,7 @@
 
 ;;; The run lock, rather than a PID that may have been reused after reboot,
 ;;; establishes whether an adopted worker still owns this run.
-(defn worker-lock-held? [(site (ptr Site)) (id (slice u8))] (-> bool)
+(defn worker-lock-held? [(site (ptr Site)) (id String)] (-> bool)
   (let [(mut temp) (zeroed scratch/ScratchArena)
         (mut held) false]
     (scratch/ScratchArena::init (mut temp) (malloc-allocator))
@@ -170,7 +170,7 @@
             true))
       (Err [failure] false))))
 
-(defn append! [(site (ptr Site)) (id (slice u8)) (record JVal)] (-> bool)
+(defn append! [(site (ptr Site)) (id String) (record JVal)] (-> bool)
   (let [(mut temp) (zeroed scratch/ScratchArena)
         (mut saved) false]
     (scratch/ScratchArena::init (mut temp) (malloc-allocator))
@@ -198,7 +198,7 @@
 
 
 (defn schedule-recovery! [(site (ptr Site)) (entry (ptr RunEntry))
-                         (a (dyn Allocator)) (now i64) (reason (slice u8))] (-> bool)
+                         (a (dyn Allocator)) (now i64) (reason String)] (-> bool)
   (let [record (ev-str! (ev a "run.recovery") "reason" reason)]
     (ev-put! record "after" (JInt (+ now (backoff (.recoveries (field entry state)) 1000 60000))))
     (ev-put! record "exit" (JInt (.exit-code entry)))
@@ -277,7 +277,7 @@
           (do
             (for name (iter names)
               (when (and (> (len name) 0) (!= (cast i64 (get name 0)) 46))
-                (let [entry (entry-new a name)]
+                (let [entry (entry-new a (cast String name))]
                   (entry-refresh! site entry)
                   (push! [(ptr RunEntry)] (mut (.runs site)) entry)
                   0)
@@ -285,10 +285,10 @@
             0)))))
 
 (defn site-open [(a (dyn Allocator))
-                 (home (slice u8))
+                 (home String)
                  (config SiteConfig)
-                 (token (slice u8))
-                 (executable (slice u8))] (-> (ptr Site))
+                 (token String)
+                 (executable String)] (-> (ptr Site))
   (let [site (box! a Site (zeroed Site))]
     (set! (.allocator site) a)
     (set! (.home site) home)
@@ -304,7 +304,7 @@
     site))
 
 ;;; Register a run whose directory and `run.created` record already exist.
-(defn adopt-run! [(site (ptr Site)) (id (slice u8))] (-> (ptr RunEntry))
+(defn adopt-run! [(site (ptr Site)) (id String)] (-> (ptr RunEntry))
   (let [entry (entry-new (.allocator site) id)]
     (entry-refresh! site entry)
     (push! [(ptr RunEntry)] (mut (.runs site)) entry)

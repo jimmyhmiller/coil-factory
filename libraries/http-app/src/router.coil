@@ -8,18 +8,18 @@
 
 ;;; All slices in a request context borrow the parsed HTTP request or route.
 ;;; The handler must not retain them after `dispatch` returns.
-(defstruct PathParam [(name (slice u8)) (value (slice u8))])
+(defstruct PathParam [(name String) (value String)])
 
 (defstruct RequestContext
   [(request http/Request)
    (params (slice PathParam))
-   (path (slice u8))
-   (query (slice u8))])
+   (path String)
+   (query String)])
 
 ;;; One response header. The server owns framing, so `Content-Length`,
 ;;; `Transfer-Encoding`, `Connection`, and `Content-Type` (use the response's
 ;;; `content-type` field) are rejected here.
-(defstruct ResponseHeader [(name (slice u8)) (value (slice u8))])
+(defstruct ResponseHeader [(name String) (value String)])
 
 ;;; What a streaming body produces next.
 ;;; `StreamChunk` bytes must stay valid until the next `stream-next` or
@@ -29,7 +29,7 @@
 ;;; `StreamDone` ends the body normally; `StreamFailed` aborts it so the client
 ;;; can observe truncation.
 (defsum StreamStep
-  (StreamChunk [(bytes (slice u8))])
+  (StreamChunk [(bytes String)])
   (StreamIdle)
   (StreamDone)
   (StreamFailed))
@@ -54,8 +54,8 @@
 
 (defstruct Response
   [(status i64)
-   (content-type (slice u8))
-   (body (slice u8))
+   (content-type String)
+   (body String)
    (headers (slice ResponseHeader))
    (stream (Option (dyn ResponseStream)))])
 
@@ -63,7 +63,7 @@
   (slice::new [ResponseHeader] (cast (ptr ResponseHeader) 0) 0))
 
 ;;; A buffered response with no extra headers.
-(defn response [(status i64) (content-type (slice u8)) (body (slice u8))]
+(defn response [(status i64) (content-type String) (body String)]
   (-> Response)
   (Response
     :status status
@@ -74,9 +74,9 @@
 
 ;;; A buffered response with extra headers. The header slice is borrowed.
 (defn response-with-headers [(status i64)
-                             (content-type (slice u8))
+                             (content-type String)
                              (headers (slice ResponseHeader))
-                             (body (slice u8))] (-> Response)
+                             (body String)] (-> Response)
   (let [(mut result) (response status content-type body)]
     (set! (.headers result) headers)
     (load result)))
@@ -85,7 +85,7 @@
 ;;; `stream` until it ends; see `ResponseStream`. The concrete stream object must
 ;;; stay alive until `stream-release` is called.
 (defn stream-response [(status i64)
-                       (content-type (slice u8))
+                       (content-type String)
                        (headers (slice ResponseHeader))
                        (stream (dyn ResponseStream))] (-> Response)
   (let [(mut result) (response status content-type "")]
@@ -102,8 +102,8 @@
 ;;; header. Name and value slices are borrowed.
 (defn response-add-header [(a (dyn Allocator))
                            (reply Response)
-                           (name (slice u8))
-                           (value (slice u8))] (-> Response)
+                           (name String)
+                           (value String)] (-> Response)
   (let [old (.headers reply)
         n (len old)
         (mut grown) (ArrayList::new [ResponseHeader] a)
@@ -122,7 +122,7 @@
     (set! (.headers result) (slice grown))
     (load result)))
 
-(defn contains-byte? [(value (slice u8)) (wanted i64)] (-> bool)
+(defn contains-byte? [(value String) (wanted i64)] (-> bool)
   (let [(mut at) 0
         (mut found) false]
     (loop (if (>= (load at) (len value))
@@ -133,7 +133,7 @@
     (load found)))
 
 ;;; ASCII case-insensitive equality, as HTTP field names and schemes require.
-(defn ascii-ci-eq [(left (slice u8)) (right (slice u8))] (-> bool)
+(defn ascii-ci-eq [(left String) (right String)] (-> bool)
   (if (!= (len left) (len right))
       false
       (let [(mut i) 0
@@ -169,7 +169,7 @@
       (= b 124)
       (= b 126)))
 
-(defn header-name-valid? [(name (slice u8))] (-> bool)
+(defn header-name-valid? [(name String)] (-> bool)
   (let [(mut at) 0
         (mut valid) (> (len name) 0)]
     (loop (if (or (>= (load at) (len name)) (not (load valid)))
@@ -182,12 +182,12 @@
     (load valid)))
 
 ;;; Header values may not contain CR, LF, or NUL; anything else is carried as is.
-(defn header-value-valid? [(value (slice u8))] (-> bool)
+(defn header-value-valid? [(value String)] (-> bool)
   (not (or (contains-byte? value 13)
            (contains-byte? value 10)
            (contains-byte? value 0))))
 
-(defn framing-header? [(name (slice u8))] (-> bool)
+(defn framing-header? [(name String)] (-> bool)
   (or (ascii-ci-eq name "content-length")
       (ascii-ci-eq name "transfer-encoding")
       (ascii-ci-eq name "connection")
@@ -204,13 +204,13 @@
         (mut problem) (None [(slice u8)])
         (mut i) 0]
     (cond (or (< (.status reply) 200) (> (.status reply) 599))
-            (set! problem (Some "status must be in 200..599"))
+            (set! problem (Some (cast (slice u8) "status must be in 200..599")))
           (not (header-value-valid? (.content-type reply)))
-            (set! problem (Some "content type contains CR, LF, or NUL"))
+            (set! problem (Some (cast (slice u8) "content type contains CR, LF, or NUL")))
           (and (bodiless-status? (.status reply)) (> (len (.body reply)) 0))
-            (set! problem (Some "204 and 304 responses cannot carry a body"))
+            (set! problem (Some (cast (slice u8) "204 and 304 responses cannot carry a body")))
           (and (bodiless-status? (.status reply)) (response-streaming? reply))
-            (set! problem (Some "204 and 304 responses cannot stream a body"))
+            (set! problem (Some (cast (slice u8) "204 and 304 responses cannot stream a body")))
           :else 0)
     (loop (if (or (>= (load i) (len headers))
                   (match (load problem)
@@ -219,13 +219,13 @@
               (break)
               (let [header (get headers (load i))]
                 (cond (not (header-name-valid? (.name header)))
-                        (set! problem (Some "invalid header name"))
+                        (set! problem (Some (cast (slice u8) "invalid header name")))
                       (not (header-value-valid? (.value header)))
                         (set! problem
-                              (Some "header value contains CR, LF, or NUL"))
+                              (Some (cast (slice u8) "header value contains CR, LF, or NUL")))
                       (framing-header? (.name header))
                         (set! problem
-                              (Some "framing headers and Content-Type are owned by the server"))
+                              (Some (cast (slice u8) "framing headers and Content-Type are owned by the server")))
                       :else 0)
                 (set! i (+ (load i) 1)))))
     (load problem)))
@@ -248,13 +248,13 @@
   (error-response [(self (ptr Self))
                    (allocator (dyn Allocator))
                    (status i64)
-                   (code (slice u8))
-                   (message (slice u8))]
+                   (code String)
+                   (message String)]
     (-> Response)))
 
 (defstruct Route
-  [(method (slice u8))
-   (pattern (slice u8))
+  [(method String)
+   (pattern String)
    (handler (dyn Handler))])
 
 (defstruct Router
@@ -283,14 +283,14 @@
 (defn router-error [(router (ptr Router))
                     (allocator (dyn Allocator))
                     (status i64)
-                    (code (slice u8))
-                    (message (slice u8))] (-> Response)
+                    (code String)
+                    (message String)] (-> Response)
   (match (.errors router)
     (Some [responder]
           (error-response responder allocator status code message))
     (None [] (response status "text/plain; charset=utf-8" message))))
 
-(defn route-valid? [(method (slice u8)) (pattern (slice u8))] (-> bool)
+(defn route-valid? [(method String) (pattern String)] (-> bool)
   (and (> (len method) 0)
        (> (len pattern) 0)
        (= (cast i64 (get pattern 0)) 47)
@@ -301,8 +301,8 @@
 ;;; The caller keeps the concrete handler alive until the router is freed.
 ;;; Register every route before serving: dispatch reads the table without locks.
 (defn route-add! [(router (ptr Router))
-                  (method (slice u8))
-                  (pattern (slice u8))
+                  (method String)
+                  (pattern String)
                   (handler (dyn Handler))] (-> bool)
   (if (not (route-valid? method pattern))
       false
@@ -326,17 +326,17 @@
               (push! [Route] (mut (.routes router)) (load route))
               true)))))
 
-(defn path-of [(target (slice u8))] (-> (slice u8))
+(defn path-of [(target String)] (-> String)
   (match (find target "?")
-    (Some [at] (subslice [u8] target 0 at))
+    (Some [at] (cast String (subslice [u8] (cast (slice u8) target) 0 at)))
     (None [] target)))
 
-(defn query-of [(target (slice u8))] (-> (slice u8))
+(defn query-of [(target String)] (-> String)
   (match (find target "?")
-    (Some [at] (subslice [u8] target (+ at 1) (len target)))
+    (Some [at] (cast String (subslice [u8] (cast (slice u8) target) (+ at 1) (len target))))
     (None [] "")))
 
-(defn segment-end [(path (slice u8)) (start i64)] (-> i64)
+(defn segment-end [(path String) (start i64)] (-> i64)
   (let [(mut at) start]
     (loop (if (or (>= (load at) (len path))
                   (= (cast i64 (get path (load at))) 47))
@@ -344,19 +344,19 @@
               (set! at (+ (load at) 1))))
     (load at)))
 
-(defn parameter-name [(segment (slice u8))] (-> (slice u8))
+(defn parameter-name [(segment (slice u8))] (-> String)
   (let [n (len segment)]
     (if (and (>= n 3)
              (= (cast i64 (get segment 0)) 123)
              (= (cast i64 (get segment (- n 1))) 125))
-        (subslice [u8] segment 1 (- n 1))
+        (cast String (subslice [u8] segment 1 (- n 1)))
         "")))
 
 ;;; Match a route and collect named path segments. Wildcards are intentionally
 ;;; absent: each variable consumes exactly one nonempty segment.
 (defn match-path [(allocator (dyn Allocator))
-                  (pattern (slice u8))
-                  (path (slice u8))
+                  (pattern String)
+                  (path String)
                   (params (mut (ArrayList PathParam)))] (-> bool)
   (let [(mut pi) 0
         (mut vi) 0
@@ -367,15 +367,15 @@
               (break)
               (let [pe (segment-end pattern (load pi))
                     ve (segment-end path (load vi))
-                    ps (subslice [u8] pattern (load pi) pe)
-                    vs (subslice [u8] path (load vi) ve)
+                    ps (subslice [u8] (cast (slice u8) pattern) (load pi) pe)
+                    vs (subslice [u8] (cast (slice u8) path) (load vi) ve)
                     name (parameter-name ps)]
                 (if (> (len name) 0)
                     (if (= (len vs) 0)
                         (set! matches false)
                         (let [(mut param) (zeroed PathParam)]
                           (set! (.name param) name)
-                          (set! (.value param) vs)
+                          (set! (.value param) (cast String vs))
                           (push! [PathParam] (mut params) (load param))
                           0))
                     (when (not (= ps vs)) (set! matches false) 0))
@@ -384,7 +384,7 @@
     (and (load matches) (= (load pi) pn) (= (load vi) vn))))
 
 ;;; A raw (not percent-decoded) path parameter, or "" when absent.
-(defn param [(ctx RequestContext) (name (slice u8))] (-> (slice u8))
+(defn param [(ctx RequestContext) (name String)] (-> String)
   (let [(mut i) 0
         (mut found) ""
         n (len (.params ctx))]
@@ -397,12 +397,12 @@
     (load found)))
 
 ;;; Case-insensitive request header lookup; "" when absent.
-(defn header [(ctx RequestContext) (name (slice u8))] (-> (slice u8))
+(defn header [(ctx RequestContext) (name String)] (-> String)
   (http/header (.request ctx) name))
 
 ;;; Case-insensitive request header lookup that distinguishes an absent header
 ;;; from an empty one. The first occurrence wins.
-(defn header-opt [(ctx RequestContext) (name (slice u8))]
+(defn header-opt [(ctx RequestContext) (name String)]
   (-> (Option (slice u8)))
   (let [request (.request ctx)
         n (http/header-count request)
@@ -412,15 +412,15 @@
               (break)
               (let [item (http/header-at request (load i))]
                 (if (ascii-ci-eq (.name item) name)
-                    (do (set! found (Some (.value item))) (break))
+                    (do (set! found (Some (cast (slice u8) (.value item)))) (break))
                     (set! i (+ (load i) 1))))))
     (load found)))
 
 ;;; The decoded request body (chunked transfer coding already removed).
-(defn body [(ctx RequestContext)] (-> (slice u8))
-  (http/body (.request ctx)))
+(defn body [(ctx RequestContext)] (-> String)
+  (cast String (http/body (.request ctx))))
 
-(defn request-method [(ctx RequestContext)] (-> (slice u8))
+(defn request-method [(ctx RequestContext)] (-> String)
   (http/method (.request ctx)))
 
 (defn hex-value [(b i64)] (-> i64)
@@ -434,11 +434,11 @@
 ;;; otherwise the result is allocated from `a`. Decoded bytes are not required to
 ;;; be UTF-8.
 (defn percent-decode [(a (dyn Allocator))
-                      (encoded (slice u8))
+                      (encoded String)
                       (plus-as-space bool)] (-> (Option (slice u8)))
   (if (not (or (contains-byte? encoded 37)
                (and plus-as-space (contains-byte? encoded 43))))
-      (Some encoded)
+      (Some (cast (slice u8) encoded))
       (let [(mut out) (StrBuf::new a)
             (mut at) 0
             (mut valid) true
@@ -473,7 +473,7 @@
                               (push! (mut out) (cast u8 b))
                               (set! at (+ (load at) 1)))))))
         (if (load valid)
-            (Some (finish! (mut out)))
+            (Some (cast (slice u8) (finish! (mut out))))
             (do (free! (mut out)) (None))))))
 
 ;;; Result of looking up one query parameter.
@@ -488,7 +488,7 @@
 ;;; must be compared, or in the matched value, yields `QueryMalformed`.
 (defn query-param [(a (dyn Allocator))
                    (ctx RequestContext)
-                   (name (slice u8))] (-> QueryLookup)
+                   (name String)] (-> QueryLookup)
   (let [query (.query ctx)
         n (len query)
         (mut start) 0
@@ -499,19 +499,19 @@
                       (match (find-from query "&" (load start))
                         (Some [at] at)
                         (None [] n))
-                    pair (subslice [u8] query (load start) end)
+                    pair (subslice [u8] (cast (slice u8) query) (load start) end)
                     eq
-                      (match (find pair "=")
+                      (match (find pair (cast (slice u8) "="))
                         (Some [at] at)
                         (None [] -1))
                     raw-key (if (< eq 0) pair (subslice [u8] pair 0 eq))
                     raw-value
-                      (if (< eq 0) "" (subslice [u8] pair (+ eq 1) (len pair)))]
+                      (if (< eq 0) "" (cast String (subslice [u8] pair (+ eq 1) (len pair))))]
                 (if (> (len pair) 0)
-                    (match (percent-decode a raw-key true)
+                    (match (percent-decode a (cast String raw-key) true)
                       (None [] (do (set! result (QueryMalformed)) (break)))
                       (Some [key]
-                            (when (= key name)
+                            (when (= (cast String key) name)
                               (match (percent-decode a raw-value true)
                                 (None [] (set! result (QueryMalformed)))
                                 (Some [value] (set! result (QueryFound value))))
@@ -527,15 +527,15 @@
     (None [] (None))
     (Some [value]
           (if (and (> (len value) 7)
-                   (ascii-ci-eq (subslice [u8] value 0 6) "bearer")
+                   (ascii-ci-eq (cast String (subslice [u8] value 0 6)) "bearer")
                    (= (cast i64 (get value 6)) 32))
-              (let [token (trim (subslice [u8] value 7 (len value)))]
-                (if (> (len token) 0) (Some token) (None)))
+              (let [token (trim (cast String (subslice [u8] value 7 (len value))))]
+                (if (> (len token) 0) (Some (cast (slice u8) token)) (None)))
               (None)))))
 
 ;;; Compare secrets without an early exit on the first differing byte. Lengths
 ;;; are not hidden.
-(defn constant-time-equal? [(left (slice u8)) (right (slice u8))] (-> bool)
+(defn constant-time-equal? [(left String) (right String)] (-> bool)
   (if (!= (len left) (len right))
       false
       (let [(mut diff) 0
@@ -552,7 +552,7 @@
 
 (defn context-for [(request http/Request)
                    (params (slice PathParam))
-                   (target (slice u8))] (-> RequestContext)
+                   (target String)] (-> RequestContext)
   (RequestContext
     :request request
     :params params
@@ -569,7 +569,7 @@
         path (path-of target)
         (mut i) 0
         count (len (.routes router))
-        (mut allowed) (ArrayList::new [(slice u8)] allocator)
+        (mut allowed) (ArrayList::new [String] allocator)
         (mut result) (zeroed Response)
         (mut found) false]
     (loop (if (or (>= (load i) count) (load found))
@@ -586,7 +586,7 @@
                                                    (slice params)
                                                    target)))
                         (set! found true))
-                      (push! [(slice u8)] (mut allowed) (.method route)))
+                      (push! (mut allowed) (.method route)))
                   0)
                 (free! (mut params))
                 (set! i (+ (load i) 1)))))
@@ -618,7 +618,7 @@
 (defn dispatch [(router (ptr Router)) (request http/Request)] (-> Response)
   (dispatch-with router (.allocator router) request))
 
-(defn reason-phrase [(status i64)] (-> (slice u8))
+(defn reason-phrase [(status i64)] (-> String)
   (cond (= status 100) "Continue"
         (= status 200) "OK"
         (= status 201) "Created"
@@ -664,7 +664,7 @@
 ;;; `response-problem` reports a problem.
 (defn encode-response-head [(a (dyn Allocator))
                             (reply Response)
-                            (framing BodyFraming)] (-> (slice u8))
+                            (framing BodyFraming)] (-> String)
   (if (not (response-valid? reply))
       ""
       (let [(mut out) (StrBuf::new a)
@@ -706,9 +706,9 @@
 ;;; Encode a buffered HTTP/1.1 response for a connection the caller will close.
 ;;; Returns "" for an invalid response (see `response-problem`), including header
 ;;; injection attempts. A streaming response is a caller bug and aborts.
-(defn encode-response [(a (dyn Allocator)) (reply Response)] (-> (slice u8))
+(defn encode-response [(a (dyn Allocator)) (reply Response)] (-> String)
   (if (response-streaming? reply)
-      (native/fatal [(slice u8)]
+      (native/fatal [String]
                     "encode-response called with a streaming response; serve it with http_app.server")
       (let [head
               (encode-response-head a

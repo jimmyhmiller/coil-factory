@@ -30,38 +30,45 @@
 (deftrait PadWriter [Self]
   (write-cell [(self (ptr Self))
                (a (dyn Allocator))
-               (notebook (slice u8))
-               (cell-id (slice u8))
-               (markdown (slice u8))] (-> (Result i64 (slice u8)))))
+               (notebook String)
+               (cell-id String)
+               (markdown String)] (-> (Result i64 (slice u8)))))
 
 ;;; The `pad` program: `pad md -n NOTEBOOK --id CELL -- MARKDOWN`, which
 ;;; replaces the cell when it exists.
-(defstruct PadProgram [(program (slice u8))])
+(defstruct PadProgram [(program String)])
 
 (impl PadWriter PadProgram
   (write-cell [(self (ptr PadProgram))
                (a (dyn Allocator))
-               (notebook (slice u8))
-               (cell-id (slice u8))
-               (markdown (slice u8))] (-> (Result i64 (slice u8)))
+               (notebook String)
+               (cell-id String)
+               (markdown String)] (-> (Result i64 (slice u8)))
     (let [result
             (capture a
                      (.program self)
-                     ["md" "-n" notebook "--id" cell-id "--" markdown]
+                     ["md"
+                      "-n"
+                      notebook
+                      "--id"
+                      cell-id
+                      "--"
+                      markdown]
                      ""
                      30000)]
       (if (.ok result)
           (Ok 0)
-          (Err (join a
-                     ["pad md -n "
-                      notebook
-                      " --id "
-                      cell-id
-                      " failed: "
-                      (trim (.error result))]))))))
+          (Err (cast (slice u8)
+                     (join a
+                           ["pad md -n "
+                            notebook
+                            " --id "
+                            cell-id
+                            " failed: "
+                            (trim (.error result))])))))))
 
 (defstruct HeartbeatResult
-  [(delivered (ArrayList (slice u8))) (snapshot (slice u8))])
+  [(delivered (ArrayList String)) (snapshot String)])
 
 (defn empty-mac-state [(a (dyn Allocator))] (-> MacState)
   (MacState
@@ -70,7 +77,7 @@
     :last-heartbeat ""
     :snapshots (ArrayList::new [SnapshotRecord] a)))
 
-(defn state-path [(a (dyn Allocator)) (config MacConfig)] (-> (slice u8))
+(defn state-path [(a (dyn Allocator)) (config MacConfig)] (-> String)
   (path-join a (expand-home a (.state-dir config)) "state.json"))
 
 (defn load-mac-state [(a (dyn Allocator)) (config MacConfig)]
@@ -81,11 +88,13 @@
         (match found
           (None [] (Ok (empty-mac-state a)))
           (Some [text]
-                (match (from-json [MacState] a text)
+                (match (from-json [MacState] a (cast String text))
                   (Ok [state] (Ok state))
-                  (Err [e] (Err (decode-error a (state-path a config) e)))))))))
+                  (Err [e]
+                       (Err (cast (slice u8)
+                                  (decode-error a (state-path a config) e))))))))))
 
-(defn allowed-notebook? [(config MacConfig) (notebook (slice u8))] (-> bool)
+(defn allowed-notebook? [(config MacConfig) (notebook String)] (-> bool)
   (let [(mut found) false]
     (for name (iter (.notebooks config))
       (when (= name notebook) (set! found true) 0))
@@ -96,10 +105,10 @@
                      (config MacConfig)
                      (gate (dyn MacGate))
                      (pad (dyn PadWriter))]
-  (-> (Result (ArrayList (slice u8)) (slice u8)))
+  (-> (Result (ArrayList String) (slice u8)))
   (block
     :deliver
-      (let [(mut delivered) (ArrayList::new [(slice u8)] a)
+      (let [(mut delivered) (ArrayList::new [String] a)
             notes
               (match (gate-notes gate a)
                 (Ok [found] found)
@@ -113,21 +122,23 @@
                     (when (not (allowed-notebook? config (.notebook note)))
                       (return-from
                         :deliver
-                          (Err (join a
-                                     ["note "
-                                      (.id note)
-                                      " targets the pad "
-                                      (.notebook note)
-                                      ", which this Mac does not write"]))))
+                          (Err (cast (slice u8)
+                                     (join a
+                                           ["note "
+                                            (.id note)
+                                            " targets the pad "
+                                            (.notebook note)
+                                            ", which this Mac does not write"])))))
                     (when (not (starts-with (.cell-id note) NOTE-CELL-PREFIX))
                       (return-from
                         :deliver
-                          (Err (join a
-                                     ["note "
-                                      (.id note)
-                                      " targets cell "
-                                      (.cell-id note)
-                                      ", not one of the factory's own"]))))
+                          (Err (cast (slice u8)
+                                     (join a
+                                           ["note "
+                                            (.id note)
+                                            " targets cell "
+                                            (.cell-id note)
+                                            ", not one of the factory's own"])))))
                     (match (write-cell pad
                                        a
                                        (.notebook note)
@@ -156,7 +167,7 @@
                                                   (join a [(.notebook config) ".jsonl"]))))
              digest (report-digest a cells)]
     (if (and (= (.last-snapshot-day state) day) (= (.content-digest state) digest))
-        (Ok "")
+        (Ok (cast (slice u8) ""))
         (let [receipt (try! (gate-snapshot gate a (SnapshotUpload :notebook (.notebook config) :taken now :cells cells)))
               (mut kept) (ArrayList::new [SnapshotRecord] a)
               earlier (.snapshots state)
@@ -167,7 +178,7 @@
           (set! (.content-digest state) digest)
           (set! (.snapshots state) (load kept))
           (println "coil-bugs: posted snapshot {s} of {s} ({} cells)" (.id receipt) (.notebook config) (.cells receipt))
-          (Ok (.id receipt)))))))
+          (Ok (cast (slice u8) (.id receipt))))))))
 
 ;;; One heartbeat. The state is saved whatever happens after a step that
 ;;; changed it, so a failure later in the beat does not repeat earlier work.
@@ -197,18 +208,18 @@
                           (Ok [id]
                               (Ok (HeartbeatResult
                                     :delivered delivered
-                                    :snapshot id)))))))))))))
+                                    :snapshot (cast String id))))))))))))))
 
 ;;; `coil-bugs mac --config FILE`: one heartbeat, holding a lock so two never
 ;;; overlap. A failure is written to `last-error.json` and the exit is nonzero;
 ;;; the next heartbeat tries again.
-(defn mac-main [(a (dyn Allocator)) (config-path (slice u8))] (-> i64)
+(defn mac-main [(a (dyn Allocator)) (config-path String)] (-> i64)
   (match (read-json-file [MacConfig] a config-path)
-    (Err [why] (do (println "coil-bugs: {s}" why) 78))
+    (Err [why] (do (println "coil-bugs: {s}" (cast String why)) 78))
     (Ok [config]
         (let [dir (expand-home a (.state-dir config))]
           (match (ensure-dir a dir 448)
-            (Err [why] (do (println "coil-bugs: {s}" why) 73))
+            (Err [why] (do (println "coil-bugs: {s}" (cast String why)) 73))
             (Ok [_]
                 (try (let [(mut held)
                              (try-or! (lock/lock-open! a
@@ -257,7 +268,7 @@
                                                                "}\n"])
                                                         420)
                                             (println "coil-bugs: heartbeat failed; the next one retries: {s}"
-                                                     why)
+                                                     (cast String why))
                                             1))))))
                          (Err [_]
                               (do

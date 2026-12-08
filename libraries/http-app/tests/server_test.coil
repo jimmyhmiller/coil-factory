@@ -46,7 +46,7 @@
       (QueryFound [q]
                   (let [(mut out) (StrBuf::new a)]
                     (push-str! (mut out) "{\"q\":")
-                    (json-string-into! (mut out) q)
+                    (json-string-into! (mut out) (cast String q))
                     (push-str! (mut out) ",\"custom\":")
                     (json-string-into! (mut out) (header ctx "x-custom"))
                     (push-str! (mut out) ",\"body\":")
@@ -54,14 +54,14 @@
                     (push-str! (mut out) "}")
                     (json-response 200 (finish! (mut out))))))))
 
-(defstruct SecretHandler [(token (slice u8))])
+(defstruct SecretHandler [(token String)])
 
 (impl Handler SecretHandler
   (handle [(self (ptr SecretHandler)) (a (dyn Allocator)) (ctx RequestContext)]
     (-> Response)
     (let [authorized
             (match (bearer-token ctx)
-              (Some [token] (constant-time-equal? token (.token self)))
+              (Some [token] (constant-time-equal? (cast String token) (.token self)))
               (None [] false))]
       (if authorized
           (json-response 200 "{\"secret\":true}")
@@ -97,7 +97,7 @@
     (Err [error] (native/fatal [i64] "clock unavailable"))))
 
 (impl SseSource TickSource
-  (sse-next [(self (ptr TickSource)) (a (dyn Allocator)) (cursor (slice u8))]
+  (sse-next [(self (ptr TickSource)) (a (dyn Allocator)) (cursor String)]
     (-> SseBatch)
     (let [delivered
             (if (= (len cursor) 0)
@@ -218,22 +218,22 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Client helpers
-(defn url [(a (dyn Allocator)) (port i64) (path (slice u8))] (-> (slice u8))
+(defn url [(a (dyn Allocator)) (port i64) (path String)] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (push-str! (mut out) "http://127.0.0.1:")
     (push-i64! (mut out) port)
     (push-str! (mut out) path)
     (finish! (mut out))))
 
-(defn client-request [(method (slice u8))
-                      (target (slice u8))
+(defn client-request [(method String)
+                      (target String)
                       (headers (slice client/Header))
-                      (body (slice u8))] (-> client/Request)
+                      (body String)] (-> client/Request)
   (client/Request
     :method method
     :url target
     :headers headers
-    :body body
+    :body (cast (slice u8) body)
     :connect-timeout-ms 5000
     :timeout-ms 20000
     :follow-redirects false
@@ -242,7 +242,7 @@
 (defn no-client-headers [] (-> (slice client/Header))
   (slice::new [client/Header] (cast (ptr client/Header) 0) 0))
 
-(defn one-header [(a (dyn Allocator)) (name (slice u8)) (value (slice u8))]
+(defn one-header [(a (dyn Allocator)) (name String) (value String)]
   (-> (slice client/Header))
   (let [(mut headers) (ArrayList::new [client/Header] a)
         (mut item) (zeroed client/Header)]
@@ -252,18 +252,18 @@
     (slice headers)))
 
 (defn fetch [(a (dyn Allocator))
-             (method (slice u8))
-             (target (slice u8))
+             (method String)
+             (target String)
              (headers (slice client/Header))
-             (body (slice u8))] (-> client/Response)
+             (body String)] (-> client/Response)
   (let [(mut request)
           (: (client-request method target headers body) client/Request)]
     (match (client/request a (mut request))
       (Ok [reply] reply)
       (Err [error] (do (assert false) (zeroed client/Response))))))
 
-(defn response-header [(reply client/Response) (name (slice u8))]
-  (-> (slice u8))
+(defn response-header [(reply client/Response) (name String)]
+  (-> String)
   (let [(mut i) 0
         (mut found) ""]
     (loop (if (>= (load i) (client/response-header-count reply))
@@ -274,7 +274,7 @@
                     (set! i (+ (load i) 1))))))
     (load found)))
 
-(defn contains? [(hay (slice u8)) (needle (slice u8))] (-> bool)
+(defn contains? [(hay String) (needle String)] (-> bool)
   (match (find hay needle)
     (Some [at] true)
     (None [] false)))
@@ -291,7 +291,7 @@
         client/BODY-CONTINUE)))
 
 (defn stream-get [(a (dyn Allocator))
-                  (target (slice u8))
+                  (target String)
                   (headers (slice client/Header))
                   (stop-after i64)
                   (collector (ptr Collector))] (-> client/StreamingResponse)
@@ -309,27 +309,27 @@
 
 ;;; Decoded SSE events, via the real `sse.core` decoder.
 (defstruct EventLog
-  [(ids (ArrayList (slice u8)))
-   (data (ArrayList (slice u8)))
+  [(ids (ArrayList String))
+   (data (ArrayList String))
    (a (dyn Allocator))])
 
 (impl sse/SseEventSink EventLog
   (consume-sse-event [(self (ptr EventLog)) (event sse/SseEvent)]
     (-> bool)
     (match (concat (.a self) "" (.id event))
-      (Some [id] (push! [(slice u8)] (mut (.ids self)) id))
+      (Some [id] (push! (mut (.ids self)) id))
       (None [] 0))
     (match (concat (.a self) "" (.data event))
       (Some [data]
-            (push! [(slice u8)] (mut (.data self)) data))
+            (push! (mut (.data self)) data))
       (None [] 0))
     true))
 
 (defn decode-events [(a (dyn Allocator))
-                     (bytes (slice u8))
+                     (bytes String)
                      (log (ptr EventLog))] (-> i64)
-  (set! (.ids log) (ArrayList::new [(slice u8)] a))
-  (set! (.data log) (ArrayList::new [(slice u8)] a))
+  (set! (.ids log) (ArrayList::new [String] a))
+  (set! (.data log) (ArrayList::new [String] a))
   (set! (.a log) a)
   (let [(mut decoder) (: (sse/sse-decoder-new a log 65536) sse/SseDecoder)]
     (assert (sse/sse-decoder-feed! (mut decoder) bytes))
@@ -356,7 +356,7 @@
       (Ok [c] c)
       (Err [error] (do (assert false) connection)))))
 
-(defn raw-send [(connection (ptr socket/TcpConnection)) (bytes (slice u8))]
+(defn raw-send [(connection (ptr socket/TcpConnection)) (bytes String)]
   (-> i64)
   (match (write connection
                 (cast (ptr i8) (data bytes))
@@ -367,7 +367,7 @@
 ;;; Read until EOF or `timeout-ms`, returning everything received.
 (defn raw-read-all [(a (dyn Allocator))
                     (connection (ptr socket/TcpConnection))
-                    (timeout-ms i64)] (-> (slice u8))
+                    (timeout-ms i64)] (-> String)
   (let [(mut out) (ArrayList::new [u8] a)
         (mut buffer) (zeroed (array u8 4096))
         deadline (+ (monotonic-ms) timeout-ms)]
@@ -392,7 +392,7 @@
                                       (extend! (mut out)
                                                (cast (ptr u8) (mut buffer))
                                                n)))))))))))
-    (slice out)))
+    (cast String (slice out))))
 
 ;; ---------------------------------------------------------------------------
 ;; Tests
@@ -409,7 +409,7 @@
                    (no-client-headers)
                    "")]
       (assert-eq (client/response-status reply) 200)
-      (assert (= (client/response-body reply) "{\"id\":\"abc-42\"}"))
+      (assert (= (cast String (client/response-body reply)) "{\"id\":\"abc-42\"}"))
       (assert (= (response-header reply "Content-Type")
                  "application/json"))
       (assert (= (response-header reply "Connection") "close")))
@@ -422,7 +422,7 @@
         port (start! server app (server-config))]
     (let [missing (fetch a "GET" (url a port "/nope") (no-client-headers) "")]
       (assert-eq (client/response-status missing) 404)
-      (assert (= (client/response-body missing)
+      (assert (= (cast String (client/response-body missing))
                  "{\"error\":{\"code\":\"not_found\",\"message\":\"not found\"}}")))
     (let [wrong
             (fetch a
@@ -432,7 +432,7 @@
                    "")]
       (assert-eq (client/response-status wrong) 405)
       (assert (= (response-header wrong "Allow") "GET, HEAD"))
-      (assert (= (client/response-body wrong)
+      (assert (= (cast String (client/response-body wrong))
                  "{\"error\":{\"code\":\"method_not_allowed\",\"message\":\"method not allowed\"}}")))
     (let [both (fetch a "PUT" (url a port "/search") (no-client-headers) "")]
       (assert-eq (client/response-status both) 405)
@@ -453,7 +453,7 @@
                    (one-header a "X-Custom" "Mixed Case Value")
                    "twelve bytes")]
       (assert-eq (client/response-status reply) 200)
-      (assert (= (client/response-body reply)
+      (assert (= (cast String (client/response-body reply))
                  "{\"q\":\"hello wörld \\\"again\\\"\",\"custom\":\"Mixed Case Value\",\"body\":12}")))
     (let [malformed
             (fetch a
@@ -462,7 +462,7 @@
                    (no-client-headers)
                    "")]
       (assert-eq (client/response-status malformed) 400)
-      (assert (= (client/response-body malformed)
+      (assert (= (cast String (client/response-body malformed))
                  "{\"error\":{\"code\":\"bad_query\",\"message\":\"malformed query string\"}}")))
     (let [missing
             (fetch a
@@ -481,7 +481,7 @@
     (let [denied (fetch a "GET" (url a port "/secret") (no-client-headers) "")]
       (assert-eq (client/response-status denied) 401)
       (assert (= (response-header denied "WWW-Authenticate") "Bearer"))
-      (assert (= (client/response-body denied)
+      (assert (= (cast String (client/response-body denied))
                  "{\"error\":{\"code\":\"unauthorized\",\"message\":\"a valid bearer token is required\"}}")))
     (let [wrong
             (fetch a
@@ -497,7 +497,7 @@
                    (one-header a "authorization" "bearer s3cret")
                    "")]
       (assert-eq (client/response-status allowed) 200)
-      (assert (= (client/response-body allowed) "{\"secret\":true}")))
+      (assert (= (cast String (client/response-body allowed)) "{\"secret\":true}")))
     (stop! server)))
 
 (deftest oversized-requests-get-413-and-the-server-keeps-serving
@@ -520,7 +520,7 @@
                    (no-client-headers)
                    body)]
       (assert-eq (client/response-status reply) 413)
-      (assert (= (client/response-body reply)
+      (assert (= (cast String (client/response-body reply))
                  "{\"error\":{\"code\":\"payload_too_large\",\"message\":\"the request exceeds the size limit\"}}"))
       (let [after
               (fetch a
@@ -574,10 +574,10 @@
         body (slice (.bytes collector))]
     (assert-eq (client/streaming-response-status reply) 200)
     (assert (not (client/streaming-response-stopped reply)))
-    (assert (starts-with body
+    (assert (starts-with (cast String body)
                          "retry: 2500\n\nevent: tick\nid: 1\ndata: tick 1\n\n"))
-    (assert (contains? body ": keep-alive\n\n"))
-    (assert-eq (decode-events a body log) 4)
+    (assert (contains? (cast String body) ": keep-alive\n\n"))
+    (assert-eq (decode-events a (cast String body) log) 4)
     (assert (= (get (.ids log) 3) "4"))
     (assert (= (get (.data log) 0) "tick 1"))
     (assert (= (get (.data log) 3) "tick 4"))
@@ -594,7 +594,7 @@
                         0
                         (mut resumed))]
       (assert-eq (client/streaming-response-status again) 200)
-      (assert-eq (decode-events a (slice (.bytes resumed)) (mut resumed-log)) 2)
+      (assert-eq (decode-events a (cast String (slice (.bytes resumed))) (mut resumed-log)) 2)
       (assert (= (get (.ids resumed-log) 0) "3")))
     (stop! server)))
 
@@ -712,7 +712,7 @@
                      (no-client-headers)
                      "")]
         (assert-eq (client/response-status rejected) 503)
-        (assert (= (client/response-body rejected)
+        (assert (= (cast String (client/response-body rejected))
                    "{\"error\":{\"code\":\"service_unavailable\",\"message\":\"too many connections\"}}")))
       (close! quiet)
       (assert (wait-until-released 1))
@@ -738,7 +738,7 @@
                    (one-header a "Expect" "100-continue")
                    "hello")]
       (assert-eq (client/response-status continued) 200)
-      (assert (= (client/response-body continued)
+      (assert (= (cast String (client/response-body continued))
                  "{\"q\":\"c\",\"custom\":\"\",\"body\":5}")))
     (let [chunked (raw-connect a port)]
       (raw-send chunked
@@ -768,7 +768,7 @@
         port (start! server app (server-config))]
     (let [broken (fetch a "GET" (url a port "/broken") (no-client-headers) "")]
       (assert-eq (client/response-status broken) 500)
-      (assert (= (client/response-body broken)
+      (assert (= (cast String (client/response-body broken))
                  "{\"error\":{\"code\":\"internal_error\",\"message\":\"the handler produced an invalid response\"}}")))
     (let [huge (raw-connect a port)
           (mut filler) (StrBuf::new a)

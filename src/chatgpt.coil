@@ -40,16 +40,16 @@
 (defstruct CodexLogin
   [(allocator (dyn Allocator))
    ;;; The auth.json file.
-   (path (slice u8))
-   (refresh-url (slice u8))])
+   (path String)
+   (refresh-url String)])
 
-(defn cat [(a (dyn Allocator)) (parts (slice (slice u8)))] (-> (slice u8))
+(defn cat [(a (dyn Allocator)) (parts (slice String))] (-> String)
   (let [(mut out) (StrBuf::new a)]
     (for part (iter parts) (push-str! (mut out) part))
     (finish! (mut out))))
 
 ;;; Codex's home: CODEX_HOME, else `~/.codex`.
-(defn codex-home-dir [(a (dyn Allocator))] (-> (slice u8))
+(defn codex-home-dir [(a (dyn Allocator))] (-> String)
   (let [given (env-or a "CODEX_HOME" "")]
     (if (> (len given) 0) given (cat a [(env-or a "HOME" "/") "/.codex"]))))
 
@@ -61,9 +61,9 @@
 
 (defsum LoginFile
   (LoginFileOk [(root JVal)])
-  (LoginFileBad [(message (slice u8))]))
+  (LoginFileBad [(message String)]))
 
-(defn read-login [(a (dyn Allocator)) (path (slice u8))] (-> LoginFile)
+(defn read-login [(a (dyn Allocator)) (path String)] (-> LoginFile)
   (try (let [found
                (try-or! (atomic/read-file-if-exists a path)
                         (LoginFileBad (cat a
@@ -76,12 +76,12 @@
                                      path
                                      " does not exist); log in with `codex login`"])))
            (Some [text]
-                 (match (jv-parse a text)
+                 (match (jv-parse a (cast String text))
                    (None [] (LoginFileBad (cat a [path " is not JSON"])))
                    (Some [root] (LoginFileOk root))))))))
 
 ;;; The credentials `root` holds, or why it holds none.
-(defn login-credentials [(a (dyn Allocator)) (path (slice u8)) (root JVal)]
+(defn login-credentials [(a (dyn Allocator)) (path String) (root JVal)]
   (-> responses/CredentialResult)
   (let [tokens (jv-get root "tokens")
         token (jv-string-or (jv-get tokens "access_token") "")
@@ -110,7 +110,7 @@
     0))
 
 ;;; `ms` since the epoch as RFC 3339 in UTC, as Codex writes `last_refresh`.
-(defn rfc3339 [(a (dyn Allocator)) (ms i64)] (-> (slice u8))
+(defn rfc3339 [(a (dyn Allocator)) (ms i64)] (-> String)
   (let [seconds (/ ms 1000)
         days (/ seconds 86400)
         of-day (% seconds 86400)
@@ -151,9 +151,9 @@
   (-> (Result JVal (slice u8)))
   (let [access (jv-string-or (jv-get reply "access_token") "")]
     (if (= (len access) 0)
-        (Err (cat a
+        (Err (cast (slice u8) (cat a
                   ["the refresh answered without an access token: "
-                   (jv-encode a reply)]))
+                   (jv-encode a reply)])))
         (let [updated (jv-clone a root)
               tokens (jv-get updated "tokens")]
           (jv-put! tokens "access_token" (JStr access))
@@ -164,8 +164,8 @@
           (Ok updated)))))
 
 (defn refresh-request [(a (dyn Allocator))
-                       (url (slice u8))
-                       (refresh-token (slice u8))] (-> (Result JVal (slice u8)))
+                       (url String)
+                       (refresh-token String)] (-> (Result JVal (slice u8)))
   (let [body (jv-object a)
         (mut headers) (ArrayList::new [http/Header] a)
         request (box! a http/Request (zeroed http/Request))]
@@ -179,33 +179,33 @@
     (set! (.method request) "POST")
     (set! (.url request) url)
     (set! (.headers request) (slice headers))
-    (set! (.body request) (jv-encode a body))
+    (set! (.body request) (cast (slice u8) (jv-encode a body)))
     (set! (.connect-timeout-ms request) 15000)
     (set! (.timeout-ms request) 60000)
     (set! (.follow-redirects request) false)
     (set! (.ca-info request) "")
     (try (let [response
                  (try-or! (http/request a request)
-                          (Err (cat a ["cannot reach " url])))]
+                          (Err (cast (slice u8) (cat a ["cannot reach " url]))))]
            (let [status (http/response-status response)
-                 text (copy-bytes a (http/response-body response))]
+                 text (copy-bytes a (cast String (http/response-body response)))]
              (http/response-free a response)
              (if (and (>= status 200) (< status 300))
                  (match (jv-parse a text)
                    (None []
-                         (Err (cat a
+                         (Err (cast (slice u8) (cat a
                                    [url
-                                    " answered with something that is not JSON"])))
+                                    " answered with something that is not JSON"]))))
                    (Some [reply] (Ok reply)))
                  (let [(mut code) (StrBuf::new a)]
                    (push-i64! (mut code) status)
-                   (Err (cat a
+                   (Err (cast (slice u8) (cat a
                              [url
                               " refused the refresh ("
                               (finish! (mut code))
                               "): "
                               text
-                              "; log in again with `codex login`"])))))))))
+                              "; log in again with `codex login`"]))))))))))
 
 (defn now-ms [] (-> i64)
   (try (let [ms (try-or! (time/wall-now-ms) 0)] ms)))
@@ -250,10 +250,10 @@
                                                  [(.path self)
                                                   " has no refresh token; log in again with `codex login`"]))))
             (match (refresh-request a (.refresh-url self) refresh-token)
-              (Err [message] (responses/CredentialsBad message))
+              (Err [message] (responses/CredentialsBad (cast String message)))
               (Ok [reply]
                   (match (renewed-login a root reply (now-ms))
-                    (Err [message] (responses/CredentialsBad message))
+                    (Err [message] (responses/CredentialsBad (cast String message)))
                     (Ok [updated]
                         (match (atomic/write-file-atomic! a
                                                           (.path self)
